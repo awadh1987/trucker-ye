@@ -1128,8 +1128,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
 
-    // Enforce opt-in WhatsApp 2FA when enabled on the user account
-    if (user.two_factor_enabled) {
+    // Temporary 2FA suspension toggle (DISABLE_LOGIN_2FA defaults to suspended unless explicitly "false")
+    const login2faDisabled = (process.env.DISABLE_LOGIN_2FA ?? 'true').trim().toLowerCase() !== 'false';
+    const hasLiveWhatsApp =
+      Boolean(
+        process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() &&
+          process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID?.trim()
+      ) ||
+      Boolean(
+        process.env.TWILIO_ACCOUNT_SID?.trim() &&
+          process.env.TWILIO_AUTH_TOKEN?.trim() &&
+          process.env.TWILIO_WHATSAPP_FROM?.trim()
+      );
+    const allowSandbox2fa =
+      (process.env.ALLOW_SANDBOX_LOGIN_2FA || '').trim().toLowerCase() === 'true';
+
+    // Enforce opt-in WhatsApp 2FA only when not suspended and a live provider (or sandbox override) is configured
+    if (
+      !login2faDisabled &&
+      user.two_factor_enabled &&
+      (user.two_factor_method !== 'WHATSAPP_OTP' || hasLiveWhatsApp || allowSandbox2fa)
+    ) {
       const issued = await issueWhatsAppOtpChallenge({
         phone: user.phone,
         identifier: user.email,

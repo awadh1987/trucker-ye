@@ -405,7 +405,7 @@ export function getStore(): MockStore {
         {
           id: 'usr-admin-003',
           email: 'admin@trucker-ye.online',
-          phone: '+967777100200',
+          phone: (process.env.SUPPORT_PHONE || '+967736735733').trim(),
           full_name_ar: 'إدارة منصة تراكر أُو إس',
           full_name_en: 'Trucker OS Platform Admin',
           role: 'SUPER_ADMIN',
@@ -434,7 +434,7 @@ export function getStore(): MockStore {
           payout_currency: 'USD',
           locale: 'en',
           whatsapp_verified: true,
-          two_factor_enabled: true,
+          two_factor_enabled: false,
           two_factor_method: 'WHATSAPP_OTP',
           notification_preferences: { in_app: true, whatsapp: true, email: true },
           kyc_verified: true,

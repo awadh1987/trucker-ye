@@ -751,7 +751,8 @@ async def login_user(p: LoginReq):
 
         uid = str(u.id)
         extras = _USER_EXTRAS.get(uid, {})
-        if extras.get("two_factor_enabled"):
+        disable_login_2fa = os.getenv("DISABLE_LOGIN_2FA", "true").strip().lower() != "false"
+        if not disable_login_2fa and extras.get("two_factor_enabled"):
             two_factor_method = extras.get("two_factor_method", "WHATSAPP_OTP")
             meta_configured = bool(
                 (os.getenv("WHATSAPP_CLOUD_ACCESS_TOKEN") or "").strip()
