@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Image,
   Modal,
   PanResponder,
   Pressable,
@@ -675,17 +676,21 @@ export default function App() {
 
   return (
     <SafeAreaView style={styles.root}>
-      <StatusBar style="dark" />
+      <StatusBar style="light" backgroundColor="#0F172A" />
 
       {/* Top Header */}
       <View style={[styles.header, isRTL && styles.rowReverse]}>
         <View style={[styles.brandRow, isRTL && styles.rowReverse]}>
           <View style={styles.brandMark}>
-            <Truck size={18} color="#FFFFFF" />
+            <Image
+              source={require('./assets/brand/icon-dark.png')}
+              style={styles.brandLogoImg}
+              resizeMode="cover"
+            />
           </View>
           <View>
             <Text style={[styles.brandTitle, isRTL && styles.textRight]}>
-              {t('Trucker Field OS', 'تراكر الميداني')}
+              {t('Trucker OS • Driver & WMS', 'تراكر أُو إس • السائق والمستودع')}
             </Text>
             <Text style={[styles.brandSub, isRTL && styles.textRight]}>
               trucker-ye.online · SQLite Offline
@@ -698,7 +703,7 @@ export default function App() {
             onPress={() => setIsOnline((prev) => !prev)}
             style={[styles.iconButton, isOnline ? styles.onlineBtn : styles.offlineBtn]}
           >
-            {isOnline ? <Wifi size={15} color="#047857" /> : <WifiOff size={15} color="#B45309" />}
+            {isOnline ? <Wifi size={15} color="#10B981" /> : <WifiOff size={15} color="#F59E0B" />}
             <Text style={[styles.iconBtnText, isOnline ? styles.onlineText : styles.offlineText]}>
               {isOnline ? t('Online', 'متصل') : t('Offline', 'غير متصل')}
             </Text>
@@ -708,7 +713,7 @@ export default function App() {
             onPress={() => setLocale((prev) => (prev === 'en' ? 'ar' : 'en'))}
             style={styles.langButton}
           >
-            <Globe size={14} color="#0F172A" />
+            <Globe size={14} color="#F59E0B" />
             <Text style={styles.langButtonText}>{locale === 'en' ? 'العربية' : 'EN'}</Text>
           </Pressable>
         </View>
@@ -1179,21 +1184,25 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingHorizontal: 16,
     paddingVertical: 12,
-    backgroundColor: '#FFFFFF',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E2E8F0',
+    backgroundColor: '#0F172A',
+    borderBottomWidth: 2,
+    borderBottomColor: '#F59E0B',
   },
   brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   brandMark: {
-    width: 34,
-    height: 34,
-    borderRadius: 8,
+    width: 40,
+    height: 40,
+    borderRadius: 10,
     backgroundColor: '#0F172A',
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+    overflow: 'hidden',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  brandTitle: { fontSize: 15, fontWeight: '700', color: '#0F172A' },
-  brandSub: { fontSize: 11, color: '#64748B' },
+  brandLogoImg: { width: '100%', height: '100%' },
+  brandTitle: { fontSize: 15, fontWeight: '700', color: '#FFFFFF' },
+  brandSub: { fontSize: 11, color: '#F59E0B', fontWeight: '600' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   iconButton: {
     flexDirection: 'row',
@@ -1204,11 +1213,11 @@ const styles = StyleSheet.create({
     borderRadius: 6,
     borderWidth: 1,
   },
-  onlineBtn: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
-  offlineBtn: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
+  onlineBtn: { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: '#10B981' },
+  offlineBtn: { backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: '#F59E0B' },
   iconBtnText: { fontSize: 12, fontWeight: '600' },
-  onlineText: { color: '#047857' },
-  offlineText: { color: '#B45309' },
+  onlineText: { color: '#10B981' },
+  offlineText: { color: '#F59E0B' },
   langButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1217,10 +1226,10 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
     borderRadius: 6,
     borderWidth: 1,
-    borderColor: '#CBD5E1',
-    backgroundColor: '#FFFFFF',
+    borderColor: 'rgba(245, 158, 11, 0.45)',
+    backgroundColor: '#1E293B',
   },
-  langButtonText: { fontSize: 12, fontWeight: '600', color: '#0F172A' },
+  langButtonText: { fontSize: 12, fontWeight: '600', color: '#FFFFFF' },
   modeBar: {
     flexDirection: 'row',
     padding: 12,
@@ -1239,9 +1248,9 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     backgroundColor: '#F1F5F9',
   },
-  modeTabActive: { backgroundColor: '#0F172A' },
+  modeTabActive: { backgroundColor: '#0F172A', borderWidth: 1, borderColor: '#F59E0B' },
   modeTabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
-  modeTabTextActive: { color: '#FFFFFF' },
+  modeTabTextActive: { color: '#F59E0B' },
   syncStrip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1258,7 +1267,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#0284C7',
+    backgroundColor: '#10B981',
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 6,

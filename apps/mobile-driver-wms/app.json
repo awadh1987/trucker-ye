@@ -6,7 +6,11 @@
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "scheme": "trucker",
+    "icon": "./assets/brand/icon-dark.png",
+    "primaryColor": "#F59E0B",
     "splash": {
+      "image": "./assets/brand/splash-portrait.png",
+      "resizeMode": "cover",
       "backgroundColor": "#0F172A"
     },
     "ios": {
@@ -20,6 +24,11 @@
     },
     "android": {
       "package": "online.truckerye.mobile",
+      "versionCode": 2,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/brand/adaptive-foreground.png",
+        "backgroundColor": "#0F172A"
+      },
       "permissions": [
         "ACCESS_COARSE_LOCATION",
         "ACCESS_FINE_LOCATION",
