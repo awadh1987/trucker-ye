@@ -1,0 +1,26 @@
+{
+  "name": "Trucker OS Desktop",
+  "slug": "trucker-desktop",
+  "handle": "@trucker_ye",
+  "version": "4.0.0",
+  "url": "https://trucker-ye.online",
+  "apiUrl": "https://api.trucker-ye.online",
+  "supportPhone": "+967736735733",
+  "portals": {
+    "marketplace": "https://market.trucker-ye.online",
+    "driver": "https://driver.trucker-ye.online",
+    "shipper": "https://shipper.trucker-ye.online",
+    "track": "https://track.trucker-ye.online"
+  },
+  "brand": {
+    "colors": {
+      "navy": "#0F172A",
+      "amber": "#F59E0B",
+      "emerald": "#10B981"
+    },
+    "typography": {
+      "heading": "Cairo",
+      "body": "IBM Plex Sans Arabic"
+    }
+  }
+}
