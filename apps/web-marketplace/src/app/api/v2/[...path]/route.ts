@@ -587,6 +587,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
       .map((p) => {
         const tr = truckById.get(p.truckId);
         const sh = p.shipmentId ? shipmentById.get(p.shipmentId) : undefined;
+        const isLiveShipment =
+          Boolean(sh) || tr?.status === 'EN_ROUTE_LOADED';
+        const precision = isLiveShipment ? 4 : 2;
         return {
           id: p.id,
           source: 'PING' as const,
@@ -594,6 +597,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
           shipmentRef: sh?.ref || null,
           truckId: p.truckId,
           plate: tr?.plate || p.truckId,
+          privacyMode: isLiveShipment ? 'LIVE_SHIPMENT' : 'CITY_LEVEL',
           geofenceState: p.geofenceState,
           healthStatus: p.healthStatus,
           titleEn:
@@ -602,9 +606,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
           titleAr:
             p.checkpointNoteAr ||
             `نطاق السياج 0.5 ميل: ${p.geofenceState.replace(/_/g, ' ')}`,
-          latitude: Number(p.latitude.toFixed(4)),
-          longitude: Number(p.longitude.toFixed(4)),
-          speedKmh: p.speedKmh,
+          latitude: Number(p.latitude.toFixed(precision)),
+          longitude: Number(p.longitude.toFixed(precision)),
+          speedKmh: isLiveShipment ? p.speedKmh : 0,
           recordedAt: p.recordedAt,
         };
       });
@@ -821,6 +825,50 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (path[0] === 'communications' && path[1] === 'whatsapp' && path[2] === 'webhook') {
     const webhookRes = await handleCommsSpecialPost(req, path);
     if (webhookRes) return webhookRes;
+  }
+
+  // External ELD/GPS provider webhook proxy (authenticated by HMAC-SHA256 in FastAPI before same-origin check)
+  if (path[0] === 'telemetry' && path[1] === 'webhooks' && path[2]) {
+    const apiInternal = (process.env.TRUCKER_API_INTERNAL_URL || 'http://127.0.0.1:18040').replace(/\/$/, '');
+    const rawBody = await req.arrayBuffer();
+    const forwardHeaders: Record<string, string> = {
+      'content-type': req.headers.get('content-type') || 'application/json',
+    };
+    for (const h of [
+      'x-trucker-signature-256',
+      'x-eld-signature-256',
+      'x-hub-signature-256',
+      'x-webhook-signature',
+      'x-trucker-timestamp',
+      'x-eld-timestamp',
+      'x-webhook-timestamp',
+      'x-idempotency-key',
+      'x-event-id',
+    ]) {
+      const val = req.headers.get(h);
+      if (val) forwardHeaders[h] = val;
+    }
+    try {
+      const upstream = await fetch(
+        `${apiInternal}/api/v2/telemetry/webhooks/${encodeURIComponent(path[2])}`,
+        {
+          method: 'POST',
+          headers: forwardHeaders,
+          body: rawBody,
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      const text = await upstream.text();
+      return new NextResponse(text, {
+        status: upstream.status,
+        headers: { 'content-type': upstream.headers.get('content-type') || 'application/json' },
+      });
+    } catch {
+      return NextResponse.json(
+        { detail: 'Telemetry webhook upstream unavailable.' },
+        { status: 502 }
+      );
+    }
   }
 
   if (!verifySameOriginOrHeader(req)) {

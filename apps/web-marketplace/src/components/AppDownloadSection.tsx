@@ -75,7 +75,7 @@ export function AppDownloadSection() {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-slate-800/60 pb-5">
         <div className="space-y-1.5">
           <span className="inline-block rounded-full bg-emerald-500/15 px-3 py-1 text-xs font-bold text-emerald-400">
-            {t('OFFICIAL CLIENT BUILDS • v4.0.0', 'تطبيقات المنصة الرسمية • v4.0.0')}
+            {t('OFFICIAL CLIENT BUILDS • v4.0.1', 'تطبيقات المنصة الرسمية • v4.0.1')}
           </span>
           <h2 className="text-2xl font-extrabold tracking-tight">
             {t(
@@ -103,7 +103,7 @@ export function AppDownloadSection() {
               </span>
               <span className="rounded-md bg-slate-800 px-2.5 py-0.5 text-xs font-mono text-slate-300">
                 {fullApkStatus.available
-                  ? fullApkStatus.sizeLabel || 'APK Ready'
+                  ? fullApkStatus.sizeLabel || '152.1 MB'
                   : t('Pending Upload', 'بانتظار الرفع')}
               </span>
             </div>
@@ -149,7 +149,7 @@ export function AppDownloadSection() {
               </span>
               <span className="rounded-md bg-slate-800 px-2.5 py-0.5 text-xs font-mono text-slate-300">
                 {driverApkStatus.available
-                  ? driverApkStatus.sizeLabel || 'APK Ready'
+                  ? driverApkStatus.sizeLabel || '152.1 MB'
                   : t('Pending Upload', 'بانتظار الرفع')}
               </span>
             </div>
@@ -158,8 +158,8 @@ export function AppDownloadSection() {
             </h3>
             <p className="text-xs theme-muted leading-relaxed">
               {t(
-                'Signed release Android package (online.truckerye.mobile) with offline SQLite sync, seal/BOL camera capture, and 10s GPS telemetry.',
-                'حزمة أندرويد موقّعة (online.truckerye.mobile) مع مزامنة محلية أوفلاين وتصوير الأختام وبوالص الشحن وتتبع الموقع.'
+                'Compiled v4.0.1 Android package (online.truckerye.mobile) with aligned offline SQLite telemetry, driver status queue, WMS ASN barcode sync, and seal/BOL capture.',
+                'حزمة أندرويد المحدثة v4.0.1 (online.truckerye.mobile) مع مزامنة أوفلاين للـ GPS وحالة السائق ومسح باركود ASN وتصوير الأختام وبوالص الشحن.'
               )}
             </p>
           </div>

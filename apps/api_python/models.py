@@ -31,14 +31,17 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     Numeric,
     String,
     Text,
     UniqueConstraint,
+    Uuid,
+    func,
     select,
     text,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -49,15 +52,26 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 # ==============================================================================
-# Declarative Base & Shared Mixins
+# Dialect-Agnostic Type Helpers & Declarative Base
 # ==============================================================================
+
+# Use SQLAlchemy 2.0 Uuid(as_uuid=True) natively on PostgreSQL and portably on SQLite.
+UUID = Uuid
+JSON_TYPE = JSON().with_variant(JSONB(), "postgresql")
+
+
+def geo_point_type() -> Any:
+    """PostGIS Geography(POINT, 4326) on PostgreSQL; WKT Text fallback on SQLite."""
+    return Geography(geometry_type="POINT", srid=4326, spatial_index=True).with_variant(
+        Text(), "sqlite"
+    )
 
 
 class Base(DeclarativeBase):
     """Root declarative base for all Trucker OS ORM entities."""
 
     type_annotation_map = {
-        dict[str, Any]: JSONB,
+        dict[str, Any]: JSON_TYPE,
     }
 
 
@@ -72,14 +86,14 @@ class TimestampMixin:
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
-        server_default=text("TIMEZONE('utc', NOW())"),
+        server_default=func.now(),
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=utcnow,
         onupdate=utcnow,
-        server_default=text("TIMEZONE('utc', NOW())"),
+        server_default=func.now(),
         nullable=False,
     )
 
@@ -298,7 +312,7 @@ class Tenant(Base, TimestampMixin):
     kyc_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     branding_config: Mapped[dict[str, Any]] = mapped_column(
-        JSONB, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
     )
 
     users: Mapped[list[User]] = relationship(back_populates="tenant", cascade="all, delete-orphan")
@@ -378,7 +392,7 @@ class LogisticsHub(Base, TimestampMixin):
     longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     geofence_radius_meters: Mapped[int] = mapped_column(Integer, default=15000, nullable=False)
     location: Mapped[Any] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True),
+        geo_point_type(),
         nullable=False,
     )
 
@@ -463,7 +477,7 @@ class Truck(Base, TimestampMixin):
     current_latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     current_longitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
     current_location: Mapped[Any | None] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True),
+        geo_point_type(),
         nullable=True,
     )
     current_heading_deg: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
@@ -541,10 +555,10 @@ class Shipment(Base, TimestampMixin):
         UUID(as_uuid=True), ForeignKey("logistics_hubs.id", ondelete="RESTRICT"), nullable=False
     )
     origin_location: Mapped[Any] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True), nullable=False
+        geo_point_type(), nullable=False
     )
     destination_location: Mapped[Any] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True), nullable=False
+        geo_point_type(), nullable=False
     )
     origin_address_en: Mapped[str] = mapped_column(String(240), nullable=False)
     origin_address_ar: Mapped[str] = mapped_column(String(240), nullable=False)
@@ -755,7 +769,7 @@ class GpsTelemetryPing(Base):
     latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     location: Mapped[Any] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True), nullable=False
+        geo_point_type(), nullable=False
     )
     speed_kmh: Mapped[Decimal] = mapped_column(Numeric(6, 2), default=Decimal("0.00"), nullable=False)
     heading_deg: Mapped[Decimal] = mapped_column(Numeric(5, 2), default=Decimal("0.00"), nullable=False)
@@ -792,7 +806,7 @@ class Warehouse(Base, TimestampMixin):
     total_capacity_cbm: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     is_cold_storage: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     location: Mapped[Any] = mapped_column(
-        Geography(geometry_type="POINT", srid=4326, spatial_index=True), nullable=False
+        geo_point_type(), nullable=False
     )
 
     tenant: Mapped[Tenant] = relationship(back_populates="warehouses")

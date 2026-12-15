@@ -12,6 +12,9 @@ Verifies:
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -50,6 +53,7 @@ from apps.api_python.models import (
     CurrencyCode,
     EscrowContract,
     EscrowStatus,
+    GpsTelemetryPing,
     LocaleCode,
     LogisticsHub,
     Shipment,
@@ -64,7 +68,12 @@ from apps.api_python.models import (
 )
 from apps.api_python.routers_marketplace import is_authenticated_caller, mask_phone_number
 from apps.api_python.routers_search_engine import YEMEN_GCC_GAZETTEER, match_gazetteer
-from apps.api_python.routers_telemetry import compute_detention_from_dwell, evaluate_reefer_excursion
+from apps.api_python.routers_telemetry import (
+    _SEEN_EVENT_KEYS,
+    _verify_eld_webhook_hmac,
+    compute_detention_from_dwell,
+    evaluate_reefer_excursion,
+)
 from apps.api_python.routers_wms import (
     CargoUnitInput,
     LoadBuilderPlanRequest,
@@ -283,6 +292,208 @@ def test_detention_timer_2_hours_free_and_75_per_hour_billable() -> None:
     assert reefer_alert["alert"] is True
 
 
+@pytest.mark.asyncio
+async def test_eld_webhook_hmac_verification_and_replay_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify HMAC-SHA256 raw/timestamped signature checks and replay rejection."""
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    secret = "test-eld-secret-samsara"
+    monkeypatch.setenv("ELD_WEBHOOK_SECRET_SAMSARA", secret)
+    monkeypatch.setenv("ELD_WEBHOOK_REPLAY_WINDOW_SECONDS", "300")
+
+    body = b'{"lat": 12.7855, "lng": 45.0187}'
+    now_ts = str(int(datetime.now(timezone.utc).timestamp()))
+    raw_sig = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    ts_sig = "sha256=" + hmac.new(secret.encode(), f"{now_ts}.".encode() + body, hashlib.sha256).hexdigest()
+
+    def make_req(headers: dict[str, str]) -> Request:
+        scope = {
+            "type": "http",
+            "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        }
+        return Request(scope)
+
+    assert _verify_eld_webhook_hmac("samsara", body, make_req({"x-trucker-signature-256": raw_sig})) == "HMAC_VERIFIED"
+    assert (
+        _verify_eld_webhook_hmac(
+            "samsara",
+            body,
+            make_req({"x-trucker-signature-256": ts_sig, "x-trucker-timestamp": now_ts}),
+        )
+        == "HMAC_VERIFIED"
+    )
+
+    with pytest.raises(HTTPException) as exc_missing:
+        _verify_eld_webhook_hmac("samsara", body, make_req({}))
+    assert exc_missing.value.status_code == 401
+
+    with pytest.raises(HTTPException) as exc_bad:
+        _verify_eld_webhook_hmac("samsara", body, make_req({"x-trucker-signature-256": "sha256=" + "0" * 64}))
+    assert exc_bad.value.status_code == 401
+
+    expired_ts = str(int(datetime.now(timezone.utc).timestamp()) - 900)
+    expired_sig = "sha256=" + hmac.new(secret.encode(), f"{expired_ts}.".encode() + body, hashlib.sha256).hexdigest()
+    with pytest.raises(HTTPException) as exc_exp:
+        _verify_eld_webhook_hmac(
+            "samsara",
+            body,
+            make_req({"x-trucker-signature-256": expired_sig, "x-trucker-timestamp": expired_ts}),
+        )
+    assert exc_exp.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_eld_webhook_ingestion_idempotency_and_control_tower_privacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify POST /v2/telemetry/webhooks/{provider} (202, replay, 401) & CITY_LEVEL privacy."""
+    _SEEN_EVENT_KEYS.clear()
+    secret = "test-eld-webhook-secret"
+    monkeypatch.setenv("ELD_WEBHOOK_SECRET_SAMSARA", secret)
+
+    truck_id = uuid.uuid4()
+    carrier_id = uuid.uuid4()
+    truck = Truck(
+        id=truck_id,
+        carrier_tenant_id=carrier_id,
+        plate_number="YE-ADE-77402",
+        plate_country_iso2="YE",
+        truck_type=TruckType.REEFER_CHILLED,
+        make_model="Volvo FH16",
+        manufacture_year=2024,
+        payload_capacity_kg=24_000,
+        cargo_volume_cbm=Decimal("60.00"),
+        availability_status=TruckAvailabilityStatus.AVAILABLE_NOW,
+    )
+
+    mock_session = AsyncMock(spec=AsyncSession)
+    mock_session.add = MagicMock()
+    # Calls: 1) _resolve_eld_truck -> truck, 2) active shipment -> None, 3) existing_ping -> None
+    mock_session.scalar.side_effect = [truck, None, None]
+
+    async def override_session():
+        yield mock_session
+
+    app.dependency_overrides[get_async_session] = override_session
+    app.state.redis = None
+    try:
+        payload_dict = {
+            "provider_event_id": "sam-evt-998811",
+            "plate_number": "YE-ADE-77402",
+            "lat": 12.785497,
+            "lng": 45.018654,
+            "speed_mph": 50,
+            "heading": 120,
+            "reefer_temp_fahrenheit": 35.6,
+            "recorded_at": "2026-12-15T09:00:00Z",
+        }
+        raw_body = json.dumps(payload_dict).encode("utf-8")
+        good_sig = "sha256=" + hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            # 1. Invalid HMAC rejected with 401
+            bad_resp = await client.post(
+                "/v2/telemetry/webhooks/samsara",
+                content=raw_body,
+                headers={"Content-Type": "application/json", "X-Trucker-Signature-256": "sha256=" + "f" * 64},
+            )
+            assert bad_resp.status_code == 401
+
+            # 2. Valid signed ping accepted (202) with mph->km/h & F->C normalization
+            ok_resp = await client.post(
+                "/v2/telemetry/webhooks/samsara",
+                content=raw_body,
+                headers={"Content-Type": "application/json", "X-Trucker-Signature-256": good_sig},
+            )
+            assert ok_resp.status_code == 202
+            ok_data = ok_resp.json()
+            assert ok_data["deduplicated"] is False
+            assert ok_data["auth_mode"] == "HMAC_VERIFIED"
+            assert ok_data["provider"] == "samsara"
+            assert ok_data["speed_kmh"] == pytest.approx(80.47, rel=1e-2)
+            assert ok_data["reefer_temp_celsius"] == pytest.approx(2.0, rel=1e-2)
+
+            # 3. Duplicate replay returns 202 with deduplicated=True and zero extra DB writes
+            mock_session.scalar.side_effect = [truck, None]
+            replay_resp = await client.post(
+                "/v2/telemetry/webhooks/samsara",
+                content=raw_body,
+                headers={"Content-Type": "application/json", "X-Trucker-Signature-256": good_sig},
+            )
+            assert replay_resp.status_code == 202
+            replay_data = replay_resp.json()
+            assert replay_data["deduplicated"] is True
+            assert replay_data["idempotent_replay"] is True
+
+            # 4. Control tower enforces CITY_LEVEL rounding on geofence_events for non-live trucks
+            live_truck_id = uuid.uuid4()
+            live_truck = Truck(
+                id=live_truck_id,
+                carrier_tenant_id=carrier_id,
+                plate_number="SA-RUH-90418",
+                plate_country_iso2="SA",
+                truck_type=TruckType.FLATBED_12M,
+                make_model="Scania R500",
+                manufacture_year=2024,
+                payload_capacity_kg=28_000,
+                cargo_volume_cbm=Decimal("65.00"),
+                availability_status=TruckAvailabilityStatus.EN_ROUTE_LOADED,
+            )
+            now_dt = datetime.now(timezone.utc)
+            ping_city = GpsTelemetryPing(
+                truck_id=truck_id,
+                recorded_at=now_dt,
+                latitude=Decimal("12.785497"),
+                longitude=Decimal("45.018654"),
+                location="SRID=4326;POINT(45.018654 12.785497)",
+                speed_kmh=Decimal("40.00"),
+                heading_deg=Decimal("90.00"),
+            )
+            ping_live = GpsTelemetryPing(
+                truck_id=live_truck_id,
+                recorded_at=now_dt,
+                latitude=Decimal("15.369445"),
+                longitude=Decimal("44.191006"),
+                location="SRID=4326;POINT(44.191006 15.369445)",
+                speed_kmh=Decimal("75.00"),
+                heading_deg=Decimal("10.00"),
+            )
+
+            class _ScalarList:
+                def __init__(self, rows: list[Any]) -> None:
+                    self._rows = rows
+
+                def all(self) -> list[Any]:
+                    return self._rows
+
+            mock_session.scalars.side_effect = [
+                _ScalarList([truck, live_truck]),  # trucks
+                _ScalarList([]),  # tenants
+                _ScalarList([]),  # hubs
+                _ScalarList([]),  # shipments
+                _ScalarList([]),  # users
+                _ScalarList([ping_city, ping_live]),  # recent_pings
+            ]
+
+            ct_resp = await client.get("/v2/telemetry/control-tower")
+            assert ct_resp.status_code == 200
+            ct_data = ct_resp.json()
+            ev_by_truck = {e["truck_id"]: e for e in ct_data["geofence_events"]}
+            assert ev_by_truck[str(truck_id)]["privacy_mode"] == "CITY_LEVEL"
+            assert ev_by_truck[str(truck_id)]["latitude"] == 12.79
+            assert ev_by_truck[str(truck_id)]["longitude"] == 45.02
+            assert ev_by_truck[str(truck_id)]["speed_kmh"] == 0.0
+            assert ev_by_truck[str(live_truck_id)]["privacy_mode"] == "LIVE_SHIPMENT"
+            assert ev_by_truck[str(live_truck_id)]["latitude"] == 15.36945
+            assert ev_by_truck[str(live_truck_id)]["longitude"] == 44.19101
+    finally:
+        _SEEN_EVENT_KEYS.clear()
+        app.dependency_overrides.clear()
+
+
 def test_wms_uom_converter_and_3d_load_builder_dot_weight() -> None:
     """Verify EA/BOX/CASE/PALLET conversion and 3D trailer DOT payload enforcement."""
     conv = convert_uom_quantity(
@@ -477,3 +688,39 @@ async def test_live_postgres_end_to_end_escrow_double_entry_settlement() -> None
         await session.rollback()
 
     await test_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_dialect_agnostic_sqlite_metadata_create_all() -> None:
+    """Verify Uuid, JSON variant, func.now(), and Geo POINT variant create cleanly on in-memory SQLite."""
+    sqlite_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    try:
+        await bootstrap_database(sqlite_engine)
+        session_factory = async_sessionmaker(sqlite_engine, expire_on_commit=False)
+        async with session_factory() as session:
+            tenant = Tenant(
+                slug=f"sqlite-check-{uuid.uuid4().hex[:6]}",
+                name_en="SQLite Compatibility Fleet",
+                name_ar="أسطول توافق SQLite",
+                tenant_type=TenantType.CARRIER_FLEET,
+                branding_config={"accent": "#F59E0B"},
+            )
+            session.add(tenant)
+            await session.flush()
+            truck = Truck(
+                carrier_tenant_id=tenant.id,
+                plate_number=f"YE-TST-{uuid.uuid4().hex[:5].upper()}",
+                truck_type=TruckType.FLATBED_12M,
+                make_model="Volvo FH16",
+                manufacture_year=2024,
+                payload_capacity_kg=25_000,
+                cargo_volume_cbm=Decimal("60.00"),
+                current_location="SRID=4326;POINT(45.018654 12.785497)",
+            )
+            session.add(truck)
+            await session.commit()
+            assert tenant.created_at is not None
+            assert tenant.branding_config == {"accent": "#F59E0B"}
+            assert truck.id is not None
+    finally:
+        await sqlite_engine.dispose()

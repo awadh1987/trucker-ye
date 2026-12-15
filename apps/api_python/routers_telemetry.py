@@ -11,16 +11,22 @@ Implements:
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import hmac
 import json
 import math
+import os
+import re
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import asc, desc, select
+from sqlalchemy import asc, desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api_python.models import (
@@ -45,6 +51,11 @@ DETENTION_FREE_SECONDS: Final[int] = 7_200  # 2 hours free wait time
 DETENTION_HOURLY_RATE_CENTS: Final[int] = 7_500  # $75.00/hr in integer USD cents
 REEFER_TOLERANCE_CELSIUS: Final[Decimal] = Decimal("2.50")
 GPS_PUBSUB_CHANNEL: Final[str] = "trucker:gps:live:v1"
+SAFE_PROVIDER_RE: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9_-]{1,39}$")
+HEX64_SIG_RE: Final[re.Pattern[str]] = re.compile(r"^(?:sha256=)?([a-f0-9]{64})$", re.IGNORECASE)
+DEFAULT_REPLAY_WINDOW_SECONDS: Final[int] = 300
+MAX_SEEN_EVENT_KEYS: Final[int] = 5_000
+_SEEN_EVENT_KEYS: OrderedDict[str, float] = OrderedDict()
 
 
 # ==============================================================================
@@ -119,6 +130,7 @@ class TelemetryPingIngestRequest(BaseModel):
 
     truck_id: uuid.UUID
     shipment_id: uuid.UUID | None = None
+    client_event_id: str | None = Field(default=None, max_length=128)
     latitude: Decimal = Field(..., ge=Decimal("-90"), le=Decimal("90"))
     longitude: Decimal = Field(..., ge=Decimal("-180"), le=Decimal("180"))
     speed_kmh: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0"))
@@ -131,19 +143,347 @@ class TelemetryPingIngestRequest(BaseModel):
     recorded_at: datetime | None = None
 
 
+class EldWebhookIngestRequest(BaseModel):
+    """External ELD/GPS provider webhook payload with flexible field & unit aliases."""
+
+    provider_event_id: str | None = Field(default=None, max_length=128)
+    client_event_id: str | None = Field(default=None, max_length=128)
+    event_id: str | None = Field(default=None, max_length=128)
+    truck_id: uuid.UUID | None = None
+    vehicle_id: str | None = Field(default=None, max_length=128)
+    external_device_id: str | None = Field(default=None, max_length=128)
+    plate_number: str | None = Field(default=None, max_length=40)
+    shipment_id: uuid.UUID | None = None
+    latitude: Decimal | None = Field(default=None, ge=Decimal("-90"), le=Decimal("90"))
+    lat: Decimal | None = Field(default=None, ge=Decimal("-90"), le=Decimal("90"))
+    longitude: Decimal | None = Field(default=None, ge=Decimal("-180"), le=Decimal("180"))
+    lng: Decimal | None = Field(default=None, ge=Decimal("-180"), le=Decimal("180"))
+    lon: Decimal | None = Field(default=None, ge=Decimal("-180"), le=Decimal("180"))
+    speed_kmh: Decimal | None = Field(default=None, ge=Decimal("0"))
+    speed_mph: Decimal | None = Field(default=None, ge=Decimal("0"))
+    speed_mps: Decimal | None = Field(default=None, ge=Decimal("0"))
+    heading_deg: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("360"))
+    heading: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("360"))
+    altitude_meters: Decimal | None = None
+    fuel_level_pct: Decimal | None = Field(default=None, ge=Decimal("0"), le=Decimal("100"))
+    reefer_temp_celsius: Decimal | None = None
+    reefer_temp_c: Decimal | None = None
+    reefer_temp_fahrenheit: Decimal | None = None
+    battery_pct: int | None = Field(default=None, ge=0, le=100)
+    is_offline_synced: bool = False
+    recorded_at: datetime | None = None
+    timestamp: datetime | None = None
+
+
+def _parse_webhook_timestamp(raw_ts: str) -> float:
+    cleaned = raw_ts.strip()
+    try:
+        return float(cleaned)
+    except ValueError:
+        pass
+    try:
+        iso_val = cleaned[:-1] + "+00:00" if cleaned.endswith("Z") else cleaned
+        dt = datetime.fromisoformat(iso_val)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid ELD webhook timestamp header.",
+        ) from exc
+
+
+def _verify_eld_webhook_hmac(provider: str, raw_body: bytes, request: Request) -> str:
+    """Verify HMAC-SHA256 signature and optional timestamp replay window for ELD webhooks."""
+    norm_provider = provider.strip().lower()
+    if not SAFE_PROVIDER_RE.match(norm_provider):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid telemetry provider identifier.",
+        )
+
+    env_key = f"ELD_WEBHOOK_SECRET_{norm_provider.upper().replace('-', '_')}"
+    secret = os.getenv(env_key, "").strip() or os.getenv("ELD_WEBHOOK_SECRET", "").strip()
+
+    sig_header = (
+        request.headers.get("x-trucker-signature-256")
+        or request.headers.get("x-eld-signature-256")
+        or request.headers.get("x-hub-signature-256")
+        or request.headers.get("x-webhook-signature")
+        or ""
+    ).strip()
+
+    ts_header = (
+        request.headers.get("x-trucker-timestamp")
+        or request.headers.get("x-eld-timestamp")
+        or request.headers.get("x-webhook-timestamp")
+        or ""
+    ).strip()
+
+    if ts_header:
+        req_ts = _parse_webhook_timestamp(ts_header)
+        try:
+            replay_window = int(
+                os.getenv("ELD_WEBHOOK_REPLAY_WINDOW_SECONDS", str(DEFAULT_REPLAY_WINDOW_SECONDS))
+            )
+        except ValueError:
+            replay_window = DEFAULT_REPLAY_WINDOW_SECONDS
+        now_ts = datetime.now(timezone.utc).timestamp()
+        if abs(now_ts - req_ts) > max(1, replay_window):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="ELD webhook timestamp outside permitted replay window.",
+            )
+
+    if secret:
+        if not sig_header:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing ELD webhook HMAC-SHA256 signature header.",
+            )
+        match = HEX64_SIG_RE.match(sig_header)
+        if not match:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Malformed ELD webhook HMAC-SHA256 signature header.",
+            )
+        provided_hex = match.group(1).lower()
+        secret_bytes = secret.encode("utf-8")
+        expected_raw = hmac.new(secret_bytes, raw_body, hashlib.sha256).hexdigest()
+        valid = hmac.compare_digest(provided_hex, expected_raw)
+        if not valid and ts_header:
+            signed_payload = f"{ts_header}.".encode("utf-8") + raw_body
+            expected_ts = hmac.new(secret_bytes, signed_payload, hashlib.sha256).hexdigest()
+            valid = hmac.compare_digest(provided_hex, expected_ts)
+        if not valid:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid ELD webhook HMAC-SHA256 signature.",
+            )
+        return "HMAC_VERIFIED"
+
+    require_sig = os.getenv("ELD_WEBHOOK_REQUIRE_SIGNATURE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if require_sig:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="ELD webhook signature secret not configured while signature enforcement is enabled.",
+        )
+
+    if sig_header and not HEX64_SIG_RE.match(sig_header):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Malformed ELD webhook HMAC-SHA256 signature header.",
+        )
+    return "SANDBOX_UNSIGNED"
+
+
+def _remember_event_key(event_key: str) -> bool:
+    """Record event_key in bounded LRU cache; return True if already seen."""
+    if event_key in _SEEN_EVENT_KEYS:
+        _SEEN_EVENT_KEYS.move_to_end(event_key)
+        return True
+    _SEEN_EVENT_KEYS[event_key] = datetime.now(timezone.utc).timestamp()
+    while len(_SEEN_EVENT_KEYS) > MAX_SEEN_EVENT_KEYS:
+        _SEEN_EVENT_KEYS.popitem(last=False)
+    return False
+
+
+async def _is_duplicate_event_key(request: Request, event_key: str) -> bool:
+    """Check Redis + process-local LRU cache for idempotent webhook/ping replay."""
+    redis_client = getattr(request.app.state, "redis", None)
+    if redis_client is not None:
+        with contextlib.suppress(Exception):
+            acquired = await redis_client.set(
+                f"trucker:telemetry:dedup:{event_key}",
+                "1",
+                nx=True,
+                ex=86_400,
+            )
+            if not acquired:
+                return True
+            _remember_event_key(event_key)
+            return False
+    return _remember_event_key(event_key)
+
+
+async def _resolve_eld_truck(
+    session: AsyncSession, payload: EldWebhookIngestRequest
+) -> Truck:
+    """Resolve Truck from UUID, ELD_DEVICE_MAP_JSON mapping, or plate_number."""
+    if payload.truck_id is not None:
+        truck = await session.scalar(select(Truck).where(Truck.id == payload.truck_id))
+        if truck is not None:
+            return truck
+
+    raw_map = os.getenv("ELD_DEVICE_MAP_JSON", "").strip()
+    device_map: dict[str, str] = {}
+    if raw_map:
+        with contextlib.suppress(json.JSONDecodeError, TypeError):
+            parsed = json.loads(raw_map)
+            if isinstance(parsed, dict):
+                device_map = {str(k).strip(): str(v).strip() for k, v in parsed.items()}
+
+    candidates = [
+        c.strip()
+        for c in (payload.external_device_id, payload.vehicle_id, payload.plate_number)
+        if c and c.strip()
+    ]
+    for candidate in candidates:
+        mapped_id = device_map.get(candidate)
+        if mapped_id:
+            with contextlib.suppress(ValueError):
+                mapped_uuid = uuid.UUID(mapped_id)
+                truck = await session.scalar(select(Truck).where(Truck.id == mapped_uuid))
+                if truck is not None:
+                    return truck
+        with contextlib.suppress(ValueError):
+            parsed_uuid = uuid.UUID(candidate)
+            truck = await session.scalar(select(Truck).where(Truck.id == parsed_uuid))
+            if truck is not None:
+                return truck
+
+    for candidate in candidates:
+        truck = await session.scalar(
+            select(Truck).where(func.lower(Truck.plate_number) == candidate.lower())
+        )
+        if truck is not None:
+            return truck
+
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Truck not found for provided ELD device or vehicle identifier.",
+    )
+
+
+def _normalize_eld_ping(
+    payload: EldWebhookIngestRequest, truck: Truck
+) -> TelemetryPingIngestRequest:
+    """Normalize external ELD units (mph/mps -> km/h, Fahrenheit -> Celsius) and coordinates."""
+    lat = payload.latitude if payload.latitude is not None else payload.lat
+    lng = (
+        payload.longitude
+        if payload.longitude is not None
+        else (payload.lng if payload.lng is not None else payload.lon)
+    )
+    if lat is None or lng is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Both latitude (or lat) and longitude (or lng/lon) are required.",
+        )
+
+    if payload.speed_kmh is not None:
+        speed_kmh = payload.speed_kmh
+    elif payload.speed_mph is not None:
+        speed_kmh = (payload.speed_mph * Decimal("1.60934")).quantize(Decimal("0.01"))
+    elif payload.speed_mps is not None:
+        speed_kmh = (payload.speed_mps * Decimal("3.6")).quantize(Decimal("0.01"))
+    else:
+        speed_kmh = Decimal("0.00")
+
+    heading_deg = (
+        payload.heading_deg
+        if payload.heading_deg is not None
+        else (payload.heading if payload.heading is not None else Decimal("0.00"))
+    )
+
+    if payload.reefer_temp_celsius is not None:
+        reefer_c = payload.reefer_temp_celsius
+    elif payload.reefer_temp_c is not None:
+        reefer_c = payload.reefer_temp_c
+    elif payload.reefer_temp_fahrenheit is not None:
+        reefer_c = (
+            (payload.reefer_temp_fahrenheit - Decimal("32")) * Decimal("5") / Decimal("9")
+        ).quantize(Decimal("0.01"))
+    else:
+        reefer_c = None
+
+    event_id = payload.provider_event_id or payload.client_event_id or payload.event_id
+    recorded_at = payload.recorded_at or payload.timestamp
+
+    return TelemetryPingIngestRequest(
+        truck_id=truck.id,
+        shipment_id=payload.shipment_id,
+        client_event_id=event_id,
+        latitude=lat,
+        longitude=lng,
+        speed_kmh=speed_kmh,
+        heading_deg=heading_deg,
+        altitude_meters=payload.altitude_meters,
+        fuel_level_pct=payload.fuel_level_pct,
+        reefer_temp_celsius=reefer_c,
+        battery_pct=payload.battery_pct,
+        is_offline_synced=payload.is_offline_synced,
+        recorded_at=recorded_at,
+    )
+
+
 # ==============================================================================
 # Telemetry Ingestion & Public Zero-Login Tracking Endpoints
 # ==============================================================================
 
 
-@router.post("/v2/telemetry/pings", status_code=status.HTTP_202_ACCEPTED)
-async def ingest_telemetry_ping(
+async def _ingest_telemetry_core(
     body: TelemetryPingIngestRequest,
     request: Request,
-    session: AsyncSession = Depends(get_async_session),
+    session: AsyncSession,
+    *,
+    provider: str = "direct",
+    auth_mode: str = "DIRECT_API",
+    resolved_truck: Truck | None = None,
 ) -> dict[str, Any]:
-    """Ingest 10s GPS & reefer ping, run 0.5-mile geofence + 2h detention timer, broadcast via Redis."""
+    """Idempotently persist 10s GPS & reefer ping, run 0.5-mile geofence + 2h detention, broadcast via Redis."""
     recorded_at = body.recorded_at or datetime.now(timezone.utc)
+    if recorded_at.tzinfo is None:
+        recorded_at = recorded_at.replace(tzinfo=timezone.utc)
+
+    event_id = (
+        body.client_event_id
+        or request.headers.get("x-idempotency-key")
+        or request.headers.get("x-event-id")
+    )
+    event_id = event_id.strip() if event_id and event_id.strip() else None
+
+    if event_id is not None:
+        dedup_key = f"{provider}:{event_id}"
+        if await _is_duplicate_event_key(request, dedup_key):
+            return {
+                "event": "TELEMETRY_PING_V2",
+                "provider": provider,
+                "auth_mode": auth_mode,
+                "event_id": event_id,
+                "deduplicated": True,
+                "idempotent_replay": True,
+                "truck_id": str(body.truck_id),
+                "shipment_id": str(body.shipment_id) if body.shipment_id else None,
+                "recorded_at": recorded_at.isoformat(),
+            }
+
+    existing_ping = await session.scalar(
+        select(GpsTelemetryPing).where(
+            GpsTelemetryPing.truck_id == body.truck_id,
+            GpsTelemetryPing.recorded_at == recorded_at,
+        )
+    )
+    if existing_ping is not None:
+        return {
+            "event": "TELEMETRY_PING_V2",
+            "provider": provider,
+            "auth_mode": auth_mode,
+            "event_id": event_id,
+            "deduplicated": True,
+            "idempotent_replay": True,
+            "truck_id": str(body.truck_id),
+            "shipment_id": str(existing_ping.shipment_id) if existing_ping.shipment_id else None,
+            "latitude": float(existing_ping.latitude),
+            "longitude": float(existing_ping.longitude),
+            "recorded_at": recorded_at.isoformat(),
+        }
+
     wkt_point = f"SRID=4326;POINT({body.longitude} {body.latitude})"
 
     ping = GpsTelemetryPing(
@@ -163,7 +503,7 @@ async def ingest_telemetry_ping(
     )
     session.add(ping)
 
-    truck = await session.scalar(select(Truck).where(Truck.id == body.truck_id))
+    truck = resolved_truck or await session.scalar(select(Truck).where(Truck.id == body.truck_id))
     if truck is not None:
         truck.current_latitude = body.latitude
         truck.current_longitude = body.longitude
@@ -272,10 +612,29 @@ async def ingest_telemetry_ping(
                     shipment.target_temp_celsius, body.reefer_temp_celsius
                 )
 
-    await session.commit()
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        return {
+            "event": "TELEMETRY_PING_V2",
+            "provider": provider,
+            "auth_mode": auth_mode,
+            "event_id": event_id,
+            "deduplicated": True,
+            "idempotent_replay": True,
+            "truck_id": str(body.truck_id),
+            "shipment_id": str(body.shipment_id) if body.shipment_id else None,
+            "recorded_at": recorded_at.isoformat(),
+        }
 
     broadcast_event = {
         "event": "TELEMETRY_PING_V2",
+        "provider": provider,
+        "auth_mode": auth_mode,
+        "event_id": event_id,
+        "deduplicated": False,
+        "idempotent_replay": False,
         "truck_id": str(body.truck_id),
         "shipment_id": str(body.shipment_id) if body.shipment_id else None,
         "latitude": float(body.latitude),
@@ -301,6 +660,59 @@ async def ingest_telemetry_ping(
             )
 
     return broadcast_event
+
+
+@router.post("/v2/telemetry/pings", status_code=status.HTTP_202_ACCEPTED)
+async def ingest_telemetry_ping(
+    body: TelemetryPingIngestRequest,
+    request: Request,
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Ingest 10s GPS & reefer ping, run 0.5-mile geofence + 2h detention timer, broadcast via Redis."""
+    return await _ingest_telemetry_core(body, request, session)
+
+
+@router.post("/v2/telemetry/webhooks/{provider}", status_code=status.HTTP_202_ACCEPTED)
+@router.post("/api/v2/telemetry/webhooks/{provider}", status_code=status.HTTP_202_ACCEPTED)
+async def ingest_eld_provider_webhook(
+    provider: str,
+    request: Request,
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Authenticated external ELD/GPS webhook endpoint with HMAC-SHA256 & idempotent replay."""
+    raw_body = await request.body()
+    auth_mode = _verify_eld_webhook_hmac(provider, raw_body, request)
+
+    try:
+        raw_json = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid JSON payload for ELD telemetry webhook.",
+        ) from exc
+
+    payload = EldWebhookIngestRequest.model_validate(raw_json)
+    truck = await _resolve_eld_truck(session, payload)
+    normalized = _normalize_eld_ping(payload, truck)
+
+    if normalized.shipment_id is None:
+        active_shipment_id = await session.scalar(
+            select(Shipment.id).where(
+                Shipment.assigned_truck_id == truck.id,
+                Shipment.status.in_(ACTIVE_SHIPMENT_STATUSES),
+            )
+        )
+        if active_shipment_id is not None:
+            normalized.shipment_id = active_shipment_id
+
+    return await _ingest_telemetry_core(
+        normalized,
+        request,
+        session,
+        provider=provider.strip().lower(),
+        auth_mode=auth_mode,
+        resolved_truck=truck,
+    )
 
 
 @router.get("/v2/tracking/public/{tracking_token}")
@@ -494,6 +906,7 @@ async def get_telemetry_control_tower(
             latest_ping_by_truck[ping.truck_id] = ping
 
     units: list[dict[str, Any]] = []
+    live_truck_ids: set[uuid.UUID] = set()
     available_now = 0
     available_soon = 0
     en_route_loaded = 0
@@ -523,6 +936,8 @@ async def get_telemetry_control_tower(
         is_live_shipment = (
             active_sh is not None or tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
         )
+        if is_live_shipment:
+            live_truck_ids.add(tr.id)
         raw_lat = (
             float(latest_ping.latitude)
             if latest_ping is not None
@@ -594,21 +1009,27 @@ async def get_telemetry_control_tower(
             }
         )
 
-    geofence_events = [
-        {
-            "truck_id": str(p.truck_id),
-            "plate": truck_by_id[p.truck_id].plate_number if p.truck_id in truck_by_id else None,
-            "shipment_id": str(p.shipment_id) if p.shipment_id else None,
-            "latitude": float(p.latitude),
-            "longitude": float(p.longitude),
-            "speed_kmh": float(p.speed_kmh),
-            "reefer_temp_celsius": (
-                float(p.reefer_temp_celsius) if p.reefer_temp_celsius is not None else None
-            ),
-            "recorded_at": p.recorded_at.isoformat(),
-        }
-        for p in recent_pings
-    ]
+    geofence_events = []
+    for p in recent_pings:
+        tr = truck_by_id.get(p.truck_id)
+        is_live = p.truck_id in live_truck_ids or (
+            tr is not None and tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
+        )
+        geofence_events.append(
+            {
+                "truck_id": str(p.truck_id),
+                "plate": tr.plate_number if tr is not None else None,
+                "shipment_id": str(p.shipment_id) if p.shipment_id else None,
+                "privacy_mode": "LIVE_SHIPMENT" if is_live else "CITY_LEVEL",
+                "latitude": round(float(p.latitude), 5 if is_live else 2),
+                "longitude": round(float(p.longitude), 5 if is_live else 2),
+                "speed_kmh": float(p.speed_kmh) if is_live else 0.0,
+                "reefer_temp_celsius": (
+                    float(p.reefer_temp_celsius) if p.reefer_temp_celsius is not None else None
+                ),
+                "recorded_at": p.recorded_at.isoformat(),
+            }
+        )
 
     return {
         "summary": {

@@ -52,6 +52,7 @@ type AvailabilityStatus =
 type UomUnit = 'EA' | 'BOX' | 'CASE' | 'PALLET';
 
 interface SkuSpec {
+  itemId: string;
   skuCode: string;
   barcode: string;
   nameEn: string;
@@ -91,12 +92,31 @@ interface AsnScanQueueRow {
   id: number;
   client_event_id: string;
   warehouse_id: string;
+  zone_id: string | null;
+  item_id: string | null;
+  scanned_by_user_id: string | null;
+  shipment_id: string | null;
   sku_code: string;
   barcode: string;
   uom: UomUnit;
   quantity: number;
   base_ea_qty: number;
+  lot_number: string | null;
   scanned_at: string;
+  synced: number;
+}
+
+interface TruckStatusQueueRow {
+  id: number;
+  client_event_id: string;
+  truck_id: string;
+  availability_status: AvailabilityStatus;
+  latitude: number | null;
+  longitude: number | null;
+  speed_kmh: number | null;
+  heading_deg: number | null;
+  reason_note: string | null;
+  recorded_at: string;
   synced: number;
 }
 
@@ -127,8 +147,12 @@ const API_BASE_URL =
 const WEB_BASE_URL = 'https://trucker-ye.online';
 const SUPPORT_PHONE = '+967736735733';
 
-const DEFAULT_VEHICLE_ID = 'TRK-YE-1042';
-const DEFAULT_SHIPMENT_ID = 'SHP-2026-8841';
+const DEFAULT_VEHICLE_LABEL = 'TRK-YE-1042';
+const DEFAULT_SHIPMENT_LABEL = 'SHP-2026-8841';
+const DEFAULT_VEHICLE_ID = '11111111-1111-4111-8111-111111111042';
+const DEFAULT_SHIPMENT_ID = '22222222-2222-4222-8222-222222228841';
+const DEFAULT_ZONE_ID = '33333333-3333-4333-8333-333333330001';
+const DEFAULT_OPERATOR_USER_ID = '44444444-4444-4444-8444-444444440001';
 
 const FALLBACK_MARKET: MarketSummary = {
   trucksCount: 14,
@@ -149,13 +173,14 @@ const FALLBACK_MARKET: MarketSummary = {
 };
 
 const WAREHOUSES = [
-  { id: 'WH-ADN-01', en: 'Aden Port Free Zone', ar: 'المنطقة الحرة بميناء عدن' },
-  { id: 'WH-SAH-02', en: "Sana'a Central Hub", ar: 'المستودع المركزي - صنعاء' },
-  { id: 'WH-WDH-03', en: 'Al Wadeeah Cross-Dock', ar: 'منصة عبور منفذ الوديعة' },
+  { id: '55555555-5555-4555-8555-555555550001', code: 'WH-ADN-01', en: 'Aden Port Free Zone', ar: 'المنطقة الحرة بميناء عدن' },
+  { id: '55555555-5555-4555-8555-555555550002', code: 'WH-SAH-02', en: "Sana'a Central Hub", ar: 'المستودع المركزي - صنعاء' },
+  { id: '55555555-5555-4555-8555-555555550003', code: 'WH-WDH-03', en: 'Al Wadeeah Cross-Dock', ar: 'منصة عبور منفذ الوديعة' },
 ];
 
 const SKU_CATALOG: SkuSpec[] = [
   {
+    itemId: '66666666-6666-4666-8666-666666660001',
     skuCode: 'MED-IV-500',
     barcode: '6291041500012',
     nameEn: 'Sterile IV Saline Pack (500ml)',
@@ -166,6 +191,7 @@ const SKU_CATALOG: SkuSpec[] = [
     unitWeightKg: 0.55,
   },
   {
+    itemId: '66666666-6666-4666-8666-666666660002',
     skuCode: 'FOOD-FLR-25',
     barcode: '6291041500029',
     nameEn: 'Fortified Wheat Flour Sack',
@@ -176,6 +202,7 @@ const SKU_CATALOG: SkuSpec[] = [
     unitWeightKg: 25.0,
   },
   {
+    itemId: '66666666-6666-4666-8666-666666660003',
     skuCode: 'SOLAR-INV-5K',
     barcode: '6291041500036',
     nameEn: 'Hybrid Solar Inverter 5kW',
@@ -307,6 +334,7 @@ export default function App() {
   const [gpsQueue, setGpsQueue] = useState<GpsQueueRow[]>([]);
   const [epodQueue, setEpodQueue] = useState<EpodQueueRow[]>([]);
   const [asnQueue, setAsnQueue] = useState<AsnScanQueueRow[]>([]);
+  const [statusQueue, setStatusQueue] = useState<TruckStatusQueueRow[]>([]);
 
   const isRTL = locale === 'ar';
   const t = useCallback((en: string, ar: string) => (locale === 'ar' ? ar : en), [locale]);
@@ -410,14 +438,16 @@ export default function App() {
   const refreshQueues = useCallback(async () => {
     const db = dbRef.current;
     if (!db) return;
-    const [gpsRows, epodRows, asnRows] = await Promise.all([
+    const [gpsRows, epodRows, asnRows, statusRows] = await Promise.all([
       db.getAllAsync<GpsQueueRow>('SELECT * FROM gps_ping_queue ORDER BY id DESC LIMIT 25'),
       db.getAllAsync<EpodQueueRow>('SELECT * FROM epod_queue ORDER BY id DESC LIMIT 25'),
       db.getAllAsync<AsnScanQueueRow>('SELECT * FROM asn_scan_queue ORDER BY id DESC LIMIT 25'),
+      db.getAllAsync<TruckStatusQueueRow>('SELECT * FROM truck_status_queue ORDER BY id DESC LIMIT 25'),
     ]);
     setGpsQueue(gpsRows);
     setEpodQueue(epodRows);
     setAsnQueue(asnRows);
+    setStatusQueue(statusRows);
   }, []);
 
   // Initialize SQLite offline tables
@@ -455,15 +485,46 @@ export default function App() {
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             client_event_id TEXT NOT NULL UNIQUE,
             warehouse_id TEXT NOT NULL,
+            zone_id TEXT,
+            item_id TEXT,
+            scanned_by_user_id TEXT,
+            shipment_id TEXT,
             sku_code TEXT NOT NULL,
             barcode TEXT NOT NULL,
             uom TEXT NOT NULL,
             quantity INTEGER NOT NULL,
             base_ea_qty INTEGER NOT NULL,
+            lot_number TEXT DEFAULT 'DEFAULT',
             scanned_at TEXT NOT NULL,
             synced INTEGER NOT NULL DEFAULT 0
           );
+          CREATE TABLE IF NOT EXISTS truck_status_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            client_event_id TEXT NOT NULL UNIQUE,
+            truck_id TEXT NOT NULL,
+            availability_status TEXT NOT NULL,
+            latitude REAL,
+            longitude REAL,
+            speed_kmh REAL,
+            heading_deg REAL,
+            reason_note TEXT,
+            recorded_at TEXT NOT NULL,
+            synced INTEGER NOT NULL DEFAULT 0
+          );
         `);
+        for (const alterSql of [
+          'ALTER TABLE asn_scan_queue ADD COLUMN zone_id TEXT',
+          'ALTER TABLE asn_scan_queue ADD COLUMN item_id TEXT',
+          'ALTER TABLE asn_scan_queue ADD COLUMN scanned_by_user_id TEXT',
+          'ALTER TABLE asn_scan_queue ADD COLUMN shipment_id TEXT',
+          "ALTER TABLE asn_scan_queue ADD COLUMN lot_number TEXT DEFAULT 'DEFAULT'",
+        ]) {
+          try {
+            await db.execAsync(alterSql);
+          } catch {
+            // Column already exists on upgraded databases
+          }
+        }
         if (!active) return;
         dbRef.current = db;
         setDbReady(true);
@@ -542,14 +603,48 @@ export default function App() {
     return () => clearInterval(timer);
   }, [activeTab, dbReady, gpsBroadcastOn, recordGpsPing]);
 
-  // 1-tap driver availability update
+  // 1-tap driver availability update with persistent offline queue
+  const queueTruckStatusMutation = useCallback(
+    async (
+      nextStatus: AvailabilityStatus,
+      speedKmh: number,
+      reasonNote: string
+    ) => {
+      const db = dbRef.current;
+      if (!db) return;
+      await db.runAsync(
+        `INSERT INTO truck_status_queue
+          (client_event_id, truck_id, availability_status, latitude, longitude, speed_kmh, heading_deg, reason_note, recorded_at, synced)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        [
+          createClientEventId('STS'),
+          vehicleId,
+          nextStatus,
+          lastCoord.lat,
+          lastCoord.lng,
+          speedKmh,
+          0,
+          reasonNote,
+          new Date().toISOString(),
+        ]
+      );
+      await refreshQueues();
+    },
+    [lastCoord.lat, lastCoord.lng, refreshQueues, vehicleId]
+  );
+
   const handleStatusChange = async (nextStatus: AvailabilityStatus) => {
     setStatus(nextStatus);
+    const speedKmh = Number((lastCoord.speedMph * 1.60934).toFixed(2));
+    const reasonNote = gpsBroadcastOn
+      ? 'Mobile driver toggle (GPS active)'
+      : 'Mobile driver toggle';
     if (!isOnline) {
+      await queueTruckStatusMutation(nextStatus, speedKmh, reasonNote);
       setBannerMsg(
         t(
-          `Status set to ${nextStatus} (cached offline until reconnect)`,
-          `تم تحديث الحالة إلى ${nextStatus} (محفوظة محلياً لحين عودة الاتصال)`
+          `Status set to ${nextStatus} (queued in SQLite until reconnect)`,
+          `تم تحديث الحالة إلى ${nextStatus} (محفوظة في SQLite لحين عودة الاتصال)`
         )
       );
       return;
@@ -560,9 +655,12 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           availability_status: nextStatus,
-          current_lat: lastCoord.lat,
-          current_lng: lastCoord.lng,
-          gps_broadcast_enabled: gpsBroadcastOn,
+          reason_note: reasonNote,
+          changed_by_user_id: DEFAULT_OPERATOR_USER_ID,
+          latitude: lastCoord.lat,
+          longitude: lastCoord.lng,
+          speed_kmh: speedKmh,
+          heading_deg: 0,
         }),
       });
       if (res.ok) {
@@ -570,18 +668,20 @@ export default function App() {
           t(`Live dispatch updated: ${nextStatus}`, `تم تحديث حالة الشاحنة مباشرة: ${nextStatus}`)
         );
       } else {
+        await queueTruckStatusMutation(nextStatus, speedKmh, reasonNote);
         setBannerMsg(
           t(
-            `Status saved locally (API ${res.status}); will retry on sync`,
-            `تم الحفظ محلياً (رمز ${res.status})؛ ستتم المزامنة لاحقاً`
+            `Status queued locally (API ${res.status}); will retry on sync`,
+            `تم الحفظ في قائمة المزامنة (رمز ${res.status})؛ ستتم إعادة المحاولة`
           )
         );
       }
     } catch {
+      await queueTruckStatusMutation(nextStatus, speedKmh, reasonNote);
       setBannerMsg(
         t(
-          `Network unreachable — ${nextStatus} cached for next sync`,
-          `تعذر الاتصال بالشبكة — تم حفظ الحالة للمزامنة القادمة`
+          `Network unreachable — ${nextStatus} queued in SQLite for next sync`,
+          `تعذر الاتصال بالشبكة — تم حفظ الحالة في SQLite للمزامنة القادمة`
         )
       );
     }
@@ -701,16 +801,21 @@ export default function App() {
     const clientEventId = createClientEventId('ASN');
     await db.runAsync(
       `INSERT INTO asn_scan_queue
-        (client_event_id, warehouse_id, sku_code, barcode, uom, quantity, base_ea_qty, scanned_at, synced)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        (client_event_id, warehouse_id, zone_id, item_id, scanned_by_user_id, shipment_id, sku_code, barcode, uom, quantity, base_ea_qty, lot_number, scanned_at, synced)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
       [
         clientEventId,
         warehouseId,
+        DEFAULT_ZONE_ID,
+        activeSku.itemId,
+        DEFAULT_OPERATOR_USER_ID,
+        shipmentId,
         activeSku.skuCode,
         activeSku.barcode,
         selectedUom,
         parsedQty,
         computedBaseEa,
+        'DEFAULT',
         new Date().toISOString(),
       ]
     );
@@ -748,18 +853,51 @@ export default function App() {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              vehicle_id: row.vehicle_id,
+              truck_id: row.vehicle_id,
               shipment_id: row.shipment_id,
-              lat: row.lat,
-              lng: row.lng,
-              speed_mph: row.speed_mph,
+              latitude: row.lat,
+              longitude: row.lng,
+              speed_kmh: Number((row.speed_mph * 1.60934).toFixed(2)),
               heading_deg: row.heading_deg,
-              reefer_temp_c: row.reefer_temp_c,
+              reefer_temp_celsius: row.reefer_temp_c,
+              is_offline_synced: true,
               recorded_at: row.recorded_at,
             }),
           });
           if (res.ok) {
             await db.runAsync('UPDATE gps_ping_queue SET synced = 1 WHERE id = ?', [row.id]);
+            syncedCount += 1;
+          } else {
+            failedCount += 1;
+          }
+        } catch {
+          failedCount += 1;
+        }
+      }
+
+      const pendingStatus = await db.getAllAsync<TruckStatusQueueRow>(
+        'SELECT * FROM truck_status_queue WHERE synced = 0 ORDER BY id ASC'
+      );
+      for (const row of pendingStatus) {
+        try {
+          const res = await fetch(
+            `${API_BASE_URL}/v2/trucks/${encodeURIComponent(row.truck_id)}/status`,
+            {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                availability_status: row.availability_status,
+                reason_note: row.reason_note,
+                changed_by_user_id: DEFAULT_OPERATOR_USER_ID,
+                latitude: row.latitude,
+                longitude: row.longitude,
+                speed_kmh: row.speed_kmh,
+                heading_deg: row.heading_deg,
+              }),
+            }
+          );
+          if (res.ok) {
+            await db.runAsync('UPDATE truck_status_queue SET synced = 1 WHERE id = ?', [row.id]);
             syncedCount += 1;
           } else {
             failedCount += 1;
@@ -802,15 +940,31 @@ export default function App() {
       );
       for (const row of pendingAsn) {
         try {
+          const skuSpec =
+            SKU_CATALOG.find(
+              (s) => s.barcode === row.barcode || s.skuCode === row.sku_code
+            ) || SKU_CATALOG[0];
           const res = await fetch(`${API_BASE_URL}/v2/wms/asn/receive`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               client_event_id: row.client_event_id,
               warehouse_id: row.warehouse_id,
-              sku_code: row.sku_code,
-              uom: row.uom,
-              quantity: row.quantity,
+              zone_id: row.zone_id || DEFAULT_ZONE_ID,
+              item_id: row.item_id || skuSpec.itemId,
+              scanned_by_user_id: row.scanned_by_user_id || DEFAULT_OPERATOR_USER_ID,
+              shipment_id: row.shipment_id || null,
+              scanned_barcode: row.barcode,
+              scanned_uom: row.uom,
+              quantity_scanned: row.quantity,
+              lot_number: row.lot_number || 'DEFAULT',
+              uom_ladder: {
+                ea_per_box: skuSpec.eaPerBox,
+                boxes_per_case: skuSpec.boxPerCase,
+                cases_per_pallet: skuSpec.casePerPallet,
+                unit_weight_kg: skuSpec.unitWeightKg,
+              },
+              device_recorded_at: row.scanned_at,
             }),
           });
           if (res.ok) {
@@ -838,6 +992,7 @@ export default function App() {
 
   const pendingTotal =
     gpsQueue.filter((r) => r.synced === 0).length +
+    statusQueue.filter((r) => r.synced === 0).length +
     epodQueue.filter((r) => r.synced === 0).length +
     asnQueue.filter((r) => r.synced === 0).length;
 
@@ -938,6 +1093,12 @@ export default function App() {
           <Text style={styles.metaLabel}>GPS</Text>
           <Text style={styles.monoValue}>
             {gpsQueue.filter((r) => r.synced === 0).length} / {gpsQueue.length}
+          </Text>
+        </View>
+        <View style={styles.queueMetric}>
+          <Text style={styles.metaLabel}>Status</Text>
+          <Text style={styles.monoValue}>
+            {statusQueue.filter((r) => r.synced === 0).length} / {statusQueue.length}
           </Text>
         </View>
         <View style={styles.queueMetric}>
@@ -1186,9 +1347,12 @@ export default function App() {
             <View style={styles.card}>
               <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
                 <Text style={styles.cardTitle}>
-                  {t(`1-Tap Availability · ${vehicleId}`, `حالة التوفر الفوري · ${vehicleId}`)}
+                  {t(
+                    `1-Tap Availability · ${DEFAULT_VEHICLE_LABEL}`,
+                    `حالة التوفر الفوري · ${DEFAULT_VEHICLE_LABEL}`
+                  )}
                 </Text>
-                <Text style={styles.monoMeta}>{shipmentId}</Text>
+                <Text style={styles.monoMeta}>{DEFAULT_SHIPMENT_LABEL}</Text>
               </View>
               <View style={styles.statusGrid}>
                 {AVAILABILITY_OPTIONS.map((opt, idx) => {
