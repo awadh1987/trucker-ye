@@ -2,11 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Modal,
   PanResponder,
+  Platform,
   Pressable,
   SafeAreaView,
   ScrollView,
+  StatusBar as RNStatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -24,9 +27,13 @@ import {
   CloudOff,
   CloudUpload,
   Compass,
+  ExternalLink,
   Globe,
+  Home,
+  MapPin,
   Package,
   PenTool,
+  Phone,
   RefreshCw,
   ShieldCheck,
   Truck,
@@ -34,7 +41,7 @@ import {
   WifiOff,
 } from 'lucide-react-native';
 
-type AppMode = 'DRIVER' | 'WAREHOUSE';
+type AppTab = 'HOME' | 'DRIVER' | 'SHIPPER' | 'WAREHOUSE' | 'EPOD';
 type Locale = 'en' | 'ar';
 type AvailabilityStatus =
   | 'AVAILABLE_NOW'
@@ -93,11 +100,53 @@ interface AsnScanQueueRow {
   synced: number;
 }
 
+interface MarketSummary {
+  trucksCount: number;
+  shipmentsCount: number;
+  fxSar: number;
+  fxYerAden: number;
+  fxYerSanaa: number;
+  featuredLoads: { ref: string; route: string; rateUsd: number; status: string }[];
+  featuredTrucks: { plate: string; city: string; type: string; status: string }[];
+}
+
+interface TrackedShipmentInfo {
+  token: string;
+  routeEn: string;
+  routeAr: string;
+  status: string;
+  lat: number;
+  lng: number;
+  speedKmh: number;
+  reeferC: string;
+  etaEn: string;
+}
+
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_URL || 'https://api.trucker-ye.online';
+const WEB_BASE_URL = 'https://trucker-ye.online';
+const SUPPORT_PHONE = '+967736735733';
 
 const DEFAULT_VEHICLE_ID = 'TRK-YE-1042';
 const DEFAULT_SHIPMENT_ID = 'SHP-2026-8841';
+
+const FALLBACK_MARKET: MarketSummary = {
+  trucksCount: 14,
+  shipmentsCount: 18,
+  fxSar: 3.75,
+  fxYerAden: 2050,
+  fxYerSanaa: 535,
+  featuredLoads: [
+    { ref: 'SHP-2026-8841', route: "Aden Port -> Sana'a", rateUsd: 1450, status: 'EN_ROUTE' },
+    { ref: 'SHP-2026-8842', route: 'Hodeidah -> Riyadh', rateUsd: 3800, status: 'OPEN_FOR_BIDS' },
+    { ref: 'SHP-2026-8843', route: 'Salalah -> Mukalla', rateUsd: 2250, status: 'DISPATCHED' },
+  ],
+  featuredTrucks: [
+    { plate: 'YE-ADE-77402', city: 'Aden Port', type: 'REEFER_CHILLED', status: 'AVAILABLE_NOW' },
+    { plate: 'SA-RUH-90418', city: 'Al Wadeeah', type: 'FLATBED_12M', status: 'EN_ROUTE_LOADED' },
+    { plate: 'YE-SAH-55109', city: "Sana'a Hub", type: 'CURTAINSIDER', status: 'AVAILABLE_SOON' },
+  ],
+};
 
 const WAREHOUSES = [
   { id: 'WH-ADN-01', en: 'Aden Port Free Zone', ar: 'المنطقة الحرة بميناء عدن' },
@@ -149,14 +198,14 @@ const AVAILABILITY_OPTIONS: {
     code: 'AVAILABLE_NOW',
     en: 'Available Now',
     ar: 'متاح الآن',
-    accent: '#047857',
+    accent: '#10B981',
     bg: '#ECFDF5',
   },
   {
     code: 'AVAILABLE_SOON',
     en: 'Available Soon',
     ar: 'متاح قريباً',
-    accent: '#0369A1',
+    accent: '#0284C7',
     bg: '#F0F9FF',
   },
   {
@@ -203,11 +252,27 @@ function createClientEventId(prefix: string): string {
 
 export default function App() {
   const [locale, setLocale] = useState<Locale>('en');
-  const [mode, setMode] = useState<AppMode>('DRIVER');
+  const [activeTab, setActiveTab] = useState<AppTab>('DRIVER');
   const [isOnline, setIsOnline] = useState<boolean>(true);
   const [dbReady, setDbReady] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<string>('');
+
+  // Marketplace & Shipper live views
+  const [market, setMarket] = useState<MarketSummary>(FALLBACK_MARKET);
+  const [loadingMarket, setLoadingMarket] = useState<boolean>(false);
+  const [trackingInput, setTrackingInput] = useState<string>('TRK-8841');
+  const [trackedInfo, setTrackedInfo] = useState<TrackedShipmentInfo>({
+    token: 'TRK-8841',
+    routeEn: "Aden Port -> Sana'a Central Hub",
+    routeAr: 'ميناء عدن -> مستودع صنعاء المركزي',
+    status: 'IN_TRANSIT',
+    lat: 13.5795,
+    lng: 44.0209,
+    speedKmh: 68,
+    reeferC: '2.4°C',
+    etaEn: '3h 40m remaining',
+  });
 
   // Driver state
   const [vehicleId] = useState<string>(DEFAULT_VEHICLE_ID);
@@ -245,6 +310,102 @@ export default function App() {
 
   const isRTL = locale === 'ar';
   const t = useCallback((en: string, ar: string) => (locale === 'ar' ? ar : en), [locale]);
+
+  const openWebUrl = useCallback(
+    async (url: string) => {
+      try {
+        await Linking.openURL(url);
+      } catch {
+        setBannerMsg(t(`Open ${url} in your browser.`, `افتح ${url} في المتصفح.`));
+      }
+    },
+    [t]
+  );
+
+  const refreshMarketOverview = useCallback(async () => {
+    if (!isOnline) return;
+    setLoadingMarket(true);
+    try {
+      const res = await fetch(`${WEB_BASE_URL}/api/v2/marketplace/overview`);
+      if (res.ok) {
+        const json = (await res.json()) as {
+          trucks?: Array<{ plate?: string; city_en?: string; type?: string; status?: string }>;
+          shipments?: Array<{ ref?: string; route?: string; rate?: number; status?: string }>;
+          fxRates?: { SAR?: number; YER_ADEN?: number; YER_SANAA?: number };
+        };
+        setMarket({
+          trucksCount: Array.isArray(json.trucks) ? json.trucks.length : FALLBACK_MARKET.trucksCount,
+          shipmentsCount: Array.isArray(json.shipments)
+            ? json.shipments.length
+            : FALLBACK_MARKET.shipmentsCount,
+          fxSar: Number(json.fxRates?.SAR || FALLBACK_MARKET.fxSar),
+          fxYerAden: Number(json.fxRates?.YER_ADEN || FALLBACK_MARKET.fxYerAden),
+          fxYerSanaa: Number(json.fxRates?.YER_SANAA || FALLBACK_MARKET.fxYerSanaa),
+          featuredLoads: Array.isArray(json.shipments) && json.shipments.length > 0
+            ? json.shipments.slice(0, 3).map((s) => ({
+                ref: String(s.ref || 'SHP'),
+                route: String(s.route || 'Yemen Corridor'),
+                rateUsd: Math.round(Number(s.rate || 150000) / 100),
+                status: String(s.status || 'OPEN'),
+              }))
+            : FALLBACK_MARKET.featuredLoads,
+          featuredTrucks: Array.isArray(json.trucks) && json.trucks.length > 0
+            ? json.trucks.slice(0, 3).map((tr) => ({
+                plate: String(tr.plate || 'TRK-YE'),
+                city: String(tr.city_en || 'Aden Port'),
+                type: String(tr.type || 'FLATBED_12M'),
+                status: String(tr.status || 'AVAILABLE_NOW'),
+              }))
+            : FALLBACK_MARKET.featuredTrucks,
+        });
+      }
+    } catch {
+      // Retain offline/cached corridor snapshot
+    } finally {
+      setLoadingMarket(false);
+    }
+  }, [isOnline]);
+
+  useEffect(() => {
+    void refreshMarketOverview();
+  }, [refreshMarketOverview]);
+
+  const handleLookupTracking = async () => {
+    const clean = trackingInput.trim().toUpperCase();
+    if (!clean) return;
+    if (!isOnline) {
+      setBannerMsg(
+        t('Offline — showing cached GPS corridor snapshot.', 'غير متصل — عرض آخر موقع GPS محفوظ.')
+      );
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE_URL}/v2/tracking/public/${encodeURIComponent(clean)}`);
+      if (res.ok) {
+        const data = (await res.json()) as Record<string, unknown>;
+        setTrackedInfo({
+          token: clean,
+          routeEn: String(data.route_en || trackedInfo.routeEn),
+          routeAr: String(data.route_ar || trackedInfo.routeAr),
+          status: String(data.status || 'IN_TRANSIT'),
+          lat: Number(data.latitude || lastCoord.lat),
+          lng: Number(data.longitude || lastCoord.lng),
+          speedKmh: Math.round(Number(data.speed_kmh || lastCoord.speedMph * 1.609)),
+          reeferC: `${reeferTempC || '2.4'}°C`,
+          etaEn: String(data.eta || 'Live GPS active'),
+        });
+        setBannerMsg(t(`Loaded live telemetry for ${clean}.`, `تم تحديث تتبع ${clean}.`));
+      } else {
+        setBannerMsg(
+          t(`Showing cached corridor telemetry for ${clean}.`, `عرض بيانات الممر المحفوظة لـ ${clean}.`)
+        );
+      }
+    } catch {
+      setBannerMsg(
+        t(`Network unavailable — cached telemetry shown for ${clean}.`, `الشبكة غير متاحة — عرض البيانات المحفوظة.`)
+      );
+    }
+  };
 
   const refreshQueues = useCallback(async () => {
     const db = dbRef.current;
@@ -321,7 +482,7 @@ export default function App() {
     };
   }, [refreshQueues, t]);
 
-  // Queue a GPS ping into SQLite (and push immediately if online)
+  // Queue a GPS ping into SQLite
   const recordGpsPing = useCallback(async () => {
     const db = dbRef.current;
     if (!db) return;
@@ -339,8 +500,14 @@ export default function App() {
         });
         lat = Number(pos.coords.latitude.toFixed(6));
         lng = Number(pos.coords.longitude.toFixed(6));
-        speedMph = pos.coords.speed && pos.coords.speed > 0 ? Number((pos.coords.speed * 2.23694).toFixed(1)) : speedMph;
-        headingDeg = pos.coords.heading && pos.coords.heading >= 0 ? Math.round(pos.coords.heading) : headingDeg;
+        speedMph =
+          pos.coords.speed && pos.coords.speed > 0
+            ? Number((pos.coords.speed * 2.23694).toFixed(1))
+            : speedMph;
+        headingDeg =
+          pos.coords.heading && pos.coords.heading >= 0
+            ? Math.round(pos.coords.heading)
+            : headingDeg;
       }
     } catch {
       // Simulator / indoor fallback keeps deterministic highway delta
@@ -368,12 +535,12 @@ export default function App() {
 
   // Automatic 10-second telemetry heartbeat when GPS broadcast is active in Driver mode
   useEffect(() => {
-    if (!dbReady || !gpsBroadcastOn || mode !== 'DRIVER') return;
+    if (!dbReady || !gpsBroadcastOn || activeTab !== 'DRIVER') return;
     const timer = setInterval(() => {
       void recordGpsPing();
     }, 10000);
     return () => clearInterval(timer);
-  }, [dbReady, gpsBroadcastOn, mode, recordGpsPing]);
+  }, [activeTab, dbReady, gpsBroadcastOn, recordGpsPing]);
 
   // 1-tap driver availability update
   const handleStatusChange = async (nextStatus: AvailabilityStatus) => {
@@ -674,13 +841,140 @@ export default function App() {
     epodQueue.filter((r) => r.synced === 0).length +
     asnQueue.filter((r) => r.synced === 0).length;
 
+  const renderEpodCard = () => (
+    <View style={styles.card}>
+      <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
+        <View style={[styles.inlineLabel, isRTL && styles.rowReverse, styles.flex1]}>
+          <ShieldCheck size={16} color="#0F172A" />
+          <Text style={styles.cardTitle}>
+            {t('Seal / BOL Capture & Glass ePOD', 'تصوير الختم والتوقيع الإلكتروني ePOD')}
+          </Text>
+        </View>
+      </View>
+
+      <View style={styles.formField}>
+        <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+          {t('Container / Trailer Seal Number', 'رقم ختم المقطورة')}
+        </Text>
+        <TextInput
+          value={sealNumber}
+          onChangeText={setSealNumber}
+          style={[styles.textInput, isRTL && styles.textRight]}
+          placeholder="SL-ADN-99421"
+        />
+      </View>
+
+      <View style={styles.formField}>
+        <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+          {t('Consignee Receiver Name', 'اسم المستلم النهائي')}
+        </Text>
+        <TextInput
+          value={receiverName}
+          onChangeText={setReceiverName}
+          style={[styles.textInput, isRTL && styles.textRight]}
+        />
+      </View>
+
+      <Pressable
+        onPress={() => void openCamera('BOL_PHOTO')}
+        style={styles.secondaryBtn}
+      >
+        <Camera size={16} color="#0F172A" />
+        <Text style={styles.secondaryBtnText}>
+          {capturedPhotoUri
+            ? t('Retake Seal / BOL Photo (Captured)', 'إعادة التقاط صورة البوليصة (تم الالتقاط)')
+            : t('Capture Seal / BOL Photo', 'التقاط صورة البوليصة والختم')}
+        </Text>
+      </Pressable>
+
+      <View style={[styles.sigHeader, isRTL && styles.rowReverse]}>
+        <View style={[styles.inlineLabel, isRTL && styles.rowReverse]}>
+          <PenTool size={14} color="#475569" />
+          <Text style={styles.metaLabel}>
+            {t('Sign on Glass ePOD Pad', 'التوقيع الإلكتروني على الشاشة')}
+          </Text>
+        </View>
+        <Pressable onPress={() => setSignaturePaths([])} style={styles.clearBtn}>
+          <Text style={styles.clearLink}>{t('Clear', 'مسح')}</Text>
+        </Pressable>
+      </View>
+
+      <View style={styles.signaturePad} {...panResponder.panHandlers}>
+        <Svg height="130" width="100%">
+          {signaturePaths.map((d, idx) => (
+            <Path
+              key={idx}
+              d={d}
+              stroke="#0F172A"
+              strokeWidth={2.5}
+              fill="none"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          ))}
+        </Svg>
+        {signaturePaths.length === 0 ? (
+          <Text style={styles.sigPlaceholder}>
+            {t('Draw consignee signature here', 'ارسم توقيع المستلم هنا')}
+          </Text>
+        ) : null}
+      </View>
+
+      <Pressable onPress={() => void handleSaveEpod()} style={styles.primaryBtn}>
+        <Text style={styles.primaryBtnText}>
+          {t('Queue ePOD & Seal in SQLite', 'حفظ إثبات التسليم في SQLite')}
+        </Text>
+      </Pressable>
+    </View>
+  );
+
+  const renderSqliteLedgerCard = () => (
+    <View style={styles.card}>
+      <Text style={[styles.cardTitle, isRTL && styles.textRight]}>
+        {t('Local SQLite Sync Ledger', 'سجل المزامنة المحلي (SQLite)')}
+      </Text>
+      <View style={styles.queueSummaryRow}>
+        <View style={styles.queueMetric}>
+          <Text style={styles.metaLabel}>GPS</Text>
+          <Text style={styles.monoValue}>
+            {gpsQueue.filter((r) => r.synced === 0).length} / {gpsQueue.length}
+          </Text>
+        </View>
+        <View style={styles.queueMetric}>
+          <Text style={styles.metaLabel}>ePOD</Text>
+          <Text style={styles.monoValue}>
+            {epodQueue.filter((r) => r.synced === 0).length} / {epodQueue.length}
+          </Text>
+        </View>
+        <View style={styles.queueMetric}>
+          <Text style={styles.metaLabel}>ASN Scans</Text>
+          <Text style={styles.monoValue}>
+            {asnQueue.filter((r) => r.synced === 0).length} / {asnQueue.length}
+          </Text>
+        </View>
+      </View>
+
+      {asnQueue.slice(0, 4).map((item) => (
+        <View key={item.id} style={[styles.ledgerRow, isRTL && styles.rowReverse]}>
+          <Text style={styles.monoMeta}>{item.sku_code}</Text>
+          <Text style={styles.ledgerText}>
+            {item.quantity} {item.uom} = {item.base_ea_qty} EA
+          </Text>
+          <Text style={[styles.syncState, item.synced ? styles.onlineText : styles.offlineText]}>
+            {item.synced ? t('Synced', 'متزامن') : t('Queued', 'محلي')}
+          </Text>
+        </View>
+      ))}
+    </View>
+  );
+
   return (
     <SafeAreaView style={styles.root}>
       <StatusBar style="light" backgroundColor="#0F172A" />
 
-      {/* Top Header */}
+      {/* Top Header with Android status bar safe padding */}
       <View style={[styles.header, isRTL && styles.rowReverse]}>
-        <View style={[styles.brandRow, isRTL && styles.rowReverse]}>
+        <View style={[styles.brandRow, isRTL && styles.rowReverse, styles.flex1]}>
           <View style={styles.brandMark}>
             <Image
               source={require('./assets/brand/icon-dark.png')}
@@ -688,12 +982,12 @@ export default function App() {
               resizeMode="cover"
             />
           </View>
-          <View>
-            <Text style={[styles.brandTitle, isRTL && styles.textRight]}>
-              {t('Trucker OS • Driver & WMS', 'تراكر أُو إس • السائق والمستودع')}
+          <View style={styles.brandTextWrap}>
+            <Text numberOfLines={1} style={[styles.brandTitle, isRTL && styles.textRight]}>
+              {t('Trucker OS • @trucker_ye', 'تراكر أُو إس • @trucker_ye')}
             </Text>
-            <Text style={[styles.brandSub, isRTL && styles.textRight]}>
-              trucker-ye.online · SQLite Offline
+            <Text numberOfLines={1} style={[styles.brandSub, isRTL && styles.textRight]}>
+              trucker-ye.online · {SUPPORT_PHONE}
             </Text>
           </View>
         </View>
@@ -719,37 +1013,39 @@ export default function App() {
         </View>
       </View>
 
-      {/* Dual-Mode Switcher */}
-      <View style={[styles.modeBar, isRTL && styles.rowReverse]}>
-        <Pressable
-          onPress={() => setMode('DRIVER')}
-          style={[styles.modeTab, mode === 'DRIVER' && styles.modeTabActive]}
-        >
-          <Truck size={16} color={mode === 'DRIVER' ? '#FFFFFF' : '#475569'} />
-          <Text style={[styles.modeTabText, mode === 'DRIVER' && styles.modeTabTextActive]}>
-            {t('Driver Cab Mode', 'وضع السائق')}
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={() => setMode('WAREHOUSE')}
-          style={[styles.modeTab, mode === 'WAREHOUSE' && styles.modeTabActive]}
-        >
-          <Package size={16} color={mode === 'WAREHOUSE' ? '#FFFFFF' : '#475569'} />
-          <Text style={[styles.modeTabText, mode === 'WAREHOUSE' && styles.modeTabTextActive]}>
-            {t('Warehouse WMS Scanner', 'ماسح المستودع')}
-          </Text>
-        </Pressable>
-      </View>
+      {/* Primary Quick Mode Bar (Driver Cab / Warehouse WMS) */}
+      {(activeTab === 'DRIVER' || activeTab === 'WAREHOUSE') && (
+        <View style={[styles.modeBar, isRTL && styles.rowReverse]}>
+          <Pressable
+            onPress={() => setActiveTab('DRIVER')}
+            style={[styles.modeTab, activeTab === 'DRIVER' && styles.modeTabActive]}
+          >
+            <Truck size={16} color={activeTab === 'DRIVER' ? '#F59E0B' : '#475569'} />
+            <Text style={[styles.modeTabText, activeTab === 'DRIVER' && styles.modeTabTextActive]}>
+              {t('Driver Cab Mode', 'وضع السائق')}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => setActiveTab('WAREHOUSE')}
+            style={[styles.modeTab, activeTab === 'WAREHOUSE' && styles.modeTabActive]}
+          >
+            <Package size={16} color={activeTab === 'WAREHOUSE' ? '#F59E0B' : '#475569'} />
+            <Text style={[styles.modeTabText, activeTab === 'WAREHOUSE' && styles.modeTabTextActive]}>
+              {t('Warehouse WMS Scanner', 'ماسح المستودع')}
+            </Text>
+          </Pressable>
+        </View>
+      )}
 
       {/* Status Banner & Sync Strip */}
       <View style={[styles.syncStrip, isRTL && styles.rowReverse]}>
-        <View style={[styles.syncInfo, isRTL && styles.rowReverse]}>
+        <View style={[styles.syncInfo, isRTL && styles.rowReverse, styles.flex1]}>
           {pendingTotal > 0 ? (
             <CloudOff size={15} color="#B45309" />
           ) : (
             <CheckCircle2 size={15} color="#047857" />
           )}
-          <Text style={styles.syncStripText}>
+          <Text numberOfLines={1} style={styles.syncStripText}>
             {t(`SQLite Queue: ${pendingTotal} pending`, `قائمة SQLite: ${pendingTotal} بانتظار الرفع`)}
           </Text>
         </View>
@@ -762,7 +1058,7 @@ export default function App() {
             <ActivityIndicator size="small" color="#FFFFFF" />
           ) : (
             <>
-              <CloudUpload size={14} color="#FFFFFF" />
+              <CloudUpload size={15} color="#FFFFFF" />
               <Text style={styles.syncNowText}>{t('Sync Now', 'مزامنة الآن')}</Text>
             </>
           )}
@@ -775,10 +1071,118 @@ export default function App() {
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {mode === 'DRIVER' ? (
+      <ScrollView
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
+        {activeTab === 'HOME' && (
           <>
-            {/* 1-Tap Availability Status */}
+            {/* Trucker OS Full Platform Overview */}
+            <View style={styles.heroCard}>
+              <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
+                <View style={styles.flex1}>
+                  <Text style={styles.heroTag}>TRUCKER OS · @trucker_ye · v4.0.0</Text>
+                  <Text style={[styles.heroTitle, isRTL && styles.textRight]}>
+                    {t('Yemen & GCC Freight Marketplace', 'سوق الشحن البري — اليمن والخليج')}
+                  </Text>
+                </View>
+                <Pressable
+                  onPress={() => void refreshMarketOverview()}
+                  style={styles.heroRefreshBtn}
+                >
+                  {loadingMarket ? (
+                    <ActivityIndicator size="small" color="#F59E0B" />
+                  ) : (
+                    <RefreshCw size={16} color="#F59E0B" />
+                  )}
+                </Pressable>
+              </View>
+
+              <View style={styles.kpiRow}>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiLabel}>{t('Live Trucks', 'الشاحنات')}</Text>
+                  <Text style={styles.kpiNum}>{market.trucksCount}</Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiLabel}>{t('Open Loads', 'الشحنات')}</Text>
+                  <Text style={styles.kpiNum}>{market.shipmentsCount}</Text>
+                </View>
+                <View style={styles.kpiBox}>
+                  <Text style={styles.kpiLabel}>USD / YER</Text>
+                  <Text style={styles.kpiNumSmall}>
+                    {market.fxYerAden} / {market.fxYerSanaa}
+                  </Text>
+                </View>
+              </View>
+
+              <View style={styles.quickActionGrid}>
+                <Pressable
+                  onPress={() => void openWebUrl(`${WEB_BASE_URL}/market`)}
+                  style={styles.heroActionBtn}
+                >
+                  <ExternalLink size={14} color="#0F172A" />
+                  <Text style={styles.heroActionBtnText}>{t('Open Marketplace', 'السوق المفتوح')}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void openWebUrl(`${WEB_BASE_URL}/enterprise`)}
+                  style={styles.heroActionSecondary}
+                >
+                  <ShieldCheck size={14} color="#10B981" />
+                  <Text style={styles.heroActionSecondaryText}>{t('Enterprise', 'المؤسسات')}</Text>
+                </Pressable>
+              </View>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={[styles.cardTitle, isRTL && styles.textRight]}>
+                {t('Live Freight Board', 'عروض الشحن المباشرة')}
+              </Text>
+              {market.featuredLoads.map((load) => (
+                <View key={load.ref} style={[styles.marketRow, isRTL && styles.rowReverse]}>
+                  <View style={styles.flex1}>
+                    <Text style={styles.monoMeta}>{load.ref}</Text>
+                    <Text style={styles.marketRowTitle}>{load.route}</Text>
+                  </View>
+                  <View style={styles.marketRowRight}>
+                    <Text style={styles.rateTag}>${load.rateUsd.toLocaleString()}</Text>
+                    <Text style={styles.statusPillText}>{load.status}</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.card}>
+              <Text style={[styles.cardTitle, isRTL && styles.textRight]}>
+                {t('Available Corridor Fleet', 'الشاحنات المتاحة على الممرات')}
+              </Text>
+              {market.featuredTrucks.map((tr) => (
+                <View key={tr.plate} style={[styles.marketRow, isRTL && styles.rowReverse]}>
+                  <View style={styles.flex1}>
+                    <Text style={styles.monoMeta}>{tr.plate}</Text>
+                    <Text style={styles.marketRowTitle}>
+                      {tr.city} · {tr.type}
+                    </Text>
+                  </View>
+                  <Text style={styles.onlineText}>{tr.status}</Text>
+                </View>
+              ))}
+
+              <Pressable
+                onPress={() => void openWebUrl(`https://wa.me/967736735733`)}
+                style={styles.secondaryBtn}
+              >
+                <Phone size={15} color="#0F172A" />
+                <Text style={styles.secondaryBtnText}>
+                  {t(`WhatsApp Ops Desk (${SUPPORT_PHONE})`, `تواصل واتساب (${SUPPORT_PHONE})`)}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        )}
+
+        {activeTab === 'DRIVER' && (
+          <>
+            {/* 1-Tap Availability Status: 2x2 balanced grid + full-width Maintenance card */}
             <View style={styles.card}>
               <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
                 <Text style={styles.cardTitle}>
@@ -787,18 +1191,25 @@ export default function App() {
                 <Text style={styles.monoMeta}>{shipmentId}</Text>
               </View>
               <View style={styles.statusGrid}>
-                {AVAILABILITY_OPTIONS.map((opt) => {
+                {AVAILABILITY_OPTIONS.map((opt, idx) => {
                   const active = status === opt.code;
+                  const isFullWidth = idx === AVAILABILITY_OPTIONS.length - 1;
                   return (
                     <Pressable
                       key={opt.code}
                       onPress={() => void handleStatusChange(opt.code)}
                       style={[
                         styles.statusTile,
-                        active && { borderColor: opt.accent, backgroundColor: opt.bg },
+                        isFullWidth && styles.statusTileFull,
+                        active && {
+                          borderColor: opt.accent,
+                          backgroundColor: opt.bg,
+                          borderWidth: 1.5,
+                        },
                       ]}
                     >
                       <Text
+                        numberOfLines={1}
                         style={[
                           styles.statusTileTitle,
                           active && { color: opt.accent, fontWeight: '700' },
@@ -807,17 +1218,19 @@ export default function App() {
                       >
                         {t(opt.en, opt.ar)}
                       </Text>
-                      <Text style={styles.statusCode}>{opt.code}</Text>
+                      <Text numberOfLines={1} style={[styles.statusCode, isRTL && styles.textRight]}>
+                        {opt.code}
+                      </Text>
                     </Pressable>
                   );
                 })}
               </View>
             </View>
 
-            {/* Offline GPS Telemetry & Reefer Card */}
+            {/* Offline GPS Telemetry & Reefer Card (clean full-width Coordinates + 2-column Speed/Reefer) */}
             <View style={styles.card}>
               <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
-                <View style={[styles.inlineLabel, isRTL && styles.rowReverse]}>
+                <View style={[styles.inlineLabel, isRTL && styles.rowReverse, styles.flex1]}>
                   <Compass size={16} color="#0F172A" />
                   <Text style={styles.cardTitle}>
                     {t('Offline GPS Ping Queue (10s)', 'تتبع GPS المحلي (كل 10 ثوانٍ)')}
@@ -833,13 +1246,16 @@ export default function App() {
                 </Pressable>
               </View>
 
+              <View style={styles.telemetryCoordBox}>
+                <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+                  {t('Live GPS Coordinates', 'إحداثيات GPS الحالية')}
+                </Text>
+                <Text style={styles.monoValue}>
+                  {lastCoord.lat.toFixed(4)}, {lastCoord.lng.toFixed(4)}
+                </Text>
+              </View>
+
               <View style={[styles.telemetryRow, isRTL && styles.rowReverse]}>
-                <View style={styles.telemetryCell}>
-                  <Text style={styles.metaLabel}>{t('Coordinates', 'الإحداثيات')}</Text>
-                  <Text style={styles.monoValue}>
-                    {lastCoord.lat.toFixed(4)}, {lastCoord.lng.toFixed(4)}
-                  </Text>
-                </View>
                 <View style={styles.telemetryCell}>
                   <Text style={styles.metaLabel}>{t('Speed', 'السرعة')}</Text>
                   <Text style={styles.monoValue}>{lastCoord.speedMph.toFixed(1)} mph</Text>
@@ -863,98 +1279,73 @@ export default function App() {
               </Pressable>
             </View>
 
-            {/* Seal / BOL Capture & Glass ePOD Signature */}
+            {/* Quick ePOD & Seal Capture Card inside Driver flow */}
+            {renderEpodCard()}
+            {renderSqliteLedgerCard()}
+          </>
+        )}
+
+        {activeTab === 'SHIPPER' && (
+          <>
             <View style={styles.card}>
               <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
-                <View style={[styles.inlineLabel, isRTL && styles.rowReverse]}>
-                  <ShieldCheck size={16} color="#0F172A" />
+                <View style={[styles.inlineLabel, isRTL && styles.rowReverse, styles.flex1]}>
+                  <MapPin size={16} color="#0F172A" />
                   <Text style={styles.cardTitle}>
-                    {t('Seal / BOL Capture & Glass ePOD', 'تصوير الختم والتوقيع الإلكتروني ePOD')}
+                    {t('Shipper & Live GPS Control Tower', 'بوابة الشاحن والتتبع المباشر')}
                   </Text>
                 </View>
               </View>
 
-              <View style={styles.formField}>
-                <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
-                  {t('Container / Trailer Seal Number', 'رقم ختم المقطورة')}
-                </Text>
+              <View style={[styles.scanInputRow, isRTL && styles.rowReverse]}>
                 <TextInput
-                  value={sealNumber}
-                  onChangeText={setSealNumber}
-                  style={[styles.textInput, isRTL && styles.textRight]}
-                  placeholder="SL-ADN-99421"
+                  value={trackingInput}
+                  onChangeText={setTrackingInput}
+                  style={[styles.textInput, styles.flex1]}
+                  placeholder="TRK-8841"
                 />
-              </View>
-
-              <View style={styles.formField}>
-                <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
-                  {t('Consignee Receiver Name', 'اسم المستلم النهائي')}
-                </Text>
-                <TextInput
-                  value={receiverName}
-                  onChangeText={setReceiverName}
-                  style={[styles.textInput, isRTL && styles.textRight]}
-                />
-              </View>
-
-              <Pressable
-                onPress={() => void openCamera('BOL_PHOTO')}
-                style={styles.secondaryBtn}
-              >
-                <Camera size={16} color="#0F172A" />
-                <Text style={styles.secondaryBtnText}>
-                  {capturedPhotoUri
-                    ? t('Retake Seal / BOL Photo (Captured)', 'إعادة التقاط صورة البوليصة (تم الالتقاط)')
-                    : t('Capture Seal / BOL Photo', 'التقاط صورة البوليصة والختم')}
-                </Text>
-              </Pressable>
-
-              <View style={[styles.sigHeader, isRTL && styles.rowReverse]}>
-                <View style={[styles.inlineLabel, isRTL && styles.rowReverse]}>
-                  <PenTool size={14} color="#475569" />
-                  <Text style={styles.metaLabel}>
-                    {t('Sign on Glass ePOD Pad', 'التوقيع الإلكتروني على الشاشة')}
-                  </Text>
-                </View>
-                <Pressable onPress={() => setSignaturePaths([])}>
-                  <Text style={styles.clearLink}>{t('Clear', 'مسح')}</Text>
+                <Pressable onPress={() => void handleLookupTracking()} style={styles.scanCameraBtn}>
+                  <Compass size={16} color="#FFFFFF" />
+                  <Text style={styles.scanCameraBtnText}>{t('Track', 'تتبع')}</Text>
                 </Pressable>
               </View>
 
-              <View style={styles.signaturePad} {...panResponder.panHandlers}>
-                <Svg height="130" width="100%">
-                  {signaturePaths.map((d, idx) => (
-                    <Path
-                      key={idx}
-                      d={d}
-                      stroke="#0F172A"
-                      strokeWidth={2.5}
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  ))}
-                </Svg>
-                {signaturePaths.length === 0 ? (
-                  <Text style={styles.sigPlaceholder}>
-                    {t('Draw consignee signature here', 'ارسم توقيع المستلم هنا')}
-                  </Text>
-                ) : null}
+              <View style={styles.telemetryCoordBox}>
+                <Text style={styles.monoMeta}>
+                  {trackedInfo.token} · {trackedInfo.status}
+                </Text>
+                <Text style={[styles.skuName, isRTL && styles.textRight]}>
+                  {t(trackedInfo.routeEn, trackedInfo.routeAr)}
+                </Text>
+                <Text style={styles.skuFormula}>
+                  GPS: {trackedInfo.lat.toFixed(4)}, {trackedInfo.lng.toFixed(4)} · {trackedInfo.speedKmh} km/h · {trackedInfo.reeferC}
+                </Text>
               </View>
 
-              <Pressable onPress={() => void handleSaveEpod()} style={styles.primaryBtn}>
-                <Text style={styles.primaryBtnText}>
-                  {t('Queue ePOD & Seal in SQLite', 'حفظ إثبات التسليم في SQLite')}
-                </Text>
-              </Pressable>
+              <View style={styles.quickActionGrid}>
+                <Pressable
+                  onPress={() => void openWebUrl(`${WEB_BASE_URL}/shipper-portal`)}
+                  style={styles.primaryBtnFlex}
+                >
+                  <Text style={styles.primaryBtnText}>{t('Shipper Portal', 'بوابة الشاحن')}</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void openWebUrl(`${WEB_BASE_URL}/search`)}
+                  style={styles.secondaryBtnFlex}
+                >
+                  <Text style={styles.secondaryBtnText}>{t('Corridor Map', 'خريطة الممرات')}</Text>
+                </Pressable>
+              </View>
             </View>
+            {renderSqliteLedgerCard()}
           </>
-        ) : (
+        )}
+
+        {activeTab === 'WAREHOUSE' && (
           <>
-            {/* Warehouse Operator Mode: ASN Barcode Scanner & Universal UoM Converter */}
             <View style={styles.card}>
               <View style={[styles.cardHeader, isRTL && styles.rowReverse]}>
-                <View style={[styles.inlineLabel, isRTL && styles.rowReverse]}>
+                <View style={[styles.inlineLabel, isRTL && styles.rowReverse, styles.flex1]}>
                   <Barcode size={16} color="#0F172A" />
                   <Text style={styles.cardTitle}>
                     {t('ASN Barcode Receiving & UoM Converter', 'استلام ASN بالباركود وتحويل الوحدات')}
@@ -962,7 +1353,6 @@ export default function App() {
                 </View>
               </View>
 
-              {/* Warehouse Picker */}
               <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
                 {t('Active Facility', 'المستودع النشط')}
               </Text>
@@ -983,7 +1373,6 @@ export default function App() {
                 })}
               </View>
 
-              {/* Barcode Input + Camera Scanner Trigger */}
               <View style={styles.formField}>
                 <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
                   {t('Scanned Barcode / SKU Code', 'الباركود الممسوح أو رمز الصنف')}
@@ -1005,7 +1394,6 @@ export default function App() {
                 </View>
               </View>
 
-              {/* Quick SKU Selector */}
               <View style={styles.chipRow}>
                 {SKU_CATALOG.map((sku) => (
                   <Pressable
@@ -1028,7 +1416,6 @@ export default function App() {
                 ))}
               </View>
 
-              {/* Matched SKU & Universal UoM Math */}
               <View style={styles.skuBox}>
                 <Text style={[styles.skuName, isRTL && styles.textRight]}>
                   {t(activeSku.nameEn, activeSku.nameAr)}
@@ -1078,48 +1465,48 @@ export default function App() {
                 </Text>
               </Pressable>
             </View>
+            {renderSqliteLedgerCard()}
           </>
         )}
 
-        {/* SQLite Offline Queue Ledger */}
-        <View style={styles.card}>
-          <Text style={[styles.cardTitle, isRTL && styles.textRight]}>
-            {t('Local SQLite Sync Ledger', 'سجل المزامنة المحلي (SQLite)')}
-          </Text>
-          <View style={styles.queueSummaryRow}>
-            <View style={styles.queueMetric}>
-              <Text style={styles.metaLabel}>GPS</Text>
-              <Text style={styles.monoValue}>
-                {gpsQueue.filter((r) => r.synced === 0).length} / {gpsQueue.length}
-              </Text>
-            </View>
-            <View style={styles.queueMetric}>
-              <Text style={styles.metaLabel}>ePOD</Text>
-              <Text style={styles.monoValue}>
-                {epodQueue.filter((r) => r.synced === 0).length} / {epodQueue.length}
-              </Text>
-            </View>
-            <View style={styles.queueMetric}>
-              <Text style={styles.metaLabel}>ASN Scans</Text>
-              <Text style={styles.monoValue}>
-                {asnQueue.filter((r) => r.synced === 0).length} / {asnQueue.length}
-              </Text>
-            </View>
-          </View>
-
-          {asnQueue.slice(0, 4).map((item) => (
-            <View key={item.id} style={[styles.ledgerRow, isRTL && styles.rowReverse]}>
-              <Text style={styles.monoMeta}>{item.sku_code}</Text>
-              <Text style={styles.ledgerText}>
-                {item.quantity} {item.uom} = {item.base_ea_qty} EA
-              </Text>
-              <Text style={[styles.syncState, item.synced ? styles.onlineText : styles.offlineText]}>
-                {item.synced ? t('Synced', 'متزامن') : t('Queued', 'محلي')}
-              </Text>
-            </View>
-          ))}
-        </View>
+        {activeTab === 'EPOD' && (
+          <>
+            {renderEpodCard()}
+            {renderSqliteLedgerCard()}
+          </>
+        )}
       </ScrollView>
+
+      {/* Fixed 5-View Bottom Navigation Bar with >=48dp touch targets & safe inset */}
+      <View style={[styles.bottomNav, isRTL && styles.rowReverse]}>
+        {(
+          [
+            { key: 'HOME', en: 'Home', ar: 'السوق', icon: Home },
+            { key: 'DRIVER', en: 'Driver', ar: 'السائق', icon: Truck },
+            { key: 'SHIPPER', en: 'Shipper', ar: 'الشاحن', icon: MapPin },
+            { key: 'WAREHOUSE', en: 'WMS', ar: 'المستودع', icon: Package },
+            { key: 'EPOD', en: 'ePOD', ar: 'التسليم', icon: ShieldCheck },
+          ] as const
+        ).map((item) => {
+          const IconComp = item.icon;
+          const active = activeTab === item.key;
+          return (
+            <Pressable
+              key={item.key}
+              onPress={() => setActiveTab(item.key)}
+              style={[styles.bottomNavItem, active && styles.bottomNavItemActive]}
+            >
+              <IconComp size={18} color={active ? '#F59E0B' : '#94A3B8'} />
+              <Text
+                numberOfLines={1}
+                style={[styles.bottomNavLabel, active && styles.bottomNavLabelActive]}
+              >
+                {t(item.en, item.ar)}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
 
       {/* Camera Modal for BOL/Seal Photos & ASN Barcode Scanning */}
       <Modal
@@ -1182,13 +1569,16 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingTop: Platform.OS === 'android' ? (RNStatusBar.currentHeight || 28) + 10 : 12,
+    paddingBottom: 12,
     backgroundColor: '#0F172A',
     borderBottomWidth: 2,
     borderBottomColor: '#F59E0B',
   },
-  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  brandRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 0 },
+  brandTextWrap: { flex: 1, minWidth: 0 },
   brandMark: {
     width: 40,
     height: 40,
@@ -1201,118 +1591,205 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   brandLogoImg: { width: '100%', height: '100%' },
-  brandTitle: { fontSize: 15, fontWeight: '700', color: '#FFFFFF' },
+  brandTitle: { fontSize: 14, fontWeight: '700', color: '#FFFFFF' },
   brandSub: { fontSize: 11, color: '#F59E0B', fontWeight: '600' },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   iconButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
+    minHeight: 44,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1,
   },
   onlineBtn: { backgroundColor: 'rgba(16, 185, 129, 0.14)', borderColor: '#10B981' },
   offlineBtn: { backgroundColor: 'rgba(245, 158, 11, 0.14)', borderColor: '#F59E0B' },
-  iconBtnText: { fontSize: 12, fontWeight: '600' },
-  onlineText: { color: '#10B981' },
-  offlineText: { color: '#F59E0B' },
+  iconBtnText: { fontSize: 12, fontWeight: '700' },
+  onlineText: { color: '#10B981', fontWeight: '700', fontSize: 11 },
+  offlineText: { color: '#F59E0B', fontWeight: '700', fontSize: 11 },
   langButton: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 4,
+    minHeight: 44,
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: 'rgba(245, 158, 11, 0.45)',
     backgroundColor: '#1E293B',
   },
-  langButtonText: { fontSize: 12, fontWeight: '600', color: '#FFFFFF' },
+  langButtonText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
   modeBar: {
     flexDirection: 'row',
-    padding: 12,
-    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 10,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
   },
   modeTab: {
     flex: 1,
+    minHeight: 48,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
-    borderRadius: 8,
+    paddingHorizontal: 10,
+    borderRadius: 10,
     backgroundColor: '#F1F5F9',
   },
-  modeTabActive: { backgroundColor: '#0F172A', borderWidth: 1, borderColor: '#F59E0B' },
-  modeTabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  modeTabActive: { backgroundColor: '#0F172A', borderWidth: 1.5, borderColor: '#F59E0B' },
+  modeTabText: { fontSize: 13, fontWeight: '700', color: '#475569' },
   modeTabTextActive: { color: '#F59E0B' },
   syncStrip: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 9,
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     backgroundColor: '#F1F5F9',
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
   },
-  syncInfo: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  syncStripText: { fontSize: 12, fontWeight: '600', color: '#334155' },
+  syncInfo: { flexDirection: 'row', alignItems: 'center', gap: 6, minWidth: 0 },
+  syncStripText: { fontSize: 12, fontWeight: '700', color: '#334155' },
   syncNowBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
+    justifyContent: 'center',
+    gap: 6,
+    minHeight: 44,
     backgroundColor: '#10B981',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 6,
+    paddingHorizontal: 14,
+    borderRadius: 8,
   },
-  syncNowText: { fontSize: 12, fontWeight: '600', color: '#FFFFFF' },
+  syncNowText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' },
   banner: {
     backgroundColor: '#E0F2FE',
     paddingHorizontal: 16,
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderBottomWidth: 1,
     borderBottomColor: '#BAE6FD',
   },
-  bannerText: { fontSize: 12, color: '#0369A1', fontWeight: '500' },
-  scrollContent: { padding: 14, gap: 14, paddingBottom: 32 },
+  bannerText: { fontSize: 12, color: '#0369A1', fontWeight: '600' },
+  scrollContent: { padding: 14, gap: 14, paddingBottom: 108 },
+  heroCard: {
+    backgroundColor: '#0F172A',
+    borderRadius: 14,
+    borderWidth: 1.5,
+    borderColor: '#F59E0B',
+    padding: 16,
+    gap: 14,
+  },
+  heroTag: { fontSize: 10, fontWeight: '800', color: '#F59E0B', fontFamily: 'monospace' },
+  heroTitle: { fontSize: 18, fontWeight: '800', color: '#FFFFFF', marginTop: 4 },
+  heroRefreshBtn: {
+    width: 44,
+    height: 44,
+    borderRadius: 10,
+    backgroundColor: '#1E293B',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(245, 158, 11, 0.35)',
+  },
+  kpiRow: { flexDirection: 'row', gap: 8 },
+  kpiBox: {
+    flex: 1,
+    backgroundColor: '#1E293B',
+    borderRadius: 10,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: '#334155',
+  },
+  kpiLabel: { fontSize: 11, color: '#94A3B8', fontWeight: '600' },
+  kpiNum: { fontSize: 18, color: '#FFFFFF', fontWeight: '800', marginTop: 2, fontFamily: 'monospace' },
+  kpiNumSmall: { fontSize: 12, color: '#10B981', fontWeight: '800', marginTop: 4, fontFamily: 'monospace' },
+  quickActionGrid: { flexDirection: 'row', gap: 10 },
+  heroActionBtn: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 10,
+    backgroundColor: '#F59E0B',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  heroActionBtnText: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  heroActionSecondary: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 10,
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#10B981',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+  },
+  heroActionSecondaryText: { fontSize: 13, fontWeight: '700', color: '#10B981' },
+  marketRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: '#F1F5F9',
+  },
+  marketRowTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A', marginTop: 2 },
+  marketRowRight: { alignItems: 'flex-end' },
+  rateTag: { fontSize: 14, fontWeight: '800', color: '#B45309', fontFamily: 'monospace' },
+  statusPillText: { fontSize: 10, fontWeight: '700', color: '#475569' },
   card: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    padding: 14,
+    padding: 15,
     gap: 12,
   },
   cardHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
   },
   inlineLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  cardTitle: { fontSize: 14, fontWeight: '700', color: '#0F172A' },
-  monoMeta: { fontSize: 12, fontWeight: '600', color: '#475569', fontFamily: 'monospace' },
-  statusGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  cardTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A', flexShrink: 1 },
+  monoMeta: { fontSize: 12, fontWeight: '700', color: '#475569', fontFamily: 'monospace' },
+  statusGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 10,
+  },
   statusTile: {
-    width: '48%',
+    width: '48.5%',
+    minHeight: 62,
+    justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    borderRadius: 8,
-    padding: 10,
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     backgroundColor: '#FFFFFF',
   },
-  statusTileTitle: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
-  statusCode: { fontSize: 10, color: '#64748B', marginTop: 2, fontFamily: 'monospace' },
+  statusTileFull: { width: '100%' },
+  statusTileTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  statusCode: { fontSize: 10, color: '#64748B', marginTop: 3, fontFamily: 'monospace' },
   toggleBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     backgroundColor: '#F8FAFC',
@@ -1320,25 +1797,37 @@ const styles = StyleSheet.create({
   toggleBtnActive: { backgroundColor: '#ECFDF5', borderColor: '#10B981' },
   toggleBtnText: { fontSize: 11, fontWeight: '700', color: '#475569' },
   toggleBtnTextActive: { color: '#047857' },
-  telemetryRow: { flexDirection: 'row', gap: 8 },
+  telemetryCoordBox: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    padding: 12,
+    gap: 4,
+  },
+  telemetryRow: { flexDirection: 'row', gap: 10 },
   telemetryCell: {
     flex: 1,
     backgroundColor: '#F8FAFC',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    borderRadius: 8,
-    padding: 8,
+    borderRadius: 10,
+    padding: 10,
+    justifyContent: 'center',
   },
-  metaLabel: { fontSize: 11, fontWeight: '600', color: '#64748B', marginBottom: 3 },
-  monoValue: { fontSize: 12, fontWeight: '700', color: '#0F172A', fontFamily: 'monospace' },
+  metaLabel: { fontSize: 11, fontWeight: '700', color: '#64748B', marginBottom: 4 },
+  monoValue: { fontSize: 13, fontWeight: '800', color: '#0F172A', fontFamily: 'monospace' },
   inlineInput: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 4,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    fontSize: 12,
+    borderRadius: 6,
+    minHeight: 40,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    fontSize: 13,
+    fontWeight: '700',
     fontFamily: 'monospace',
+    color: '#0F172A',
     backgroundColor: '#FFFFFF',
   },
   formField: { gap: 4 },
@@ -1346,8 +1835,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#CBD5E1',
     borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 9,
+    minHeight: 48,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     fontSize: 13,
     color: '#0F172A',
     backgroundColor: '#FFFFFF',
@@ -1357,34 +1847,57 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    paddingVertical: 10,
-    borderRadius: 8,
+    minHeight: 48,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     backgroundColor: '#F8FAFC',
+    paddingHorizontal: 12,
   },
-  secondaryBtnText: { fontSize: 13, fontWeight: '600', color: '#0F172A' },
-  primaryBtn: {
+  secondaryBtnFlex: {
+    flex: 1,
+    minHeight: 48,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingVertical: 12,
-    borderRadius: 8,
-    backgroundColor: '#0F172A',
+    paddingHorizontal: 10,
   },
-  primaryBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
+  secondaryBtnText: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  primaryBtn: {
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 14,
+  },
+  primaryBtnFlex: {
+    flex: 1,
+    minHeight: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 10,
+  },
+  primaryBtnText: { fontSize: 13, fontWeight: '800', color: '#FFFFFF' },
   sigHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 4,
   },
-  clearLink: { fontSize: 12, fontWeight: '600', color: '#0284C7' },
+  clearBtn: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 8 },
+  clearLink: { fontSize: 12, fontWeight: '700', color: '#0284C7' },
   signaturePad: {
-    height: 132,
+    height: 136,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     borderStyle: 'dashed',
-    borderRadius: 8,
+    borderRadius: 10,
     backgroundColor: '#F8FAFC',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -1395,11 +1908,13 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: '#94A3B8',
   },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   whChip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 6,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     backgroundColor: '#F8FAFC',
@@ -1411,11 +1926,12 @@ const styles = StyleSheet.create({
   scanCameraBtn: {
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     gap: 5,
-    paddingHorizontal: 14,
+    minHeight: 48,
+    paddingHorizontal: 16,
     borderRadius: 8,
     backgroundColor: '#0284C7',
-    justifyContent: 'center',
   },
   scanCameraBtnText: { fontSize: 13, fontWeight: '700', color: '#FFFFFF' },
   skuBox: {
@@ -1427,13 +1943,14 @@ const styles = StyleSheet.create({
     gap: 2,
   },
   skuName: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
-  skuFormula: { fontSize: 11, color: '#475569', fontFamily: 'monospace' },
+  skuFormula: { fontSize: 11, color: '#475569', fontFamily: 'monospace', marginTop: 2 },
   uomRow: { flexDirection: 'row', gap: 8 },
   uomBtn: {
     flex: 1,
+    minHeight: 48,
     alignItems: 'center',
-    paddingVertical: 9,
-    borderRadius: 6,
+    justifyContent: 'center',
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: '#CBD5E1',
     backgroundColor: '#FFFFFF',
@@ -1471,6 +1988,26 @@ const styles = StyleSheet.create({
   },
   ledgerText: { fontSize: 12, color: '#334155' },
   syncState: { fontSize: 11, fontWeight: '700' },
+  bottomNav: {
+    flexDirection: 'row',
+    backgroundColor: '#0F172A',
+    borderTopWidth: 2,
+    borderTopColor: '#F59E0B',
+    paddingHorizontal: 6,
+    paddingTop: 6,
+    paddingBottom: Platform.OS === 'ios' ? 20 : 10,
+  },
+  bottomNavItem: {
+    flex: 1,
+    minHeight: 50,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    borderRadius: 8,
+  },
+  bottomNavItemActive: { backgroundColor: 'rgba(245, 158, 11, 0.14)' },
+  bottomNavLabel: { fontSize: 11, fontWeight: '600', color: '#94A3B8' },
+  bottomNavLabelActive: { color: '#F59E0B', fontWeight: '800' },
   cameraContainer: { flex: 1, backgroundColor: '#0F172A' },
   cameraView: { flex: 1 },
   cameraControls: {
@@ -1481,15 +2018,17 @@ const styles = StyleSheet.create({
     backgroundColor: '#0F172A',
   },
   cameraCancelBtn: {
+    minHeight: 48,
+    justifyContent: 'center',
     paddingHorizontal: 16,
-    paddingVertical: 10,
     borderRadius: 8,
     backgroundColor: '#334155',
   },
   cameraCancelText: { color: '#FFFFFF', fontWeight: '600' },
   cameraShutterBtn: {
+    minHeight: 48,
+    justifyContent: 'center',
     paddingHorizontal: 20,
-    paddingVertical: 10,
     borderRadius: 8,
     backgroundColor: '#0284C7',
   },
