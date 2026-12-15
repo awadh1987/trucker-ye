@@ -61,6 +61,49 @@ const TEMPLATE_CATALOG: Array<{
   { id: 'SUPPORT_TICKET_DISPUTE', en: 'Support Ticket & Dispute', ar: 'تذكرة الدعم أو النزاع', categoryEn: 'Support', categoryAr: 'الدعم' },
 ];
 
+interface ParsedEmailPreviewSections {
+  sender: string;
+  headline: string;
+  body: string;
+  currencyLine: string;
+  portalUrl: string;
+  signature: string;
+}
+
+function toSafePreviewHref(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/')
+  ) {
+    return trimmed;
+  }
+  return 'https://trucker-ye.online';
+}
+
+function parsePreviewSections(text: string): ParsedEmailPreviewSections {
+  const blocks = (text || '').split('\n\n');
+  const sender = (blocks[0] || '').trim();
+  const bodyLines = (blocks[1] || '').split('\n');
+  const headline = (bodyLines[0] || '').trim();
+  const body = bodyLines.slice(1).join('\n').trim();
+  const metaLines = (blocks[2] || '').split('\n');
+  const currencyLine = (metaLines[0] || '').trim();
+  const portalLine = (metaLines[1] || '').trim();
+  const rawPortalUrl = portalLine.replace(/^(?:Portal|الرابط):\s*/i, '').trim();
+  const signature = (blocks.slice(3).join('\n\n') || '').trim();
+
+  return {
+    sender,
+    headline,
+    body,
+    currencyLine,
+    portalUrl: toSafePreviewHref(rawPortalUrl),
+    signature,
+  };
+}
+
 export function EmailTemplatesConfigPanel({
   defaultTenantSlug = 'platform',
   allowTenantSelector = false,
@@ -638,14 +681,95 @@ export function EmailTemplatesConfigPanel({
                   </span>
                 </div>
 
-                {previewFormat === 'HTML' ? (
-                  <iframe
-                    title={`Branded email preview ${preview.templateId}`}
-                    sandbox=""
-                    srcDoc={previewLang === 'ar' ? preview.htmlAr : preview.htmlEn}
-                    className="h-[460px] w-full rounded-xl border border-white/15 bg-white"
-                  />
-                ) : (
+                {previewFormat === 'HTML' ? (() => {
+                  const isPreviewAr = previewLang === 'ar';
+                  const sections = parsePreviewSections(
+                    isPreviewAr ? preview.textAr : preview.textEn
+                  );
+                  const accent =
+                    config?.brandPrimaryColor &&
+                    /^#[0-9a-f]{3,8}$/i.test(config.brandPrimaryColor)
+                      ? config.brandPrimaryColor
+                      : '#F59E0B';
+                  const senderName =
+                    sections.sender ||
+                    (isPreviewAr ? config?.senderNameAr : config?.senderNameEn) ||
+                    'Trucker OS';
+                  const subjectLine = isPreviewAr ? preview.subjectAr : preview.subjectEn;
+                  const waDigits = (config?.supportWhatsApp || '+967736735733').replace(/[^\d]/g, '');
+                  const waHref = waDigits ? `https://wa.me/${waDigits}` : 'https://trucker-ye.online';
+
+                  return (
+                    <div
+                      role="region"
+                      aria-label={`Branded email preview ${preview.templateId}`}
+                      dir={isPreviewAr ? 'rtl' : 'ltr'}
+                      className="h-[460px] w-full overflow-y-auto rounded-xl border border-white/15 bg-[#0F172A] p-6 text-slate-200"
+                    >
+                      <div className="mx-auto max-w-[600px] overflow-hidden rounded-2xl border border-slate-800 bg-[#111827] shadow-lg">
+                        <div
+                          className="bg-[#0B1220] px-6 py-5"
+                          style={{ borderBottom: `3px solid ${accent}` }}
+                        >
+                          <div className="text-base font-extrabold text-white">{senderName}</div>
+                          <div className="mt-1 text-xs text-slate-400">
+                            {config?.senderEmail || 'no-reply@trucker-ye.online'} · Ref {sampleRef}
+                          </div>
+                        </div>
+
+                        <div className="space-y-4 px-6 py-6">
+                          <h4 className="text-lg font-bold text-slate-50">
+                            {sections.headline || subjectLine}
+                          </h4>
+                          {sections.body && (
+                            <p className="whitespace-pre-line text-sm leading-relaxed text-slate-300">
+                              {sections.body}
+                            </p>
+                          )}
+                          {sections.currencyLine && (
+                            <div className="rounded-xl border border-slate-700/80 bg-[#0F172A] px-4 py-3 font-mono text-xs text-slate-200">
+                              {sections.currencyLine}
+                            </div>
+                          )}
+                          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+                            <a
+                              href={sections.portalUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{ backgroundColor: accent }}
+                              className="inline-block rounded-xl px-5 py-2.5 text-xs font-bold text-slate-950 no-underline transition-opacity hover:opacity-90"
+                            >
+                              {isPreviewAr ? 'فتح البوابة والتتبع الحي' : 'Open Portal & Tracking'}
+                            </a>
+                            <a
+                              href={waHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-block rounded-xl bg-[#10B981] px-4 py-2.5 text-xs font-bold text-slate-950 no-underline transition-colors hover:bg-emerald-400"
+                            >
+                              WhatsApp 24/7
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="border-t border-slate-800 bg-[#0B1220] px-6 py-4 text-[11px] leading-relaxed text-slate-400">
+                          {(sections.signature ||
+                            (isPreviewAr ? config?.signatureAr : config?.signatureEn)) && (
+                            <div className="mb-1 font-semibold text-slate-300">
+                              {sections.signature ||
+                                (isPreviewAr ? config?.signatureAr : config?.signatureEn)}
+                            </div>
+                          )}
+                          {(isPreviewAr ? config?.footerLegalAr : config?.footerLegalEn) && (
+                            <div>
+                              {isPreviewAr ? config?.footerLegalAr : config?.footerLegalEn}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : (
                   <pre
                     dir={previewLang === 'ar' ? 'rtl' : 'ltr'}
                     className="max-h-[460px] overflow-auto whitespace-pre-wrap rounded-xl border border-white/10 bg-slate-950/90 p-4 font-mono text-xs text-slate-200"
