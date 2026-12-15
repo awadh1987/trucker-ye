@@ -1,4 +1,4 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.pyc
 *.db
@@ -10,3 +10,4 @@ node_modules/
 *.tsbuildinfo
 apps/web-marketplace/public/downloads/*
 !apps/web-marketplace/public/downloads/.gitkeep
+/apps/mobile-driver-wms/android/

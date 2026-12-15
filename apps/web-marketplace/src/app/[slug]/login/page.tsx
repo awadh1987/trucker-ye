@@ -13,13 +13,13 @@ export async function generateMetadata({ params }: TenantLoginPageProps): Promis
   const resolved = resolvePublicSlug(slug);
   if (resolved && resolved.kind === 'TENANT') {
     return {
-      title: `Sign In — ${resolved.entity.name_en} | Trucker OS`,
+      title: `Sign In — ${resolved.entity.name_en}`,
       description: `Branded portal login for ${resolved.entity.name_en} (${resolved.entity.tenant_type}) on trucker-ye.online.`,
       alternates: { canonical: `https://trucker-ye.online/${resolved.slug}/login` },
     };
   }
   return {
-    title: 'Tenant Portal Login | Trucker OS',
+    title: 'Tenant Portal Login',
     robots: { index: false, follow: true },
   };
 }
