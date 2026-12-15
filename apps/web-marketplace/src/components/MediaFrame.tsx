@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Truck } from 'lucide-react';
 
 interface MediaFrameProps {
@@ -28,6 +28,10 @@ export function MediaFrame({
   children,
 }: MediaFrameProps) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   return (
     <div
