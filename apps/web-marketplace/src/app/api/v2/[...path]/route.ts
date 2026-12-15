@@ -103,6 +103,9 @@ import { appendAdminAuditLog } from '@/lib/adminStore';
 import { extractClientIp, requirePlatformAdminAccess } from '@/lib/adminRbac';
 import { persistPartnerLead } from '@/lib/enterprisePersistence';
 
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
 type RouteContext = {
   params: Promise<{ path: string[] }>;
 };

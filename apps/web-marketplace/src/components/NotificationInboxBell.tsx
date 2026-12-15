@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
@@ -45,6 +45,7 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
   const [readerKey, setReaderKey] = useState<string>(user?.id || 'guest');
   const [unreadCount, setUnreadCount] = useState<number>(0);
   const [loading, setLoading] = useState<boolean>(false);
+  const fetchNotificationsRef = useRef<() => Promise<void>>(async () => {});
 
   const authHeaders = useCallback((): HeadersInit => {
     const token =
@@ -81,6 +82,10 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
   }, [authHeaders, user?.id]);
 
   useEffect(() => {
+    fetchNotificationsRef.current = fetchNotifications;
+  }, [fetchNotifications]);
+
+  useEffect(() => {
     void fetchNotifications();
   }, [fetchNotifications, user?.id, user?.active_role]);
 
@@ -93,34 +98,137 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open]);
 
-  // Live SSE real-time push for instant Bell updates across tabs/portals
+  // Live SSE real-time push with exponential backoff & polling fallback on connection reset
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof EventSource === 'undefined') return;
-    const es = new EventSource('/api/v2/notifications/stream');
+    if (typeof window === 'undefined') return;
 
-    es.addEventListener('notification:created', (ev) => {
-      try {
-        const parsed = JSON.parse((ev as MessageEvent).data) as {
-          notification?: PlatformNotificationRecord;
-        };
-        const incoming = parsed.notification;
-        if (!incoming) return;
-        setNotifications((prev) => {
-          if (prev.some((n) => n.id === incoming.id)) return prev;
-          return [incoming, ...prev].slice(0, 60);
-        });
-        setUnreadCount((c) => c + 1);
-      } catch {
-        // Ignore malformed frame
+    let disposed = false;
+    let es: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let failureCount = 0;
+
+    const clearReconnectTimer = () => {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
       }
-    });
+    };
 
-    es.addEventListener('notification:read-all', () => {
-      void fetchNotifications();
-    });
+    const stopPolling = () => {
+      if (pollTimer) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
 
-    return () => es.close();
-  }, [fetchNotifications]);
+    const startPolling = () => {
+      if (disposed || pollTimer) return;
+      pollTimer = setInterval(() => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void fetchNotificationsRef.current();
+        }
+      }, 20_000);
+    };
+
+    const closeEventSource = () => {
+      if (es) {
+        es.close();
+        es = null;
+      }
+    };
+
+    const scheduleReconnect = (delayMs: number) => {
+      if (disposed || reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!disposed) connect();
+      }, delayMs);
+    };
+
+    const connect = () => {
+      if (disposed) return;
+      if (typeof EventSource === 'undefined') {
+        startPolling();
+        return;
+      }
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        startPolling();
+        return;
+      }
+
+      closeEventSource();
+      const source = new EventSource('/api/v2/notifications/stream');
+      es = source;
+
+      const handleHealthy = () => {
+        failureCount = 0;
+        stopPolling();
+      };
+
+      source.addEventListener('open', handleHealthy);
+      source.addEventListener('connected', handleHealthy);
+
+      source.addEventListener('notification:created', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            notification?: PlatformNotificationRecord;
+          };
+          const incoming = parsed.notification;
+          if (!incoming) return;
+          setNotifications((prev) => {
+            if (prev.some((n) => n.id === incoming.id)) return prev;
+            return [incoming, ...prev].slice(0, 60);
+          });
+          setUnreadCount((c) => c + 1);
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+
+      source.addEventListener('notification:read-all', () => {
+        void fetchNotificationsRef.current();
+      });
+
+      source.addEventListener('reconnect', () => {
+        if (disposed) return;
+        closeEventSource();
+        failureCount = 0;
+        void fetchNotificationsRef.current();
+        scheduleReconnect(3_000);
+      });
+
+      source.onerror = () => {
+        if (disposed) return;
+        closeEventSource();
+        failureCount += 1;
+        startPolling();
+        const backoffMs = Math.min(60_000, 5_000 * 2 ** Math.min(failureCount - 1, 4));
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          scheduleReconnect(backoffMs);
+        }
+      };
+    };
+
+    const onVisibilityChange = () => {
+      if (disposed || document.visibilityState !== 'visible') return;
+      if (!es && !reconnectTimer) {
+        void fetchNotificationsRef.current();
+        connect();
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    connect();
+
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      clearReconnectTimer();
+      stopPolling();
+      closeEventSource();
+    };
+  }, []);
 
   const markOneRead = async (id: string) => {
     setNotifications((prev) =>

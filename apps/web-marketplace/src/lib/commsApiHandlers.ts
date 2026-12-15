@@ -28,6 +28,121 @@ import {
   verifyWhatsAppWebhookSignature,
 } from './commsEngine';
 
+const SSE_SHUTDOWN_EVENT = '__sse_shutdown__';
+
+const globalSseHooks = globalThis as unknown as {
+  __TRUCKER_SSE_SHUTDOWN_HOOK__?: boolean;
+};
+
+function ensureSseShutdownHook(): void {
+  if (globalSseHooks.__TRUCKER_SSE_SHUTDOWN_HOOK__) return;
+  globalSseHooks.__TRUCKER_SSE_SHUTDOWN_HOOK__ = true;
+  const emitShutdown = () => {
+    getCommsBus().emit(SSE_SHUTDOWN_EVENT);
+  };
+  process.once('SIGTERM', emitShutdown);
+  process.once('SIGINT', emitShutdown);
+}
+
+function createSseStreamResponse(
+  req: NextRequest,
+  registerListeners: (
+    sendEvent: (eventName: string, payload: unknown) => void
+  ) => () => void
+): NextResponse {
+  ensureSseShutdownHook();
+  const bus = getCommsBus();
+  const encoder = new TextEncoder();
+
+  let closed = false;
+  let keepAlive: ReturnType<typeof setInterval> | null = null;
+  let unregisterBus: (() => void) | null = null;
+  let onShutdown: (() => void) | null = null;
+  let onAbort: (() => void) | null = null;
+
+  const closeStream = (controller?: ReadableStreamDefaultController<Uint8Array>) => {
+    if (closed) return;
+    closed = true;
+    if (keepAlive) {
+      clearInterval(keepAlive);
+      keepAlive = null;
+    }
+    if (unregisterBus) {
+      try {
+        unregisterBus();
+      } catch {}
+      unregisterBus = null;
+    }
+    if (onShutdown) {
+      bus.off(SSE_SHUTDOWN_EVENT, onShutdown);
+      onShutdown = null;
+    }
+    if (onAbort) {
+      req.signal.removeEventListener('abort', onAbort);
+      onAbort = null;
+    }
+    if (controller) {
+      try {
+        controller.close();
+      } catch {}
+    }
+  };
+
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const enqueueRaw = (chunk: string): boolean => {
+        if (closed) return false;
+        try {
+          controller.enqueue(encoder.encode(chunk));
+          return true;
+        } catch {
+          closeStream(controller);
+          return false;
+        }
+      };
+
+      const sendEvent = (eventName: string, payload: unknown) => {
+        enqueueRaw(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`);
+      };
+
+      enqueueRaw('retry: 5000\n\n');
+      unregisterBus = registerListeners(sendEvent);
+
+      keepAlive = setInterval(() => {
+        enqueueRaw(`: keepalive ${Date.now()}\n\n`);
+      }, 15_000);
+
+      onShutdown = () => {
+        sendEvent('reconnect', { reason: 'server_restart' });
+        closeStream(controller);
+      };
+      bus.on(SSE_SHUTDOWN_EVENT, onShutdown);
+
+      onAbort = () => {
+        closeStream(controller);
+      };
+      if (req.signal.aborted) {
+        closeStream(controller);
+        return;
+      }
+      req.signal.addEventListener('abort', onAbort, { once: true });
+    },
+    cancel() {
+      closeStream();
+    },
+  });
+
+  return new NextResponse(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, no-transform, must-revalidate',
+      'X-Accel-Buffering': 'no',
+      'Content-Encoding': 'none',
+    },
+  });
+}
+
 const VALID_OP_TYPES: OperationType[] = [
   'SHIPMENT',
   'RENTAL',
@@ -139,52 +254,16 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     }
     const bus = getCommsBus();
     const eventKey = `chat:${operationId}`;
-    const encoder = new TextEncoder();
 
-    const stream = new ReadableStream({
-      start(controller) {
-        const sendEvent = (eventName: string, payload: unknown) => {
-          try {
-            controller.enqueue(
-              encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
-            );
-          } catch {
-            // Stream already closed
-          }
-        };
-
-        sendEvent('connected', { operationId, timestamp: new Date().toISOString() });
-
-        const onChatEvent = (payload: { type: string; [k: string]: unknown }) => {
-          sendEvent(payload.type, payload);
-        };
-        bus.on(eventKey, onChatEvent);
-
-        const keepAlive = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(`: keepalive ${Date.now()}\n\n`));
-          } catch {
-            clearInterval(keepAlive);
-          }
-        }, 20_000);
-
-        req.signal.addEventListener('abort', () => {
-          clearInterval(keepAlive);
-          bus.off(eventKey, onChatEvent);
-          try {
-            controller.close();
-          } catch {}
-        });
-      },
-    });
-
-    return new NextResponse(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-      },
+    return createSseStreamResponse(req, (sendEvent) => {
+      sendEvent('connected', { operationId, timestamp: new Date().toISOString() });
+      const onChatEvent = (payload: { type: string; [k: string]: unknown }) => {
+        sendEvent(payload.type, payload);
+      };
+      bus.on(eventKey, onChatEvent);
+      return () => {
+        bus.off(eventKey, onChatEvent);
+      };
     });
   }
 
@@ -226,50 +305,16 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
   // 7. Real-Time SSE Stream for Notification Bell & Inbox Drawer
   if (path[0] === 'notifications' && path[1] === 'stream') {
     const bus = getCommsBus();
-    const encoder = new TextEncoder();
 
-    const stream = new ReadableStream({
-      start(controller) {
-        const sendEvent = (eventName: string, payload: unknown) => {
-          try {
-            controller.enqueue(
-              encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
-            );
-          } catch {}
-        };
-
-        sendEvent('connected', { timestamp: new Date().toISOString() });
-
-        const onNotification = (payload: { type: string; [k: string]: unknown }) => {
-          sendEvent(payload.type, payload);
-        };
-        bus.on('notifications', onNotification);
-
-        const keepAlive = setInterval(() => {
-          try {
-            controller.enqueue(encoder.encode(`: keepalive ${Date.now()}\n\n`));
-          } catch {
-            clearInterval(keepAlive);
-          }
-        }, 20_000);
-
-        req.signal.addEventListener('abort', () => {
-          clearInterval(keepAlive);
-          bus.off('notifications', onNotification);
-          try {
-            controller.close();
-          } catch {}
-        });
-      },
-    });
-
-    return new NextResponse(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-cache, no-transform',
-        Connection: 'keep-alive',
-      },
+    return createSseStreamResponse(req, (sendEvent) => {
+      sendEvent('connected', { timestamp: new Date().toISOString() });
+      const onNotification = (payload: { type: string; [k: string]: unknown }) => {
+        sendEvent(payload.type, payload);
+      };
+      bus.on('notifications', onNotification);
+      return () => {
+        bus.off('notifications', onNotification);
+      };
     });
   }
 
