@@ -51,6 +51,7 @@ import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionTiersAdminPanel } from './SubscriptionTiersAdminPanel';
 import { HomeMediaCmsPanel } from './HomeMediaCmsPanel';
+import { TenantIsolationConfigPanel } from './TenantIsolationConfigPanel';
 
 interface SuperAdminOverviewPayload {
   actor: {
@@ -143,6 +144,9 @@ export function SuperAdminControlTower() {
   const [tenType, setTenType] = useState<TenantType>('HYBRID');
   const [tenCity, setTenCity] = useState('Aden Port');
   const [tenCreditUsd, setTenCreditUsd] = useState('25000');
+  const [selectedIsolationTenantSlug, setSelectedIsolationTenantSlug] = useState<string>('');
+  const [cleanupPreview, setCleanupPreview] = useState<Record<string, unknown> | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
 
   // Pricing form
   const [marginFloorBps, setMarginFloorBps] = useState('1000');
@@ -341,6 +345,46 @@ export function SuperAdminControlTower() {
       subtitleAr: 'تعديل حالة المؤسسة أو الصلاحيات أو الحد الائتماني يتطلب تحقق واتساب ثنائي.',
       endpoint: `/v2/admin/super/tenants/${encodeURIComponent(tenant.slug)}/update`,
       payload: patch,
+    });
+  };
+
+  const handleSaveTenantIsolation = (slug: string, payload: Record<string, unknown>) => {
+    setPending2fa({
+      titleEn: `Update Domain & DB Isolation for /${slug}`,
+      titleAr: `تحديث النطاق وعزل القاعدة للمؤسسة /${slug}`,
+      subtitleEn: 'Changing tenant DB isolation mode, external DSN, or custom domain requires 2FA.',
+      subtitleAr: 'تغيير وضع عزل قاعدة البيانات أو النطاق المخصص يتطلب تحققاً ثنائياً.',
+      endpoint: `/v2/admin/super/tenants/${encodeURIComponent(slug)}/isolation`,
+      payload,
+    });
+  };
+
+  const handleCleanupDryRun = async () => {
+    setCleanupBusy(true);
+    try {
+      const res = await authFetch('/v2/admin/super/cleanup-test-data', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: true }),
+      });
+      const json = await res.json();
+      if (res.ok) setCleanupPreview(json);
+    } finally {
+      setCleanupBusy(false);
+    }
+  };
+
+  const handleCleanupPurge = () => {
+    setPending2fa({
+      titleEn: 'Purge Quarantined Test & Mock Data',
+      titleAr: 'حذف بيانات الاختبار والعينات المعزولة',
+      subtitleEn: 'Removes is_test_data=true rows & disables mockData fixtures while preserving all real tenants/DBs.',
+      subtitleAr: 'يحذف السجلات التجريبية المعزولة فقط مع الحفاظ الكامل على جميع المؤسسات الحقيقية وقواعد بياناتها.',
+      endpoint: '/v2/admin/super/cleanup-test-data',
+      payload: { dry_run: false },
+      onSuccess: () => {
+        setCleanupPreview(null);
+      },
     });
   };
 
@@ -741,6 +785,10 @@ export function SuperAdminControlTower() {
                         {ten.tenantType} · {ten.status} · {ten.activeTrucks} {t('trucks', 'شاحنات')} ·{' '}
                         {ten.activeShipments} {t('loads', 'شحنات')}
                       </div>
+                      <div className="text-[11px] font-mono text-emerald-500 mt-0.5" dir="ltr">
+                        {ten.customDomain || `${ten.subdomain || ten.slug}.trucker-ye.online`} ·{' '}
+                        {ten.dbRouting?.isolation_mode || 'SHARED_FALLBACK'} ({ten.dbRouting?.db_engine || 'sqlite'})
+                      </div>
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="flex flex-wrap gap-2 font-mono text-[11px]">
@@ -778,26 +826,98 @@ export function SuperAdminControlTower() {
                       {formatMoney(ten.creditLimitCents)}
                     </td>
                     <td className="py-3.5 px-4 text-end">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleUpdateTenant(ten, {
-                            status: ten.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED',
-                          })
-                        }
-                        className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
-                          ten.status === 'SUSPENDED'
-                            ? 'border-emerald-500/40 text-emerald-500'
-                            : 'border-rose-500/40 text-rose-500'
-                        }`}
-                      >
-                        {ten.status === 'SUSPENDED' ? t('Reactivate (2FA)', 'إعادة تفعيل') : t('Suspend (2FA)', 'تعليق')}
-                      </button>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedIsolationTenantSlug((prev) =>
+                              prev === ten.slug ? '' : ten.slug
+                            )
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-amber-500/40 text-amber-500 text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          {selectedIsolationTenantSlug === ten.slug
+                            ? t('Close DB/Domain', 'إغلاق')
+                            : t('DB & Domain', 'القاعدة والنطاق')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateTenant(ten, {
+                              status: ten.status === 'SUSPENDED' ? 'ACTIVE' : 'SUSPENDED',
+                            })
+                          }
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                            ten.status === 'SUSPENDED'
+                              ? 'border-emerald-500/40 text-emerald-500'
+                              : 'border-rose-500/40 text-rose-500'
+                          }`}
+                        >
+                          {ten.status === 'SUSPENDED' ? t('Reactivate (2FA)', 'إعادة تفعيل') : t('Suspend (2FA)', 'تعليق')}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {selectedIsolationTenantSlug &&
+            (() => {
+              const targetTen = data.tenants.find((x) => x.slug === selectedIsolationTenantSlug);
+              if (!targetTen) return null;
+              return (
+                <TenantIsolationConfigPanel
+                  mode="super_admin"
+                  tenantSlug={targetTen.slug}
+                  initialSubdomain={targetTen.subdomain || targetTen.slug}
+                  initialCustomDomain={targetTen.customDomain || ''}
+                  initialHomeConfig={targetTen.homeConfig}
+                  initialDbRouting={targetTen.dbRouting}
+                  onRequire2faSave={handleSaveTenantIsolation}
+                  onSaved={() => void loadOverview()}
+                />
+              );
+            })()}
+
+          {/* Test/Mock Data Cleanup Readiness Panel */}
+          <div className="theme-card rounded-2xl p-5 space-y-3 border border-amber-500/25">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold">
+                  {t('Isolated Test/Mock Data Cleanup Readiness', 'جاهزية تنظيف بيانات الاختبار والعينات المعزولة')}
+                </h3>
+                <p className="text-xs theme-muted">
+                  {t(
+                    'Preview or safely remove quarantined is_test_data=true demo tenants & mockData fixtures once real production tenants are active.',
+                    'معاينة أو حذف بيانات الاختبار والعينات التجريبية المعزولة بأمان دون المساس بأي مؤسسة حقيقية أو قاعدة بياناتها.'
+                  )}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={cleanupBusy}
+                  onClick={() => void handleCleanupDryRun()}
+                  className="px-3.5 py-2 rounded-xl border border-amber-500/40 text-amber-500 text-xs font-bold cursor-pointer"
+                >
+                  {cleanupBusy ? t('Checking...', 'جاري الفحص...') : t('Preview Cleanup (Dry-Run)', 'معاينة الحذف')}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCleanupPurge}
+                  className="px-3.5 py-2 rounded-xl border border-rose-500/40 text-rose-500 text-xs font-bold cursor-pointer"
+                >
+                  {t('Purge Test/Mock Data (2FA)', 'حذف البيانات التجريبية (2FA)')}
+                </button>
+              </div>
+            </div>
+            {cleanupPreview && (
+              <pre className="text-[11px] font-mono bg-black/25 rounded-xl p-3 overflow-x-auto" dir="ltr">
+                {JSON.stringify(cleanupPreview, null, 2)}
+              </pre>
+            )}
           </div>
 
           {/* Enterprise & White-Label Partner Inquiries */}

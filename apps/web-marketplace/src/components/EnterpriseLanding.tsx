@@ -17,9 +17,10 @@ import type { EnterprisePartnerLead } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
 import { MediaFrame } from './MediaFrame';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { TenantIsolationConfigPanel } from './TenantIsolationConfigPanel';
 
 export function EnterpriseLanding() {
-  const { t, apiBase } = useTrucker();
+  const { t, apiBase, user } = useTrucker();
   const [companyName, setCompanyName] = useState('');
   const [contactName, setContactName] = useState('');
   const [email, setEmail] = useState('');
@@ -495,6 +496,48 @@ export function EnterpriseLanding() {
             )}
           </div>
         </div>
+      </section>
+
+      {/* Isolated Tenant DB, Subdomain/Custom Domain & Home Page Studio */}
+      <section id="tenant-isolation-studio" className="space-y-4">
+        <div className="space-y-1">
+          <div className="text-xs font-semibold text-amber-500 uppercase tracking-wide">
+            {t('DEDICATED TENANT ISOLATION & BYO DATABASE', 'عزل قواعد البيانات والنطاقات المخصصة للمؤسسات')}
+          </div>
+          <h2 className="text-2xl font-extrabold">
+            {t(
+              'Configure Subdomain, Custom Domain, Isolated Home Page & External Custom Server DB',
+              'إعداد النطاق الفرعي والنطاق المخصص والصفحة المعزولة وقاعدة البيانات الخارجية'
+            )}
+          </h2>
+        </div>
+
+        {user ? (
+          <TenantIsolationConfigPanel mode="enterprise" />
+        ) : (
+          <div className="lightable-card rounded-2xl p-6 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1 max-w-2xl">
+              <div className="font-bold text-sm">
+                {t(
+                  'Sign in as a Tenant Admin or Super Admin to configure your isolated database & custom domain',
+                  'سجّل الدخول كمدير مؤسسة أو مشرف عام لإعداد قاعدة البيانات المعزولة والنطاق المخصص'
+                )}
+              </div>
+              <p className="text-xs theme-muted">
+                {t(
+                  'Each tenant can run on its own isolated WAL SQLite database (/data/tenants/<slug>/trucker_tenant.db) or connect an external custom PostgreSQL/SQLite server with AES-256-GCM encrypted credentials.',
+                  'يمكن لكل مؤسسة العمل بقاعدة بيانات SQLite معزولة أو ربط خادم PostgreSQL/SQLite خارجي خاص ببيانات اتصال مشفرة بـ AES-256-GCM.'
+                )}
+              </p>
+            </div>
+            <Link
+              href="/login"
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap"
+            >
+              {t('Sign In to Configure', 'تسجيل الدخول للإعداد')}
+            </Link>
+          </div>
+        )}
       </section>
     </div>
   );

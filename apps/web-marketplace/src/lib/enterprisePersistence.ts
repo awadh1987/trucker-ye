@@ -24,6 +24,8 @@ export interface PersistedTenantGovernance {
 export interface PersistedEnterpriseState {
   version: 1;
   updatedAt: string;
+  mockDataPurged?: boolean;
+  mockDataPurgedAt?: string;
   partnerLeads: EnterprisePartnerLead[];
   tenants: Record<string, TenantPublicProfile>;
   tenantGovernance: Record<string, PersistedTenantGovernance>;
@@ -62,6 +64,8 @@ export function loadEnterpriseState(): PersistedEnterpriseState {
     return {
       version: 1,
       updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+      mockDataPurged: Boolean(parsed.mockDataPurged),
+      mockDataPurgedAt: typeof parsed.mockDataPurgedAt === 'string' ? parsed.mockDataPurgedAt : undefined,
       partnerLeads: Array.isArray(parsed.partnerLeads) ? parsed.partnerLeads : [],
       tenants: parsed.tenants && typeof parsed.tenants === 'object' ? parsed.tenants : {},
       tenantGovernance:
@@ -145,5 +149,12 @@ export function persistShipperPolicy(
     if (tenant) {
       state.tenants[slug] = tenant;
     }
+  });
+}
+
+export function setMockDataPurgedFlag(purged: boolean): void {
+  saveEnterpriseState((state) => {
+    state.mockDataPurged = purged;
+    state.mockDataPurgedAt = purged ? new Date().toISOString() : undefined;
   });
 }

@@ -1,0 +1,682 @@
+"""Trucker OS (trucker-ye.online) — Per-Tenant Isolated PostgreSQL/SQLite DB & External Server Router.
+
+Provides:
+- AES-256-GCM encryption/decryption at rest for external/tenant DSNs
+  (wire-compatible `enc:v1:<iv_b64>:<tag_b64>:<ct_b64>` format shared with Next.js).
+- Strict credential redaction (`mask_dsn`) so secrets are never logged or returned.
+- Automatic per-tenant isolated PostgreSQL database provisioning (`trucker_tenant_<slug>`)
+  cloned from `trucker_tenant_template` (with PostGIS enabled) and bootstrapped with full schema.
+- Deterministic tenant resolution: Custom Domain (Host) -> Subdomain (<slug>.trucker-ye.online)
+  -> X-Tenant-Slug / query slug -> Platform Default.
+- Per-tenant SQLAlchemy AsyncEngine & session cache for isolated PostgreSQL/SQLite DBs
+  and external custom PostgreSQL servers.
+- Live connectivity & PostgreSQL/PostGIS capability probe.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import time
+from collections.abc import AsyncGenerator
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse, urlunparse
+
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from fastapi import Depends, Request
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
+
+from apps.api_python.models import (
+    AsyncSessionLocal,
+    Base,
+    Tenant,
+    TenantDbConfig,
+    get_async_session,
+)
+
+PRIMARY_ROOT_DOMAIN = "trucker-ye.online"
+DSN_ENC_PREFIX = "enc:v1:"
+SAFE_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
+SAFE_PG_IDENT_RE = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
+RESERVED_SUBDOMAINS = {
+    "www",
+    "market",
+    "driver",
+    "shipper",
+    "track",
+    "api",
+    "admin",
+    "platform",
+    "super",
+    "support",
+    "help",
+    "status",
+    "docs",
+    "cdn",
+    "mail",
+    "auth",
+    "app",
+    "mobile",
+}
+
+
+def _derive_dsn_key() -> bytes:
+    secret = (
+        os.getenv("TENANT_DB_ENCRYPTION_KEY", "").strip()
+        or os.getenv("JWT_SECRET_KEY", "").strip()
+        or "trucker-os-local-tenant-dsn-fallback-v1"
+    )
+    return hashlib.sha256(secret.encode("utf-8")).digest()
+
+
+def encrypt_dsn(plain_dsn: str) -> str:
+    """Encrypt a database DSN with AES-256-GCM into Node/Python wire format."""
+    cleaned = plain_dsn.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith(DSN_ENC_PREFIX):
+        return cleaned
+    key = _derive_dsn_key()
+    iv = os.urandom(12)
+    aesgcm = AESGCM(key)
+    ct_and_tag = aesgcm.encrypt(iv, cleaned.encode("utf-8"), None)
+    ct, tag = ct_and_tag[:-16], ct_and_tag[-16:]
+    return (
+        f"{DSN_ENC_PREFIX}"
+        f"{base64.b64encode(iv).decode('ascii')}:"
+        f"{base64.b64encode(tag).decode('ascii')}:"
+        f"{base64.b64encode(ct).decode('ascii')}"
+    )
+
+
+def decrypt_dsn(ciphertext: str | None) -> str | None:
+    """Decrypt an `enc:v1:` AES-256-GCM DSN ciphertext safely."""
+    if not ciphertext or not isinstance(ciphertext, str):
+        return None
+    if not ciphertext.startswith(DSN_ENC_PREFIX):
+        return None
+    parts = ciphertext[len(DSN_ENC_PREFIX) :].split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        iv = base64.b64decode(parts[0])
+        tag = base64.b64decode(parts[1])
+        ct = base64.b64decode(parts[2])
+        aesgcm = AESGCM(_derive_dsn_key())
+        plain = aesgcm.decrypt(iv, ct + tag, None)
+        return plain.decode("utf-8")
+    except Exception:
+        return None
+
+
+def mask_dsn(raw_dsn: str | None) -> str:
+    """Redact credentials from any SQLite or PostgreSQL DSN before logging/returning."""
+    if not raw_dsn or not isinstance(raw_dsn, str):
+        return ""
+    cleaned = raw_dsn.strip()
+    if not cleaned:
+        return ""
+    if cleaned.lower().startswith("sqlite"):
+        stripped = re.sub(r"^sqlite(?:\+[^:]+)?:\/*", "", cleaned, flags=re.IGNORECASE)
+        base_name = Path(stripped or "tenant.db").name
+        return f"sqlite:///.../{base_name}"
+    try:
+        scheme = cleaned.split("://", 1)[0]
+        normalized = re.sub(
+            r"^(?:postgresql(?:\+[^:]+)?|postgres)://",
+            "postgresql://",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        parsed = urlparse(normalized)
+        host_port = f"{parsed.hostname}:{parsed.port}" if parsed.port else (parsed.hostname or "")
+        auth = "***:***@" if (parsed.username or parsed.password) else ""
+        return f"{scheme}://{auth}{host_port}{parsed.path or ''}"
+    except Exception:
+        return re.sub(r"//[^@/\s]+@", "//***:***@", cleaned)
+
+
+def sanitize_tenant_slug(raw_slug: str | None) -> str | None:
+    if not raw_slug:
+        return None
+    cleaned = re.sub(r"[^a-z0-9-]+", "-", raw_slug.strip().lower()).strip("-")
+    if not cleaned or len(cleaned) < 2 or len(cleaned) > 63 or not SAFE_SLUG_RE.match(cleaned):
+        return None
+    return cleaned
+
+
+def get_pg_tenant_db_name(slug: str) -> str:
+    """Derive a deterministic, PostgreSQL-safe isolated database name for a tenant slug."""
+    safe = sanitize_tenant_slug(slug)
+    if not safe:
+        raise ValueError("Invalid tenant slug")
+    underscored = safe.replace("-", "_")
+    prefix = "trucker_tenant_"
+    max_body = 63 - len(prefix)
+    if len(underscored) <= max_body:
+        candidate = f"{prefix}{underscored}"
+    else:
+        digest = hashlib.sha256(safe.encode("utf-8")).hexdigest()[:8]
+        candidate = f"{prefix}{underscored[: max_body - 9]}_{digest}"
+    if not SAFE_PG_IDENT_RE.match(candidate):
+        raise ValueError("Derived PostgreSQL identifier is invalid")
+    return candidate
+
+
+def get_pg_tenant_admin_url() -> str | None:
+    """Resolve the admin PostgreSQL URL (connected to 'postgres' DB) for CREATE DATABASE."""
+    explicit = os.getenv("PG_TENANT_ADMIN_URL", "").strip()
+    if explicit.startswith("postgresql"):
+        _, async_url = normalize_async_dsn(explicit)
+        return async_url
+    db_url = os.getenv("DATABASE_URL", "").strip()
+    if db_url.startswith("postgresql") or db_url.startswith("postgres://"):
+        _, async_url = normalize_async_dsn(db_url)
+        parsed = urlparse(async_url.replace("postgresql+asyncpg://", "postgresql://", 1))
+        replaced = urlunparse(parsed._replace(path="/postgres"))
+        return replaced.replace("postgresql://", "postgresql+asyncpg://", 1)
+    return None
+
+
+def build_local_pg_tenant_dsn(slug: str) -> str | None:
+    """Build the asyncpg DSN for an isolated local PostgreSQL database `trucker_tenant_<slug>`."""
+    admin_url = get_pg_tenant_admin_url()
+    if not admin_url:
+        return None
+    db_name = get_pg_tenant_db_name(slug)
+    parsed = urlparse(admin_url.replace("postgresql+asyncpg://", "postgresql://", 1))
+    replaced = urlunparse(parsed._replace(path=f"/{db_name}"))
+    return replaced.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+
+def normalize_custom_domain(raw_host: str | None) -> str | None:
+    if not raw_host:
+        return None
+    cleaned = raw_host.split(",")[0].strip().lower()
+    cleaned = re.sub(r"^https?://", "", cleaned).split("/")[0]
+    cleaned = re.sub(r":\d+$", "", cleaned).rstrip(".")
+    if not cleaned or len(cleaned) > 253 or "." not in cleaned:
+        return None
+    if (
+        cleaned == "localhost"
+        or cleaned.endswith(".localhost")
+        or cleaned.endswith(".local")
+        or cleaned == PRIMARY_ROOT_DOMAIN
+        or cleaned.endswith(f".{PRIMARY_ROOT_DOMAIN}")
+        or IPV4_RE.match(cleaned)
+    ):
+        return None
+    labels = cleaned.split(".")
+    if len(labels) < 2 or any(not DNS_LABEL_RE.match(lbl) for lbl in labels):
+        return None
+    if not re.match(r"^[a-z]{2,63}$", labels[-1]):
+        return None
+    return cleaned
+
+
+def parse_host_routing(raw_host: str | None) -> dict[str, Any]:
+    """Classify an incoming Host header into CUSTOM_DOMAIN, SUBDOMAIN, or PRIMARY."""
+    host_no_port = re.sub(r":\d+$", "", (raw_host or "").split(",")[0].strip().lower())
+    if not host_no_port or host_no_port in {"localhost", "127.0.0.1"} or host_no_port.endswith(".local"):
+        return {"kind": "PRIMARY", "subdomain": None, "custom_domain": None}
+    if host_no_port in {PRIMARY_ROOT_DOMAIN, f"www.{PRIMARY_ROOT_DOMAIN}"}:
+        return {"kind": "PRIMARY", "subdomain": None, "custom_domain": None}
+    if host_no_port.endswith(f".{PRIMARY_ROOT_DOMAIN}"):
+        sub = host_no_port[: -(len(PRIMARY_ROOT_DOMAIN) + 1)]
+        if sub and "." not in sub and DNS_LABEL_RE.match(sub) and sub not in RESERVED_SUBDOMAINS:
+            return {"kind": "SUBDOMAIN", "subdomain": sub, "custom_domain": None}
+        return {"kind": "PRIMARY", "subdomain": sub, "custom_domain": None}
+    custom = normalize_custom_domain(host_no_port)
+    if custom:
+        return {"kind": "CUSTOM_DOMAIN", "subdomain": None, "custom_domain": custom}
+    return {"kind": "PRIMARY", "subdomain": None, "custom_domain": None}
+
+
+def get_isolated_tenant_sqlite_path(slug: str, base_dir: str | None = None) -> Path:
+    safe = sanitize_tenant_slug(slug)
+    if not safe:
+        raise ValueError("Invalid tenant slug")
+    root = Path(base_dir or os.getenv("TRUCKER_TENANTS_DATA_DIR", "/srv/trucker-ye/data/tenants")).resolve()
+    target = (root / safe / "trucker_tenant.db").resolve()
+    if root not in target.parents:
+        raise ValueError("Resolved tenant DB path escapes tenant base directory")
+    return target
+
+
+def normalize_async_dsn(raw_dsn: str) -> tuple[str, str]:
+    """Validate and normalize a DSN to an async SQLAlchemy URL; returns (engine_name, async_url)."""
+    cleaned = raw_dsn.strip()
+    if not cleaned or len(cleaned) > 1024:
+        raise ValueError("Database DSN must be non-empty and under 1024 characters.")
+
+    lower = cleaned.lower()
+    if lower.startswith("sqlite+aiosqlite:///"):
+        file_path = cleaned[len("sqlite+aiosqlite:///") :]
+        if not file_path or ".." in file_path or "\x00" in file_path:
+            raise ValueError("Invalid SQLite path in DSN.")
+        return "sqlite", cleaned
+    if lower.startswith("sqlite:///"):
+        file_path = cleaned[len("sqlite:///") :]
+        if not file_path or ".." in file_path or "\x00" in file_path:
+            raise ValueError("Invalid SQLite path in DSN.")
+        return "sqlite", f"sqlite+aiosqlite:///{file_path}"
+    if lower.startswith("postgresql+asyncpg://"):
+        parsed = urlparse(cleaned.replace("postgresql+asyncpg://", "postgresql://", 1))
+        if not parsed.hostname:
+            raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        return "postgresql", cleaned
+    if lower.startswith("postgresql://"):
+        parsed = urlparse(cleaned)
+        if not parsed.hostname:
+            raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        return "postgresql", cleaned.replace("postgresql://", "postgresql+asyncpg://", 1)
+    if lower.startswith("postgres://"):
+        parsed = urlparse(cleaned.replace("postgres://", "postgresql://", 1))
+        if not parsed.hostname:
+            raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        return "postgresql", cleaned.replace("postgres://", "postgresql+asyncpg://", 1)
+
+    raise ValueError("Unsupported DSN scheme. Use postgresql://, postgresql+asyncpg://, or sqlite:///.")
+
+
+async def bootstrap_tenant_engine_schema(target_engine: AsyncEngine) -> list[str]:
+    """Create core schema idempotently on a tenant's isolated PostgreSQL or SQLite DB."""
+    is_sqlite = target_engine.dialect.name == "sqlite"
+    async with target_engine.begin() as conn:
+        if is_sqlite:
+            await conn.execute(text("PRAGMA journal_mode = WAL;"))
+            await conn.execute(text("PRAGMA busy_timeout = 5000;"))
+            await conn.execute(text("PRAGMA foreign_keys = ON;"))
+        else:
+            has_pgis = bool(
+                (await conn.execute(text("SELECT 1 FROM pg_extension WHERE extname = 'postgis';"))).scalar()
+            )
+            if not has_pgis:
+                try:
+                    await conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis;"))
+                except Exception:
+                    # Non-superuser on external PG without postgis: continue so core tables can still create if compatible
+                    pass
+        await conn.run_sync(Base.metadata.create_all)
+        if is_sqlite:
+            res = await conn.execute(
+                text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name ASC")
+            )
+            return [row[0] for row in res.fetchall()]
+        res = await conn.execute(
+            text(
+                "SELECT table_name FROM information_schema.tables "
+                "WHERE table_schema = 'public' ORDER BY table_name ASC"
+            )
+        )
+        return [row[0] for row in res.fetchall()]
+
+
+async def provision_isolated_postgres_db(slug: str) -> dict[str, Any]:
+    """Create and bootstrap an isolated PostgreSQL database `trucker_tenant_<slug>` for a real tenant."""
+    safe = sanitize_tenant_slug(slug)
+    if not safe:
+        raise ValueError("Invalid tenant slug")
+    admin_url = get_pg_tenant_admin_url()
+    if not admin_url:
+        raise RuntimeError("PostgreSQL admin URL is not configured.")
+
+    db_name = get_pg_tenant_db_name(safe)
+    template_db = os.getenv("PG_TENANT_TEMPLATE_DB", "trucker_tenant_template").strip()
+    if not SAFE_PG_IDENT_RE.match(template_db):
+        template_db = "template0"
+
+    admin_engine = create_async_engine(
+        admin_url,
+        echo=False,
+        isolation_level="AUTOCOMMIT",
+        connect_args={"timeout": 5},
+    )
+    created = False
+    try:
+        async with admin_engine.connect() as conn:
+            exists = bool(
+                (
+                    await conn.execute(
+                        text("SELECT 1 FROM pg_database WHERE datname = :db"),
+                        {"db": db_name},
+                    )
+                ).scalar()
+            )
+            if not exists:
+                has_tpl = bool(
+                    (
+                        await conn.execute(
+                            text("SELECT 1 FROM pg_database WHERE datname = :tpl"),
+                            {"tpl": template_db},
+                        )
+                    ).scalar()
+                )
+                if has_tpl:
+                    await conn.execute(text(f'CREATE DATABASE "{db_name}" TEMPLATE "{template_db}"'))
+                else:
+                    await conn.execute(text(f'CREATE DATABASE "{db_name}"'))
+                created = True
+    finally:
+        await admin_engine.dispose()
+
+    tenant_dsn = build_local_pg_tenant_dsn(safe)
+    if not tenant_dsn:
+        raise RuntimeError("Failed to derive tenant PostgreSQL DSN.")
+
+    tenant_engine = create_async_engine(tenant_dsn, echo=False, connect_args={"timeout": 5})
+    postgis_version: str | None = None
+    try:
+        tables = await bootstrap_tenant_engine_schema(tenant_engine)
+        async with tenant_engine.connect() as conn:
+            postgis_version = (
+                await conn.execute(
+                    text("SELECT extversion FROM pg_extension WHERE extname = 'postgis';")
+                )
+            ).scalar()
+    finally:
+        await tenant_engine.dispose()
+
+    return {
+        "db_name": db_name,
+        "created": created,
+        "encrypted_dsn": encrypt_dsn(tenant_dsn),
+        "masked_dsn": mask_dsn(tenant_dsn),
+        "tables_count": len(tables),
+        "postgis_available": bool(postgis_version),
+        "postgis_version": postgis_version,
+    }
+
+
+async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) -> dict[str, Any]:
+    """Test connectivity + PostgreSQL/PostGIS capability without leaking credentials."""
+    started = time.perf_counter()
+    masked = mask_dsn(raw_dsn)
+    try:
+        engine_name, async_url = normalize_async_dsn(raw_dsn)
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "status": "UNREACHABLE",
+            "engine": "postgresql" if "postgres" in raw_dsn.lower() else "sqlite",
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "target_masked": masked,
+            "tables_verified": [],
+            "postgis_available": False,
+            "message": str(exc),
+        }
+
+    if engine_name == "sqlite":
+        file_str = async_url[len("sqlite+aiosqlite:///") :]
+        db_file = Path(file_str)
+        db_file.parent.mkdir(parents=True, exist_ok=True)
+        test_engine = create_async_engine(async_url, echo=False)
+    else:
+        test_engine = create_async_engine(
+            async_url,
+            echo=False,
+            pool_pre_ping=True,
+            connect_args={"timeout": 5},
+        )
+
+    try:
+        tables: list[str] = []
+        pg_version: str | None = None
+        postgis_version: str | None = None
+        if bootstrap_schema:
+            tables = await bootstrap_tenant_engine_schema(test_engine)
+        async with test_engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+            if engine_name == "postgresql":
+                ver_raw = (await conn.execute(text("SELECT version()"))).scalar()
+                pg_version = str(ver_raw).split(",")[0] if ver_raw else None
+                try:
+                    postgis_version = (
+                        await conn.execute(
+                            text("SELECT extversion FROM pg_extension WHERE extname = 'postgis'")
+                        )
+                    ).scalar()
+                except Exception:
+                    postgis_version = None
+            if not tables:
+                if engine_name == "sqlite":
+                    res = await conn.execute(
+                        text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name ASC")
+                    )
+                    tables = [row[0] for row in res.fetchall()]
+                else:
+                    res = await conn.execute(
+                        text(
+                            "SELECT table_name FROM information_schema.tables "
+                            "WHERE table_schema = 'public' ORDER BY table_name ASC"
+                        )
+                    )
+                    tables = [row[0] for row in res.fetchall()]
+        pg_note = f" · PostGIS {postgis_version}" if postgis_version else ""
+        return {
+            "ok": True,
+            "status": "HEALTHY",
+            "engine": engine_name,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "target_masked": masked,
+            "tables_verified": tables,
+            "pg_version": pg_version,
+            "postgis_available": bool(postgis_version),
+            "postgis_version": postgis_version,
+            "message": f"Connected to {engine_name} database ({len(tables)} tables verified{pg_note}).",
+        }
+    except Exception as exc:
+        safe_err = mask_dsn(str(exc))[:240]
+        return {
+            "ok": False,
+            "status": "UNREACHABLE",
+            "engine": engine_name,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "target_masked": masked,
+            "tables_verified": [],
+            "postgis_available": False,
+            "message": f"Connectivity check failed: {type(exc).__name__}: {safe_err}",
+        }
+    finally:
+        await test_engine.dispose()
+
+
+test_dsn_connectivity.__test__ = False  # type: ignore[attr-defined]
+
+
+class TenantDbRouter:
+    """In-memory per-tenant AsyncEngine & sessionmaker cache with safe disposal."""
+
+    def __init__(self, max_cached: int = 48) -> None:
+        self._max_cached = max_cached
+        self._cache: dict[str, tuple[str, AsyncEngine, async_sessionmaker[AsyncSession]]] = {}
+
+    def resolve_dsn_for_config(self, config: TenantDbConfig) -> str | None:
+        if config.isolation_mode == "ISOLATED_LOCAL_DB":
+            if config.db_engine == "postgresql":
+                if config.encrypted_dsn:
+                    plain = decrypt_dsn(config.encrypted_dsn)
+                    if plain:
+                        _, async_url = normalize_async_dsn(plain)
+                        return async_url
+                return build_local_pg_tenant_dsn(config.tenant_slug)
+            db_path = (
+                Path(config.isolated_db_path)
+                if config.isolated_db_path
+                else get_isolated_tenant_sqlite_path(config.tenant_slug)
+            )
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            return f"sqlite+aiosqlite:///{db_path}"
+        if config.isolation_mode == "EXTERNAL_CUSTOM_SERVER_DB" and config.encrypted_dsn:
+            plain = decrypt_dsn(config.encrypted_dsn)
+            if not plain:
+                return None
+            _, async_url = normalize_async_dsn(plain)
+            return async_url
+        return None
+
+    async def get_sessionmaker(
+        self,
+        config: TenantDbConfig,
+        *,
+        bootstrap: bool = False,
+    ) -> async_sessionmaker[AsyncSession] | None:
+        dsn = self.resolve_dsn_for_config(config)
+        if not dsn:
+            return None
+        dsn_hash = hashlib.sha256(dsn.encode("utf-8")).hexdigest()[:16]
+        cached = self._cache.get(config.tenant_slug)
+        if cached and cached[0] == dsn_hash:
+            return cached[2]
+        if cached:
+            await cached[1].dispose()
+            self._cache.pop(config.tenant_slug, None)
+
+        if len(self._cache) >= self._max_cached:
+            oldest_key = next(iter(self._cache))
+            _, old_eng, _ = self._cache.pop(oldest_key)
+            await old_eng.dispose()
+
+        if dsn.startswith("sqlite"):
+            eng = create_async_engine(dsn, echo=False)
+        else:
+            eng = create_async_engine(
+                dsn,
+                echo=False,
+                pool_size=5,
+                max_overflow=5,
+                pool_pre_ping=True,
+                connect_args={"timeout": 5},
+            )
+
+        if bootstrap:
+            await bootstrap_tenant_engine_schema(eng)
+
+        factory = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+        self._cache[config.tenant_slug] = (dsn_hash, eng, factory)
+        return factory
+
+    async def dispose_tenant(self, slug: str) -> None:
+        entry = self._cache.pop(slug, None)
+        if entry:
+            await entry[1].dispose()
+
+    async def dispose_all(self) -> None:
+        for _, eng, _ in list(self._cache.values()):
+            await eng.dispose()
+        self._cache.clear()
+
+
+tenant_db_router = TenantDbRouter()
+
+
+async def resolve_tenant_context_from_request(
+    request: Request,
+    central_session: AsyncSession,
+    explicit_slug: str | None = None,
+) -> dict[str, Any]:
+    """Resolve tenant deterministically: Custom Domain -> Subdomain -> Explicit Slug -> Platform Default."""
+    raw_host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    custom_hdr = normalize_custom_domain(request.headers.get("x-trucker-custom-domain"))
+    sub_hdr = (request.headers.get("x-trucker-tenant-subdomain") or "").strip().lower() or None
+    slug_hint = sanitize_tenant_slug(
+        explicit_slug
+        or request.query_params.get("slug")
+        or request.query_params.get("tenant_slug")
+        or request.headers.get("x-tenant-slug")
+    )
+
+    host_info = parse_host_routing(raw_host)
+
+    # 1. Custom Domain
+    custom_domain = custom_hdr or host_info.get("custom_domain")
+    if custom_domain:
+        cfg = await central_session.scalar(
+            select(TenantDbConfig).where(func.lower(TenantDbConfig.custom_domain) == custom_domain)
+        )
+        if cfg:
+            tenant = await central_session.scalar(
+                select(Tenant).where(func.lower(Tenant.slug) == cfg.tenant_slug.lower())
+            )
+            return {
+                "resolved_by": "CUSTOM_DOMAIN",
+                "tenant": tenant,
+                "config": cfg,
+                "host_info": host_info,
+            }
+
+    # 2. Subdomain (<slug>.trucker-ye.online)
+    subdomain = sub_hdr or host_info.get("subdomain")
+    if subdomain and subdomain not in RESERVED_SUBDOMAINS:
+        cfg = await central_session.scalar(
+            select(TenantDbConfig).where(
+                (func.lower(TenantDbConfig.subdomain) == subdomain)
+                | (func.lower(TenantDbConfig.tenant_slug) == subdomain)
+            )
+        )
+        target_slug = cfg.tenant_slug if cfg else subdomain
+        tenant = await central_session.scalar(
+            select(Tenant).where(func.lower(Tenant.slug) == target_slug.lower())
+        )
+        if tenant or cfg:
+            return {
+                "resolved_by": "SUBDOMAIN",
+                "tenant": tenant,
+                "config": cfg,
+                "host_info": host_info,
+            }
+
+    # 3. Explicit slug
+    if slug_hint:
+        tenant = await central_session.scalar(
+            select(Tenant).where(func.lower(Tenant.slug) == slug_hint.lower())
+        )
+        cfg = await central_session.scalar(
+            select(TenantDbConfig).where(func.lower(TenantDbConfig.tenant_slug) == slug_hint.lower())
+        )
+        if tenant or cfg:
+            return {
+                "resolved_by": "URL_SLUG",
+                "tenant": tenant,
+                "config": cfg,
+                "host_info": host_info,
+            }
+
+    # 4. Platform default
+    return {
+        "resolved_by": "PLATFORM_DEFAULT",
+        "tenant": None,
+        "config": None,
+        "host_info": host_info,
+    }
+
+
+async def get_tenant_async_session(
+    request: Request,
+    central_session: AsyncSession = Depends(get_async_session),
+) -> AsyncGenerator[AsyncSession, None]:
+    """FastAPI dependency yielding an AsyncSession bound to the resolved tenant's isolated/external DB."""
+    ctx = await resolve_tenant_context_from_request(request, central_session)
+    cfg: TenantDbConfig | None = ctx.get("config")
+    if cfg and cfg.isolation_mode in {"ISOLATED_LOCAL_DB", "EXTERNAL_CUSTOM_SERVER_DB"}:
+        factory = await tenant_db_router.get_sessionmaker(
+            cfg, bootstrap=(cfg.isolation_mode == "ISOLATED_LOCAL_DB")
+        )
+        if factory is not None:
+            async with factory() as tenant_session:
+                yield tenant_session
+                return
+
+    async with AsyncSessionLocal() as fallback_session:
+        yield fallback_session

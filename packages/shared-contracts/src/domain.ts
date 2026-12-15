@@ -359,6 +359,53 @@ export interface BackhaulMatchSummary {
 }
 
 
+export type TenantDbIsolationMode =
+  | 'ISOLATED_LOCAL_DB'
+  | 'EXTERNAL_CUSTOM_SERVER_DB'
+  | 'SHARED_FALLBACK';
+
+export type TenantDbEngine = 'sqlite' | 'postgresql';
+
+export type TenantDbHealthStatus = 'HEALTHY' | 'DEGRADED' | 'UNREACHABLE' | 'UNCHECKED';
+
+export type CoordinatePrecisionMode = 'CITY_LEVEL' | 'LIVE_SHIPMENT';
+
+export interface TenantHomeConfig {
+  enabled: boolean;
+  hero_eyebrow_en?: string;
+  hero_eyebrow_ar?: string;
+  hero_headline_en?: string;
+  hero_headline_ar?: string;
+  hero_subheadline_en?: string;
+  hero_subheadline_ar?: string;
+  hero_cta_label_en?: string;
+  hero_cta_label_ar?: string;
+  hero_cta_href?: string;
+  featured_corridors_en?: string[];
+  featured_corridors_ar?: string[];
+  show_fleet_section?: boolean;
+  show_loads_section?: boolean;
+  show_rate_estimator?: boolean;
+  show_escrow_metrics?: boolean;
+  show_registration_cta?: boolean;
+  show_demo_cta?: boolean;
+  coordinate_precision_mode?: CoordinatePrecisionMode;
+  support_phone?: string;
+  support_email?: string;
+}
+
+export interface TenantDbRoutingPublic {
+  isolation_mode: TenantDbIsolationMode;
+  db_engine: TenantDbEngine;
+  isolated_db_path?: string;
+  external_dsn_configured: boolean;
+  external_dsn_masked?: string;
+  last_health_status?: TenantDbHealthStatus;
+  last_health_checked_at?: string;
+  last_health_latency_ms?: number;
+  last_health_message?: string;
+}
+
 export interface TenantPublicProfile {
   id: string;
   slug: string;
@@ -381,6 +428,11 @@ export interface TenantPublicProfile {
   contact_email: string;
   dual_role_enabled: boolean;
   branding?: TenantBrandingConfig;
+  subdomain?: string;
+  custom_domain?: string;
+  home_config?: TenantHomeConfig;
+  db_routing?: TenantDbRoutingPublic;
+  is_test_data?: boolean;
 }
 
 export type UrgencyLevel = 'STANDARD' | 'URGENT' | 'CRITICAL';
@@ -894,6 +946,11 @@ export interface TenantGovernanceRecord {
   brandAccentColor: string;
   activeTrucks: number;
   activeShipments: number;
+  subdomain?: string;
+  customDomain?: string;
+  homeConfig?: TenantHomeConfig;
+  dbRouting?: TenantDbRoutingPublic;
+  isTestData?: boolean;
 }
 
 export interface ChartOfAccountsRow {

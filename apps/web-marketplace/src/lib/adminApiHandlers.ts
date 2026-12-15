@@ -25,6 +25,7 @@ import {
   REGIONAL_HUBS,
   buildDefaultComplianceItems,
   getStore,
+  syncMockStoreFromPostgresAsync,
   syncMockStoreFromSqlite,
 } from './mockStore';
 import {
@@ -50,14 +51,39 @@ import {
   persistPartnerLeadStatus,
   persistShipperPolicy,
   persistTenantProfile,
+  setMockDataPurgedFlag,
 } from './enterprisePersistence';
+import {
+  pgCleanupTestData,
+  pgUpdateTenantConfig,
+  pgUpsertTenant,
+  pgWriteTenantEntity,
+} from './pgPlatformBridge';
+import {
+  newSqliteUuid,
+  persistFleetDriverUpsert,
+  persistFleetTruckUpsert,
+  persistOrgSubUserUpsert,
+  persistPartnerInquiryStatus,
+  persistTenantKybDecision,
+  persistTenantUpsert,
+} from './sqlitePersistence';
+import {
+  ensureTenantIsolatedDbReady,
+  getTenantDbConfigBySlug,
+  getTenantIsolatedDbDiagnostics,
+  parseTenantHomeConfig,
+  testTenantDbConnectivity,
+  toPublicDbRouting,
+  upsertTenantDbConfig,
+} from './tenantDbManager';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 export async function handleAdminGet(req: NextRequest, path: string[]): Promise<NextResponse> {
   const store = getStore();
   const adminStore = getAdminStore();
-  syncMockStoreFromSqlite(store);
+  await syncMockStoreFromPostgresAsync(store);
   syncAdminStoreFromSqlite(adminStore);
   const subRoute = path.slice(1).join('/');
 
@@ -317,6 +343,7 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
 
     const tenants: TenantGovernanceRecord[] = store.tenants.map((ten) => {
       const gov = ensureTenantGovernance(ten.slug);
+      const dbCfg = getTenantDbConfigBySlug(ten.slug);
       return {
         tenantId: ten.id,
         slug: ten.slug,
@@ -335,6 +362,11 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
         activeShipments: store.shipments.filter(
           (s) => s.shipperSlug === ten.slug || s.assignedCarrierSlug === ten.slug
         ).length,
+        subdomain: ten.subdomain || dbCfg?.subdomain || ten.slug,
+        customDomain: ten.custom_domain || dbCfg?.custom_domain || undefined,
+        homeConfig: ten.home_config || parseTenantHomeConfig(dbCfg?.home_config_json),
+        dbRouting: ten.db_routing || toPublicDbRouting(dbCfg, ten.slug),
+        isTestData: Boolean(ten.is_test_data),
       };
     });
 
@@ -367,6 +399,26 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
       gatewayConfig: adminStore.gatewayConfig,
       rbacMatrix: getRbacPermissionMatrix(),
       auditLogs: adminStore.auditLogs.slice(0, 80),
+    });
+  }
+
+  if (path[1] === 'super' && path[2] === 'tenants' && path[3] && path[4] === 'isolation') {
+    const guard = requireSuperAdminAccess(req);
+    if (!guard.ok) return guard.response;
+    const targetSlug = normalizeSlug(path[3]);
+    const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === targetSlug);
+    if (!tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const dbCfg = getTenantDbConfigBySlug(targetSlug);
+    const diagnostics = getTenantIsolatedDbDiagnostics(targetSlug);
+    return NextResponse.json({
+      tenantSlug: targetSlug,
+      subdomain: dbCfg?.subdomain || tenant.subdomain || targetSlug,
+      customDomain: dbCfg?.custom_domain || tenant.custom_domain || null,
+      homeConfig: parseTenantHomeConfig(dbCfg?.home_config_json),
+      dbRouting: toPublicDbRouting(dbCfg, targetSlug),
+      diagnostics,
     });
   }
 
@@ -431,6 +483,26 @@ export async function handleAdminPost(
       }
       existing.rate = rateCents;
 
+      try {
+        persistFleetTruckUpsert({
+          id: existing.id,
+          carrierSlug: tenantSlug,
+          plate: existing.plate,
+          model: existing.model,
+          type: existing.type,
+          payloadKg: existing.payloadKg,
+          dailyRentalRateCents: existing.rate,
+          perKmRateCents: existing.perKmRateCents,
+          status: existing.status,
+          isPublicListed: existing.publicMarketplaceVisible,
+          gccCrossBorderApproved: existing.gcc_cross_border_approved,
+          latitude: existing.latitude,
+          longitude: existing.longitude,
+        });
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist truck update to database.' }, { status: 500 });
+      }
+
       appendAdminAuditLog({
         actorUserId: user.id,
         actorName: user.full_name_en,
@@ -459,38 +531,82 @@ export async function handleAdminPost(
       );
     }
     const tenant = store.tenants.find((x) => x.slug === tenantSlug);
+    const payloadKg = Math.max(1000, Math.round(Number(body.payload_kg || 30000)));
+    const perKmRateCents = Math.max(100, Math.round(rateCents / 180));
+    const truckTypeStr = String(body.type || 'FLATBED_12M');
+    const gccApproved = Boolean(body.gcc_cross_border_approved ?? true);
+    const publicVisible = Boolean(body.public_marketplace_visible ?? true);
+
+    let persistedTruck: { truckId: string } | null = null;
+    const pgTruckOk = await pgWriteTenantEntity(tenantSlug, 'truck', {
+      plate,
+      plate_country_iso2: tenant?.country_iso2 || 'YE',
+      model,
+      type: truckTypeStr,
+      payload_kg: payloadKg,
+      daily_rental_rate_cents: rateCents,
+      per_km_rate_cents: perKmRateCents,
+      status: 'AVAILABLE_NOW',
+      is_public_listed: publicVisible,
+      gcc_approved: gccApproved,
+      latitude: 15.3694,
+      longitude: 44.191,
+    });
+    if (!pgTruckOk) {
+      try {
+        persistedTruck = persistFleetTruckUpsert({
+          carrierSlug: tenantSlug,
+          plate,
+          plateCountryIso2: tenant?.country_iso2 || 'YE',
+          model,
+          type: truckTypeStr,
+          payloadKg,
+          dailyRentalRateCents: rateCents,
+          perKmRateCents,
+          status: 'AVAILABLE_NOW',
+          isPublicListed: publicVisible,
+          gccCrossBorderApproved: gccApproved,
+          latitude: 15.3694,
+          longitude: 44.191,
+        });
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist new truck to database.' }, { status: 500 });
+      }
+    }
+
     const created: TruckUnitSummary = {
-      id: `trk-${crypto.randomUUID().slice(0, 8)}`,
+      id: persistedTruck?.truckId || newSqliteUuid(),
       slug: normalizeSlug(plate),
       plate,
       model,
-      type: String(body.type || 'FLATBED_12M'),
+      type: truckTypeStr,
       driver: String(body.driver || 'Unassigned'),
       license: String(body.license || 'PENDING'),
       rate: rateCents,
-      perKmRateCents: Math.max(100, Math.round(rateCents / 180)),
-      payloadKg: Math.max(1000, Math.round(Number(body.payload_kg || 30000))),
+      perKmRateCents,
+      payloadKg,
       status: 'AVAILABLE_NOW',
       city_en: tenant?.city_en || "Sana'a",
       city_ar: tenant?.city_ar || 'صنعاء',
       carrier_slug: tenantSlug,
       carrier_name_en: tenant?.name_en || user.tenant_name_en,
       carrier_name_ar: tenant?.name_ar || user.tenant_name_ar,
-      gcc_cross_border_approved: Boolean(body.gcc_cross_border_approved ?? true),
-      has_reefer_unit: String(body.type || '').includes('REEFER'),
+      gcc_cross_border_approved: gccApproved,
+      has_reefer_unit: truckTypeStr.includes('REEFER'),
       vin: String(body.vin || `WDB${Date.now().toString().slice(-6)}YE`),
       eldDeviceStatus: (body.eld_device_status as 'CONNECTED' | 'IDLE' | 'OFFLINE') || 'CONNECTED',
-      publicMarketplaceVisible: Boolean(body.public_marketplace_visible ?? true),
+      publicMarketplaceVisible: publicVisible,
       inspectionExpiresAt: String(body.inspection_expires_at || '2027-06-30'),
       complianceItems: buildDefaultComplianceItems({
-        gccApproved: Boolean(body.gcc_cross_border_approved ?? true),
-        hasReefer: String(body.type || '').includes('REEFER'),
+        gccApproved,
+        hasReefer: truckTypeStr.includes('REEFER'),
       }),
       latitude: 15.3694,
       longitude: 44.191,
       lastPingAt: new Date().toISOString(),
     };
     store.trucks.unshift(created);
+    syncMockStoreFromSqlite(store);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -548,6 +664,25 @@ export async function handleAdminPost(
         existing.status = body.status;
       }
 
+      try {
+        persistFleetDriverUpsert({
+          mode: 'update',
+          tenantSlug,
+          driverProfileId: existing.id,
+          fullNameEn: existing.fullNameEn,
+          fullNameAr: existing.fullNameAr,
+          phone: existing.phone,
+          licenseNumber: existing.licenseNumber,
+          licenseExpiresAt: existing.licenseExpiresAt,
+          gccBorderPermit: existing.gccBorderPermit,
+          assignedTruckPlate: assignedTruck?.plate,
+          status: existing.status,
+        });
+        syncMockStoreFromSqlite(store);
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist driver update.' }, { status: 500 });
+      }
+
       appendAdminAuditLog({
         actorUserId: user.id,
         actorName: user.full_name_en,
@@ -577,8 +712,26 @@ export async function handleAdminPost(
       );
     }
 
+    let persistedDriver: { driverProfileId: string; userId: string } | null = null;
+    try {
+      persistedDriver = persistFleetDriverUpsert({
+        mode: 'create',
+        tenantSlug,
+        fullNameEn,
+        fullNameAr,
+        phone,
+        licenseNumber,
+        licenseExpiresAt: String(body.license_expires_at || '2028-01-31'),
+        gccBorderPermit: Boolean(body.gcc_border_permit ?? true),
+        assignedTruckPlate: assignedTruck?.plate,
+        status: 'ACTIVE',
+      });
+    } catch {
+      return NextResponse.json({ detail: 'Failed to persist new driver to database.' }, { status: 500 });
+    }
+
     const created: DriverRosterRecord = {
-      id: `drv-${crypto.randomUUID().slice(0, 8)}`,
+      id: persistedDriver?.driverProfileId || `drv-${crypto.randomUUID().slice(0, 8)}`,
       tenantSlug,
       fullNameEn,
       fullNameAr,
@@ -595,6 +748,7 @@ export async function handleAdminPost(
       safetyScorePct: 100,
     };
     adminStore.drivers.unshift(created);
+    syncMockStoreFromSqlite(store);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -634,6 +788,23 @@ export async function handleAdminPost(
       if (body.status === 'ACTIVE' || body.status === 'INVITED' || body.status === 'SUSPENDED') {
         existing.status = body.status;
       }
+      try {
+        persistOrgSubUserUpsert({
+          mode: 'update',
+          tenantSlug,
+          portalKind: 'FLEET',
+          userId: existing.id,
+          email: existing.email,
+          fullNameEn: existing.fullNameEn,
+          fullNameAr: existing.fullNameAr,
+          phone: existing.phone,
+          roleTitle: existing.roleTitle,
+          status: existing.status,
+        });
+        syncMockStoreFromSqlite(store);
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist fleet sub-user update.' }, { status: 500 });
+      }
       appendAdminAuditLog({
         actorUserId: user.id,
         actorName: user.full_name_en,
@@ -657,15 +828,45 @@ export async function handleAdminPost(
       return NextResponse.json({ detail: 'Valid name and email are required.' }, { status: 400 });
     }
 
+    const fullNameAr = String(body.full_name_ar || fullNameEn).trim();
+    const phone = String(body.phone || '+967771000000').trim();
+    const roleTitle = String(body.role_title || 'DISPATCHER');
+    let persistedSub: { userId: string } | null = null;
+    const pgSubOk = await pgWriteTenantEntity(tenantSlug, 'user', {
+      email,
+      phone,
+      full_name_en: fullNameEn,
+      full_name_ar: fullNameAr,
+      role: roleTitle,
+      is_active: true,
+    });
+    if (!pgSubOk) {
+      try {
+        persistedSub = persistOrgSubUserUpsert({
+          mode: 'create',
+          tenantSlug,
+          portalKind: 'FLEET',
+          email,
+          fullNameEn,
+          fullNameAr,
+          phone,
+          roleTitle,
+          status: 'INVITED',
+        });
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist fleet sub-user to database.' }, { status: 500 });
+      }
+    }
+
     const created: OrgSubUserRecord = {
-      id: `sub-flt-${crypto.randomUUID().slice(0, 6)}`,
+      id: persistedSub?.userId || `sub-flt-${crypto.randomUUID().slice(0, 6)}`,
       tenantSlug,
       portalKind: 'FLEET',
       fullNameEn,
-      fullNameAr: String(body.full_name_ar || fullNameEn).trim(),
+      fullNameAr,
       email,
-      phone: String(body.phone || '+967771000000').trim(),
-      roleTitle: String(body.role_title || 'DISPATCHER'),
+      phone,
+      roleTitle,
       status: 'INVITED',
       fleetPermissions: (body.fleet_permissions as FleetAdminPermissions) || {
         fleet: 'WRITE',
@@ -677,6 +878,7 @@ export async function handleAdminPost(
       lastActiveAt: new Date().toISOString(),
     };
     adminStore.subUsers.unshift(created);
+    syncMockStoreFromSqlite(store);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -980,6 +1182,23 @@ export async function handleAdminPost(
       if (body.status === 'ACTIVE' || body.status === 'INVITED' || body.status === 'SUSPENDED') {
         existing.status = body.status;
       }
+      try {
+        persistOrgSubUserUpsert({
+          mode: 'update',
+          tenantSlug,
+          portalKind: 'SHIPPER',
+          userId: existing.id,
+          email: existing.email,
+          fullNameEn: existing.fullNameEn,
+          fullNameAr: existing.fullNameAr,
+          phone: existing.phone,
+          roleTitle: existing.roleTitle,
+          status: existing.status,
+        });
+        syncMockStoreFromSqlite(store);
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist shipper sub-user update.' }, { status: 500 });
+      }
       return NextResponse.json({ subUser: existing });
     }
 
@@ -989,15 +1208,45 @@ export async function handleAdminPost(
       return NextResponse.json({ detail: 'Valid name and email are required.' }, { status: 400 });
     }
 
+    const fullNameAr = String(body.full_name_ar || fullNameEn).trim();
+    const phone = String(body.phone || '+967777000000').trim();
+    const roleTitle = String(body.role_title || 'WAREHOUSE_MANAGER');
+    let persistedSub: { userId: string } | null = null;
+    const pgShipperSubOk = await pgWriteTenantEntity(tenantSlug, 'user', {
+      email,
+      phone,
+      full_name_en: fullNameEn,
+      full_name_ar: fullNameAr,
+      role: roleTitle,
+      is_active: true,
+    });
+    if (!pgShipperSubOk) {
+      try {
+        persistedSub = persistOrgSubUserUpsert({
+          mode: 'create',
+          tenantSlug,
+          portalKind: 'SHIPPER',
+          email,
+          fullNameEn,
+          fullNameAr,
+          phone,
+          roleTitle,
+          status: 'INVITED',
+        });
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist shipper sub-user to database.' }, { status: 500 });
+      }
+    }
+
     const created: OrgSubUserRecord = {
-      id: `sub-shp-${crypto.randomUUID().slice(0, 6)}`,
+      id: persistedSub?.userId || `sub-shp-${crypto.randomUUID().slice(0, 6)}`,
       tenantSlug,
       portalKind: 'SHIPPER',
       fullNameEn,
-      fullNameAr: String(body.full_name_ar || fullNameEn).trim(),
+      fullNameAr,
       email,
-      phone: String(body.phone || '+967777000000').trim(),
-      roleTitle: String(body.role_title || 'WAREHOUSE_MANAGER'),
+      phone,
+      roleTitle,
       status: 'INVITED',
       warehouseScopeCodes: Array.isArray(body.warehouse_scope_codes)
         ? body.warehouse_scope_codes.map((c) => String(c))
@@ -1012,6 +1261,7 @@ export async function handleAdminPost(
       lastActiveAt: new Date().toISOString(),
     };
     adminStore.subUsers.unshift(created);
+    syncMockStoreFromSqlite(store);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1133,6 +1383,16 @@ export async function handleAdminPost(
         if (tenant) tenant.kyc_verified = true;
       }
     }
+    if (item.tenantSlug) {
+      try {
+        persistTenantKybDecision(
+          item.tenantSlug,
+          decision as 'APPROVED' | 'INFO_REQUESTED' | 'SUSPENDED'
+        );
+      } catch {
+        // Non-fatal if tenant slug is not in SQLite
+      }
+    }
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1189,6 +1449,11 @@ export async function handleAdminPost(
     lead.status = nextStatus as 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'ARCHIVED';
     lead.updatedAt = new Date().toISOString();
     persistPartnerLeadStatus(lead.id, lead.status);
+    try {
+      persistPartnerInquiryStatus(lead.id, lead.status);
+    } catch {
+      // Fallback already persisted to enterprise_state.json
+    }
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1339,8 +1604,9 @@ export async function handleAdminPost(
     const nameAr = String(body.name_ar || nameEn).trim();
     const tenantType = (String(body.tenant_type || 'HYBRID').toUpperCase() as TenantType) || 'HYBRID';
     const creditLimitCents = Math.max(0, Math.round(Number(body.credit_limit_cents || 2500000)));
+    const tenantId = newSqliteUuid();
     const newTenant = {
-      id: `ten-${crypto.randomUUID().slice(0, 8)}`,
+      id: tenantId,
       slug: rawSlug,
       tenant_type: tenantType,
       name_en: nameEn,
@@ -1397,6 +1663,89 @@ export async function handleAdminPost(
       },
     };
     persistTenantProfile(newTenant, adminStore.tenantGovernance[rawSlug]);
+    try {
+      const isolationModeRaw = String(body.isolation_mode || 'ISOLATED_LOCAL_DB').toUpperCase();
+      const isolationMode =
+        isolationModeRaw === 'EXTERNAL_CUSTOM_SERVER_DB' || isolationModeRaw === 'SHARED_FALLBACK'
+          ? isolationModeRaw
+          : 'ISOLATED_LOCAL_DB';
+      const dbEngineRaw = String(body.db_engine || 'postgresql').toLowerCase();
+      const dbEngine = dbEngineRaw === 'sqlite' ? 'sqlite' : 'postgresql';
+
+      const pgRes = await pgUpsertTenant({
+        id: newTenant.id,
+        slug: newTenant.slug,
+        name_en: newTenant.name_en,
+        name_ar: newTenant.name_ar,
+        tenant_type: newTenant.tenant_type,
+        subdomain: String(body.subdomain || rawSlug).trim().toLowerCase(),
+        custom_domain:
+          typeof body.custom_domain === 'string' && body.custom_domain.trim()
+            ? body.custom_domain.trim()
+            : null,
+        commercial_reg_id: String(body.commercial_reg_id || '').trim() || null,
+        kyc_verified: newTenant.kyc_verified,
+        is_active: true,
+        branding_config: {
+          ...newTenant.branding,
+          dual_role_enabled: newTenant.dual_role_enabled,
+        },
+        isolation_mode: isolationMode,
+        db_engine: dbEngine,
+        external_dsn:
+          typeof body.external_dsn === 'string' && body.external_dsn.trim()
+            ? body.external_dsn.trim()
+            : null,
+        home_config:
+          body.home_config && typeof body.home_config === 'object'
+            ? parseTenantHomeConfig(JSON.stringify(body.home_config))
+            : null,
+      });
+
+      if (!pgRes.ok) {
+        persistTenantUpsert({
+          id: newTenant.id,
+          slug: newTenant.slug,
+          nameEn: newTenant.name_en,
+          nameAr: newTenant.name_ar,
+          tenantType: newTenant.tenant_type,
+          customSubdomain: String(body.subdomain || rawSlug).trim().toLowerCase(),
+          commercialRegId: String(body.commercial_reg_id || '').trim() || undefined,
+          kycVerified: newTenant.kyc_verified,
+          isActive: true,
+          brandingConfig: {
+            ...newTenant.branding,
+            dual_role_enabled: newTenant.dual_role_enabled,
+          },
+        });
+        upsertTenantDbConfig({
+          tenantSlug: newTenant.slug,
+          tenantId: newTenant.id,
+          isolationMode,
+          dbEngine,
+          externalDsn:
+            typeof body.external_dsn === 'string' && body.external_dsn.trim()
+              ? body.external_dsn.trim()
+              : undefined,
+          subdomain: String(body.subdomain || rawSlug).trim().toLowerCase(),
+          customDomain:
+            typeof body.custom_domain === 'string' && body.custom_domain.trim()
+              ? body.custom_domain.trim()
+              : null,
+          homeConfig:
+            body.home_config && typeof body.home_config === 'object'
+              ? parseTenantHomeConfig(JSON.stringify(body.home_config))
+              : undefined,
+          bootstrapIfLocal: true,
+        });
+        if (isolationMode === 'ISOLATED_LOCAL_DB' && dbEngine === 'sqlite') {
+          ensureTenantIsolatedDbReady(newTenant.slug, true);
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to persist new tenant to database.';
+      return NextResponse.json({ detail: msg }, { status: 500 });
+    }
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1484,6 +1833,24 @@ export async function handleAdminPost(
     }
 
     persistTenantProfile(tenant, gov);
+    try {
+      persistTenantUpsert({
+        id: tenant.id,
+        slug: tenant.slug,
+        nameEn: tenant.name_en,
+        nameAr: tenant.name_ar,
+        tenantType: tenant.tenant_type,
+        commercialRegId: tenant.branding?.commercial_reg_id,
+        kycVerified: tenant.kyc_verified,
+        isActive: gov.status !== 'SUSPENDED',
+        brandingConfig: {
+          ...(tenant.branding || {}),
+          dual_role_enabled: Boolean(tenant.dual_role_enabled),
+        },
+      });
+    } catch {
+      return NextResponse.json({ detail: 'Failed to persist tenant update to database.' }, { status: 500 });
+    }
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1760,6 +2127,230 @@ export async function handleAdminPost(
     });
 
     return NextResponse.json({ gatewayConfig: adminStore.gatewayConfig });
+  }
+
+  if (path[1] === 'super' && path[2] === 'tenants' && path[3] && path[4] === 'isolation') {
+    const guard = requireSuperAdminAccess(req, {
+      require2fa: true,
+      actionVerificationToken: String(body.action_verification_token || ''),
+    });
+    if (!guard.ok) return guard.response;
+
+    const { user, clientIp } = guard;
+    const targetSlug = normalizeSlug(path[3]);
+    const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === targetSlug);
+    if (!tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+
+    const isolationModeRaw = String(body.isolation_mode || '').toUpperCase();
+    const isolationMode =
+      isolationModeRaw === 'ISOLATED_LOCAL_DB' ||
+      isolationModeRaw === 'EXTERNAL_CUSTOM_SERVER_DB' ||
+      isolationModeRaw === 'SHARED_FALLBACK'
+        ? isolationModeRaw
+        : undefined;
+    const dbEngineRaw = String(body.db_engine || '').toLowerCase();
+    const dbEngine = dbEngineRaw === 'postgresql' || dbEngineRaw === 'sqlite' ? dbEngineRaw : undefined;
+
+    const homeConfigVal =
+      body.home_config && typeof body.home_config === 'object'
+        ? parseTenantHomeConfig(JSON.stringify(body.home_config))
+        : undefined;
+    const brandingVal =
+      body.branding && typeof body.branding === 'object'
+        ? (body.branding as Record<string, unknown>)
+        : undefined;
+
+    const pgRes = await pgUpdateTenantConfig(targetSlug, {
+      subdomain:
+        body.subdomain !== undefined ? (body.subdomain ? String(body.subdomain) : null) : undefined,
+      custom_domain:
+        body.custom_domain !== undefined
+          ? body.custom_domain
+            ? String(body.custom_domain)
+            : null
+          : undefined,
+      isolation_mode: isolationMode,
+      db_engine: dbEngine,
+      external_dsn:
+        typeof body.external_dsn === 'string' && body.external_dsn.trim()
+          ? body.external_dsn.trim()
+          : undefined,
+      clear_external_dsn: Boolean(body.clear_external_dsn),
+      home_config: homeConfigVal,
+      branding: brandingVal,
+    });
+
+    if (pgRes.ok && pgRes.data) {
+      await syncMockStoreFromPostgresAsync(store, true);
+      const saved = pgRes.data.db_config;
+      const dbRouting = {
+        isolation_mode: saved.isolation_mode,
+        db_engine: saved.db_engine,
+        isolated_db_path: saved.isolated_db_path || undefined,
+        external_dsn_configured: saved.external_dsn_configured,
+        external_dsn_masked: saved.external_dsn_masked || undefined,
+        last_health_status: saved.last_health_status,
+        last_health_checked_at: saved.last_health_checked_at || undefined,
+        last_health_latency_ms:
+          typeof saved.last_health_latency_ms === 'number' ? saved.last_health_latency_ms : undefined,
+        last_health_message: saved.last_health_message || undefined,
+      };
+      appendAdminAuditLog({
+        actorUserId: user.id,
+        actorName: user.full_name_en,
+        actorRole: user.role,
+        tenantSlug: targetSlug,
+        scope: 'SUPER_ADMIN',
+        action: 'TENANT_ISOLATION_UPDATED',
+        targetType: 'TENANT',
+        targetId: targetSlug,
+        summaryEn: `Updated /${targetSlug} PostgreSQL isolation (${dbRouting.isolation_mode}/${dbRouting.db_engine}, subdomain: ${saved.subdomain}, customDomain: ${saved.custom_domain || 'none'}).`,
+        summaryAr: `تم تحديث عزل قاعدة البيانات والنطاق للمؤسسة /${targetSlug} (${dbRouting.isolation_mode}).`,
+        twoFactorVerified: true,
+        clientIp,
+      });
+      return NextResponse.json({
+        tenantSlug: targetSlug,
+        subdomain: saved.subdomain,
+        customDomain: saved.custom_domain,
+        branding: pgRes.data.branding,
+        homeConfig: parseTenantHomeConfig(saved.home_config_json),
+        dbRouting,
+      });
+    }
+
+    try {
+      const saved = upsertTenantDbConfig({
+        tenantSlug: targetSlug,
+        tenantId: tenant.id,
+        isolationMode,
+        dbEngine,
+        externalDsn:
+          typeof body.external_dsn === 'string' && body.external_dsn.trim()
+            ? body.external_dsn.trim()
+            : undefined,
+        clearExternalDsn: Boolean(body.clear_external_dsn),
+        subdomain:
+          body.subdomain !== undefined ? (body.subdomain ? String(body.subdomain) : null) : undefined,
+        customDomain:
+          body.custom_domain !== undefined
+            ? body.custom_domain
+              ? String(body.custom_domain)
+              : null
+            : undefined,
+        homeConfig: homeConfigVal,
+        bootstrapIfLocal: true,
+      });
+
+      const dbRouting = toPublicDbRouting(saved, targetSlug);
+      const homeConfig = parseTenantHomeConfig(saved.home_config_json);
+      tenant.subdomain = saved.subdomain || targetSlug;
+      tenant.custom_domain = saved.custom_domain || undefined;
+      tenant.home_config = homeConfig;
+      tenant.db_routing = dbRouting;
+
+      appendAdminAuditLog({
+        actorUserId: user.id,
+        actorName: user.full_name_en,
+        actorRole: user.role,
+        tenantSlug: targetSlug,
+        scope: 'SUPER_ADMIN',
+        action: 'TENANT_ISOLATION_UPDATED',
+        targetType: 'TENANT',
+        targetId: targetSlug,
+        summaryEn: `Updated /${targetSlug} isolation (${dbRouting.isolation_mode}/${dbRouting.db_engine}, subdomain: ${tenant.subdomain}, customDomain: ${tenant.custom_domain || 'none'}).`,
+        summaryAr: `تم تحديث عزل قاعدة البيانات والنطاق للمؤسسة /${targetSlug} (${dbRouting.isolation_mode}).`,
+        twoFactorVerified: true,
+        clientIp,
+      });
+
+      const diagnostics = getTenantIsolatedDbDiagnostics(targetSlug);
+      return NextResponse.json({
+        tenantSlug: targetSlug,
+        subdomain: saved.subdomain,
+        customDomain: saved.custom_domain,
+        homeConfig,
+        dbRouting,
+        diagnostics,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to update tenant isolation config.';
+      const status =
+        msg.includes('INVALID') || msg.includes('RESERVED') || msg.includes('ALREADY_ASSIGNED')
+          ? 400
+          : 500;
+      return NextResponse.json({ detail: msg }, { status });
+    }
+  }
+
+  if (path[1] === 'super' && path[2] === 'tenants' && path[3] && path[4] === 'db-health') {
+    const guard = requireSuperAdminAccess(req);
+    if (!guard.ok) return guard.response;
+    const targetSlug = normalizeSlug(path[3]);
+    const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === targetSlug);
+    if (!tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+
+    const modeRaw = String(body.isolation_mode || '').toUpperCase();
+    const isolationMode =
+      modeRaw === 'ISOLATED_LOCAL_DB' ||
+      modeRaw === 'EXTERNAL_CUSTOM_SERVER_DB' ||
+      modeRaw === 'SHARED_FALLBACK'
+        ? modeRaw
+        : undefined;
+
+    const health = await testTenantDbConnectivity({
+      tenantSlug: targetSlug,
+      isolationMode,
+      overrideExternalDsn:
+        typeof body.external_dsn === 'string' && body.external_dsn.trim()
+          ? body.external_dsn.trim()
+          : undefined,
+      bootstrapSchema: Boolean(body.bootstrap_schema),
+      persistResult: !body.external_dsn,
+    });
+    const dbCfg = getTenantDbConfigBySlug(targetSlug);
+    const diagnostics = getTenantIsolatedDbDiagnostics(targetSlug);
+    return NextResponse.json({
+      health,
+      dbRouting: toPublicDbRouting(dbCfg, targetSlug),
+      diagnostics,
+    });
+  }
+
+  if (subRoute === 'super/cleanup-test-data') {
+    const dryRun = body.dry_run !== false;
+    const guard = requireSuperAdminAccess(req, {
+      require2fa: !dryRun,
+      actionVerificationToken: String(body.action_verification_token || ''),
+    });
+    if (!guard.ok) return guard.response;
+
+    const result = await pgCleanupTestData(dryRun);
+    if (!result.ok) {
+      return NextResponse.json({ detail: result.detail || 'Cleanup failed.' }, { status: 500 });
+    }
+    if (!dryRun) {
+      setMockDataPurgedFlag(true);
+      await syncMockStoreFromPostgresAsync(store, true);
+      appendAdminAuditLog({
+        actorUserId: guard.user.id,
+        actorName: guard.user.full_name_en,
+        actorRole: guard.user.role,
+        scope: 'SUPER_ADMIN',
+        action: 'TEST_MOCK_DATA_PURGED',
+        targetType: 'PLATFORM_DB',
+        targetId: 'trucker_prod',
+        summaryEn: 'Purged quarantined is_test_data records and disabled mockData fixtures while preserving real tenants.',
+        summaryAr: 'تم حذف بيانات الاختبار والعينات التجريبية المعزولة مع الحفاظ الكامل على بيانات المؤسسات الحقيقية.',
+        twoFactorVerified: true,
+        clientIp: guard.clientIp,
+      });
+    }
+    return NextResponse.json(result.data || {});
   }
 
   return NextResponse.json({ detail: 'Admin endpoint not found.' }, { status: 404 });

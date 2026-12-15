@@ -50,6 +50,7 @@ import {
 } from './governanceStore';
 import { getStore, syncMockStoreFromSqlite, type StoredUser } from './mockStore';
 import { findShipmentByAnyIdentifier, recordAuditEvent } from './operationsEngine';
+import { persistGovernanceUserUpdate, persistTruckGovernanceAction } from './sqlitePersistence';
 
 function isPlatformOrSuperAdmin(user: StoredUser | null): boolean {
   if (!user) return false;
@@ -234,7 +235,7 @@ export async function handleGovernanceGet(req: NextRequest, path: string[]): Pro
         avatar_url: u.avatar_url,
         two_factor_enabled: u.two_factor_enabled,
         kyc_verified: u.kyc_verified,
-        accountStatus: govState?.status || 'ACTIVE',
+        accountStatus: govState?.status || (u.is_active === false ? 'SUSPENDED' : 'ACTIVE'),
         suspendedReason: govState?.reason,
         updatedAt: govState?.updatedAt,
       };
@@ -1021,15 +1022,31 @@ export async function handleGovernancePost(
     }
 
     const nextStatus = String(body.accountStatus || '').toUpperCase() as GovernanceAccountStatus;
+    let nextIsActive: boolean | undefined;
     if (['ACTIVE', 'SUSPENDED', 'ARCHIVED', 'DELETED'].includes(nextStatus)) {
       if (targetUser.id === user.id && nextStatus !== 'ACTIVE') {
         return NextResponse.json({ detail: 'Cannot suspend or delete your own active session.' }, { status: 400 });
       }
+      nextIsActive = nextStatus === 'ACTIVE';
+      targetUser.is_active = nextIsActive;
       gov.userStatuses[targetUser.id] = {
         status: nextStatus,
         reason: typeof body.reason === 'string' ? body.reason.trim().slice(0, 200) : undefined,
         updatedAt: new Date().toISOString(),
       };
+    }
+
+    try {
+      persistGovernanceUserUpdate({
+        id: targetUser.id,
+        email: targetUser.email,
+        fullNameEn: targetUser.full_name_en,
+        fullNameAr: targetUser.full_name_ar,
+        role: targetUser.role,
+        isActive: nextIsActive,
+      });
+    } catch {
+      return NextResponse.json({ detail: 'Failed to persist user governance update.' }, { status: 500 });
     }
 
     appendAdminAuditLog({
@@ -1168,6 +1185,18 @@ export async function handleGovernancePost(
           );
         }
         store.trucks.splice(idx, 1);
+      }
+      try {
+        persistTruckGovernanceAction({
+          id: tr.id,
+          plate: tr.plate,
+          action: action as 'AMEND' | 'CANCEL' | 'ARCHIVE' | 'RESTORE' | 'SOFT_DELETE' | 'HARD_DELETE',
+          model: tr.model,
+          status: tr.status,
+          rateCents: tr.rate,
+        });
+      } catch {
+        return NextResponse.json({ detail: 'Failed to persist truck governance update.' }, { status: 500 });
       }
       return NextResponse.json({ ok: true, entityType, id: recordId, action });
     }

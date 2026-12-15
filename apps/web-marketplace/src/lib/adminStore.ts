@@ -663,6 +663,37 @@ export function syncAdminStoreFromSqlite(adminStore: AdminStoreState): void {
   const snapshot = loadSqliteSnapshot();
   if (!snapshot) return;
 
+  // 0. Sync tenant governance status from SQLite tenants (including suspended / pending KYB)
+  for (const row of snapshot.tenants) {
+    const dbStatus: 'ACTIVE' | 'SUSPENDED' | 'PENDING_KYB' = !row.is_active
+      ? 'SUSPENDED'
+      : !row.kyc_verified
+        ? 'PENDING_KYB'
+        : 'ACTIVE';
+    const existingGov = adminStore.tenantGovernance[row.slug];
+    if (existingGov) {
+      existingGov.status = dbStatus;
+    } else {
+      let dualRole = false;
+      try {
+        const parsed = row.branding_config ? (JSON.parse(row.branding_config) as Record<string, unknown>) : {};
+        dualRole = Boolean(parsed.dual_role_enabled);
+      } catch {
+        dualRole = false;
+      }
+      adminStore.tenantGovernance[row.slug] = {
+        status: dbStatus,
+        creditLimitCents: 2_500_000,
+        featureFlags: {
+          wms_enabled: true,
+          quickpay_enabled: true,
+          direct_rental_enabled: true,
+          hybrid_mode: dualRole,
+        },
+      };
+    }
+  }
+
   // 1. Merge persisted driver_profiles by licenseNumber
   for (const row of snapshot.drivers) {
     const licUpper = row.heavy_license_number.trim().toUpperCase();

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
@@ -6,6 +7,7 @@ import type {
   TenantBrandingConfig,
   TenantType,
 } from '@trucker-os/shared-contracts';
+import { hashPasswordScrypt, verifyPasswordScrypt } from './authSecurity';
 
 export interface SqliteTenantRow {
   id: string;
@@ -13,6 +15,7 @@ export interface SqliteTenantRow {
   name_en: string;
   name_ar: string;
   tenant_type: string;
+  custom_subdomain?: string | null;
   commercial_registration_no: string | null;
   default_currency: string;
   default_locale: string;
@@ -80,22 +83,47 @@ export interface SqliteTruckRow {
   license_number: string | null;
 }
 
+export interface SqlitePartnerInquiryRow {
+  id: string;
+  reference_code: string;
+  company_name: string;
+  contact_name: string;
+  email: string;
+  phone: string;
+  partner_type: string;
+  monthly_loads_volume: string;
+  notes: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface SqliteSnapshot {
   loadedAt: number;
   tenants: SqliteTenantRow[];
   users: SqliteUserRow[];
   drivers: SqliteDriverRow[];
   trucks: SqliteTruckRow[];
+  partnerInquiries: SqlitePartnerInquiryRow[];
+}
+
+interface SqliteStatementLike {
+  all: (...params: unknown[]) => unknown[];
+  get: (...params: unknown[]) => unknown;
+  run: (...params: unknown[]) => { changes: number | bigint; lastInsertRowid: number | bigint };
+}
+
+interface SqliteDatabaseLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatementLike;
+  close: () => void;
 }
 
 interface SqliteModuleLike {
   DatabaseSync: new (
     filename: string,
     options?: { readOnly?: boolean }
-  ) => {
-    prepare: (sql: string) => { all: () => unknown[] };
-    close: () => void;
-  };
+  ) => SqliteDatabaseLike;
 }
 
 const CACHE_TTL_MS = 10_000;
@@ -168,15 +196,15 @@ export function loadSqliteSnapshot(forceRefresh = false): SqliteSnapshot | null 
 
     const tenants = db
       .prepare(
-        `SELECT id, slug, name_en, name_ar, tenant_type, commercial_registration_no,
+        `SELECT id, slug, name_en, name_ar, tenant_type, custom_subdomain, commercial_registration_no,
                 default_currency, default_locale, kyc_verified, is_active, branding_config
          FROM tenants
-         WHERE is_active = 1
          ORDER BY created_at ASC`
       )
       .all() as SqliteTenantRow[];
 
     // Explicitly excludes password_hash and sensitive credential fields.
+    // Includes inactive/suspended users so Super Admin governance reflects persisted status across restarts.
     const users = db
       .prepare(
         `SELECT u.id, u.tenant_id, u.email, u.phone_e164, u.full_name_en, u.full_name_ar,
@@ -185,7 +213,6 @@ export function loadSqliteSnapshot(forceRefresh = false): SqliteSnapshot | null 
                 t.tenant_type AS tenant_type, t.kyc_verified AS tenant_kyc_verified
          FROM users u
          JOIN tenants t ON t.id = u.tenant_id
-         WHERE u.is_active = 1
          ORDER BY u.created_at ASC`
       )
       .all() as SqliteUserRow[];
@@ -224,12 +251,27 @@ export function loadSqliteSnapshot(forceRefresh = false): SqliteSnapshot | null 
       )
       .all() as SqliteTruckRow[];
 
+    let partnerInquiries: SqlitePartnerInquiryRow[] = [];
+    try {
+      partnerInquiries = db
+        .prepare(
+          `SELECT id, reference_code, company_name, contact_name, email, phone,
+                  partner_type, monthly_loads_volume, notes, status, created_at, updated_at
+           FROM partner_inquiries
+           ORDER BY created_at DESC`
+        )
+        .all() as SqlitePartnerInquiryRow[];
+    } catch {
+      partnerInquiries = [];
+    }
+
     const snapshot: SqliteSnapshot = {
       loadedAt: Date.now(),
       tenants,
       users,
       drivers,
       trucks,
+      partnerInquiries,
     };
     globalCache.__truckerSqliteSnapshotCache = snapshot;
     return snapshot;
@@ -348,4 +390,1198 @@ export function parseBrandingConfig(
     },
     dualRoleEnabled: Boolean(obj.dual_role_enabled),
   };
+}
+
+// ============================================================================
+// Parameterized SQLite Write & Auth Helpers (WAL + Busy Timeout + FK Enforced)
+// ============================================================================
+
+const VALID_DB_USER_ROLES = new Set([
+  'SUPER_ADMIN',
+  'PLATFORM_OPS',
+  'FINANCE_CONTROLLER',
+  'TENANT_ADMIN',
+  'CARRIER_ADMIN',
+  'SHIPPER_ADMIN',
+  'DISPATCHER',
+  'DRIVER',
+  'SHIPPER_MANAGER',
+  'BROKER_AGENT',
+  'ACCOUNTANT',
+  'WAREHOUSE_MANAGER',
+  'WAREHOUSE_SUPERVISOR',
+  'WAREHOUSE_SCANNER',
+]);
+
+const VALID_DB_TRUCK_TYPES = new Set([
+  'FLATBED_12M',
+  'CURTAINSIDER',
+  'REEFER_CHILLED',
+  'REEFER_FROZEN',
+  'DRY_BOX_VAN',
+  'FUEL_TANKER',
+  'WATER_TANKER',
+  'LOWBED_HEAVY',
+  'TIPPER_DUMP',
+  'CONTAINER_CHASSIS_40FT',
+  'CONTAINER_CHASSIS_20FT',
+  'DYNA_LIGHT_TRUCK',
+]);
+
+const VALID_DB_CURRENCIES = new Set(['USD', 'SAR', 'YER_ADEN', 'YER_SANAA']);
+
+export function newSqliteUuid(): string {
+  return crypto.randomUUID().replace(/-/g, '');
+}
+
+export function sqlUtcNow(date = new Date()): string {
+  return date.toISOString().replace('T', ' ').replace('Z', '');
+}
+
+export function invalidateSqliteSnapshotCache(): void {
+  globalCache.__truckerSqliteSnapshotCache = null;
+}
+
+export function normalizeDbRole(raw: string | undefined, fallback = 'DISPATCHER'): string {
+  const upper = (raw || '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (VALID_DB_USER_ROLES.has(upper)) return upper;
+  return VALID_DB_USER_ROLES.has(fallback) ? fallback : 'DISPATCHER';
+}
+
+export function normalizeDbTenantType(portalTypeOrTrack: string | undefined): string {
+  const upper = (portalTypeOrTrack || '').trim().toUpperCase();
+  if (upper === 'TRUCKER' || upper === 'OWNER_OPERATOR') return 'OWNER_OPERATOR';
+  if (upper === 'FLEET' || upper === 'CARRIER' || upper === 'CARRIER_FLEET') return 'CARRIER_FLEET';
+  if (upper === 'HYBRID' || upper === 'BROKER' || upper === 'FREIGHT_BROKER') return 'FREIGHT_BROKER';
+  if (upper === 'PLATFORM' || upper === 'PLATFORM_OPERATOR') return 'PLATFORM_OPERATOR';
+  if (upper === 'WAREHOUSE_3PL' || upper === 'WAREHOUSE_OPERATOR') return 'WAREHOUSE_OPERATOR';
+  if (upper === 'TRADER_WHOLESALER') return 'TRADER_WHOLESALER';
+  return 'SHIPPER_ENTERPRISE';
+}
+
+export function normalizeDbTruckType(raw: string | undefined): string {
+  const upper = (raw || '').trim().toUpperCase();
+  if (upper === 'REEFER_53') return 'REEFER_CHILLED';
+  if (upper === 'CURTAINSIDE') return 'CURTAINSIDER';
+  if (VALID_DB_TRUCK_TYPES.has(upper)) return upper;
+  return 'FLATBED_12M';
+}
+
+export function normalizeDbLocale(raw: string | undefined): 'AR' | 'EN' {
+  return (raw || '').trim().toLowerCase() === 'en' ? 'EN' : 'AR';
+}
+
+export function normalizeDbCurrency(raw: string | undefined): string {
+  const upper = (raw || 'USD').trim().toUpperCase();
+  return VALID_DB_CURRENCIES.has(upper) ? upper : 'USD';
+}
+
+function withSqliteWrite<T>(fn: (db: SqliteDatabaseLike) => T): T | null {
+  const dbPath = resolveSqliteDbPath();
+  const sqlite = getSqliteModule();
+  if (!dbPath || !sqlite) return null;
+
+  let db: SqliteDatabaseLike | null = null;
+  let inTx = false;
+  try {
+    db = new sqlite.DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
+    db.exec('BEGIN IMMEDIATE;');
+    inTx = true;
+    const result = fn(db);
+    db.exec('COMMIT;');
+    inTx = false;
+    invalidateSqliteSnapshotCache();
+    return result;
+  } catch (err) {
+    if (db && inTx) {
+      try {
+        db.exec('ROLLBACK;');
+      } catch {
+        // Ignore rollback failure
+      }
+    }
+    throw err;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+/**
+ * Verifies a user's password directly against SQLite without ever returning or logging password_hash.
+ */
+export function verifySqliteUserPassword(
+  identifier: string,
+  password: string
+): { found: boolean; matched: boolean; inactive?: boolean } {
+  const dbPath = resolveSqliteDbPath();
+  const sqlite = getSqliteModule();
+  if (!dbPath || !sqlite) return { found: false, matched: false };
+
+  const trimmed = identifier.trim();
+  const compact = trimmed.replace(/\s+/g, '');
+  let db: SqliteDatabaseLike | null = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
+    const row = db
+      .prepare(
+        `SELECT password_hash, is_active
+         FROM users
+         WHERE LOWER(email) = LOWER(?) OR phone_e164 = ? OR REPLACE(phone_e164, ' ', '') = ?
+         LIMIT 1`
+      )
+      .get(trimmed, trimmed, compact) as
+      | { password_hash?: string; is_active?: number | boolean }
+      | undefined;
+
+    if (!row || typeof row.password_hash !== 'string') {
+      return { found: false, matched: false };
+    }
+    if (!row.is_active) {
+      return { found: true, matched: false, inactive: true };
+    }
+    return {
+      found: true,
+      matched: verifyPasswordScrypt(password, row.password_hash),
+    };
+  } catch {
+    return { found: false, matched: false };
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+function resolveOrCreateCarrierTenantId(db: SqliteDatabaseLike, slugHint: string | undefined): string {
+  const cleanSlug = (slugHint || '').trim().toLowerCase();
+  if (cleanSlug) {
+    const bySlug = db
+      .prepare('SELECT id FROM tenants WHERE LOWER(slug) = LOWER(?) LIMIT 1')
+      .get(cleanSlug) as { id?: string } | undefined;
+    if (bySlug?.id) return bySlug.id;
+  }
+
+  const carrier = db
+    .prepare(
+      `SELECT id FROM tenants
+       WHERE tenant_type IN ('CARRIER_FLEET', 'FREIGHT_BROKER', 'OWNER_OPERATOR') AND is_active = 1
+       ORDER BY created_at ASC
+       LIMIT 1`
+    )
+    .get() as { id?: string } | undefined;
+  if (carrier?.id) return carrier.id;
+
+  const anyTenant = db
+    .prepare('SELECT id FROM tenants WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1')
+    .get() as { id?: string } | undefined;
+  if (anyTenant?.id) return anyTenant.id;
+
+  const now = sqlUtcNow();
+  const newId = newSqliteUuid();
+  db.prepare(
+    `INSERT INTO tenants (
+       id, slug, name_en, name_ar, tenant_type, custom_subdomain, commercial_registration_no,
+       tax_vat_number, default_currency, default_locale, kyc_verified, is_active,
+       branding_config, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, 'USD', 'AR', 1, 1, '{}', ?, ?)`
+  ).run(
+    newId,
+    cleanSlug || 'yemen-independent-fleet',
+    'Yemen & GCC Independent Fleet',
+    'أسطول النقل المستقل - اليمن والخليج',
+    'CARRIER_FLEET',
+    now,
+    now
+  );
+  return newId;
+}
+
+export interface PersistRegisteredTenantAndUserInput {
+  tenantId: string;
+  tenantSlug: string;
+  companyNameEn: string;
+  companyNameAr: string;
+  track: string;
+  commercialRegId?: string;
+  currency: string;
+  locale: string;
+  brandingConfig: Record<string, unknown>;
+  userId: string;
+  email: string;
+  phone: string;
+  passwordHash: string;
+  fullNameEn: string;
+  fullNameAr: string;
+  role: string;
+  initialTruck?: {
+    truckId: string;
+    plateNumber: string;
+    plateCountryIso2?: string;
+    truckType: string;
+    makeModel: string;
+    payloadCapacityKg: number;
+    dailyRentalRateCents: number;
+    perKmRateCents?: number;
+    gccCrossBorderApproved: boolean;
+    licenseNumber?: string;
+    latitude?: number;
+    longitude?: number;
+  };
+}
+
+export function persistRegisteredTenantAndUser(
+  input: PersistRegisteredTenantAndUserInput
+): { tenantId: string; userId: string; truckId?: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const dbTenantType = normalizeDbTenantType(input.track);
+    const dbCurrency = normalizeDbCurrency(input.currency);
+    const dbLocale = normalizeDbLocale(input.locale);
+    const dbRole = normalizeDbRole(input.role, 'SHIPPER_ADMIN');
+
+    db.prepare(
+      `INSERT INTO tenants (
+         id, slug, name_en, name_ar, tenant_type, custom_subdomain, commercial_registration_no,
+         tax_vat_number, default_currency, default_locale, kyc_verified, is_active,
+         branding_config, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?, 0, 1, ?, ?, ?)`
+    ).run(
+      input.tenantId,
+      input.tenantSlug,
+      input.companyNameEn,
+      input.companyNameAr,
+      dbTenantType,
+      input.commercialRegId || null,
+      dbCurrency,
+      dbLocale,
+      JSON.stringify(input.brandingConfig || {}),
+      now,
+      now
+    );
+
+    db.prepare(
+      `INSERT INTO users (
+         id, tenant_id, email, phone_e164, password_hash, full_name_en, full_name_ar,
+         role, preferred_locale, preferred_currency, is_active, last_login_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)`
+    ).run(
+      input.userId,
+      input.tenantId,
+      input.email.trim().toLowerCase(),
+      input.phone.trim(),
+      input.passwordHash,
+      input.fullNameEn,
+      input.fullNameAr,
+      dbRole,
+      dbLocale,
+      dbCurrency,
+      now,
+      now
+    );
+
+    let persistedTruckId: string | undefined;
+    if (input.initialTruck && input.initialTruck.plateNumber.trim()) {
+      const tr = input.initialTruck;
+      const plateUpper = tr.plateNumber.trim().toUpperCase();
+      const rawLic = (tr.licenseNumber || `PENDING-${plateUpper}`).trim().toUpperCase();
+      const licExists = db
+        .prepare('SELECT id FROM driver_profiles WHERE UPPER(heavy_license_number) = UPPER(?) LIMIT 1')
+        .get(rawLic) as { id?: string } | undefined;
+      const finalLicense = licExists?.id ? `${rawLic}-${input.userId.slice(0, 4).toUpperCase()}` : rawLic;
+
+      const expiry = sqlUtcNow(new Date(Date.now() + 730 * 86400_000));
+      db.prepare(
+        `INSERT INTO driver_profiles (
+           id, user_id, national_id_number, heavy_license_number, license_expiry_date,
+           gcc_border_permit_valid, kyc_document_s3_key, rating_avg, completed_trips_count,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, 5.00, 0, ?, ?)`
+      ).run(
+        newSqliteUuid(),
+        input.userId,
+        `NID-${finalLicense}`,
+        finalLicense,
+        expiry,
+        tr.gccCrossBorderApproved ? 1 : 0,
+        now,
+        now
+      );
+
+      const dbTruckType = normalizeDbTruckType(tr.truckType);
+      const hasReefer = dbTruckType.startsWith('REEFER') ? 1 : 0;
+      const lat = typeof tr.latitude === 'number' ? tr.latitude : 15.3694;
+      const lon = typeof tr.longitude === 'number' ? tr.longitude : 44.191;
+      const payloadKg = Math.max(1000, Math.round(Number(tr.payloadCapacityKg) || 28000));
+      const dailyCents = Math.max(0, Math.round(Number(tr.dailyRentalRateCents) || 45000));
+      const perKmCents = Math.max(0, Math.round(Number(tr.perKmRateCents) || 225));
+
+      db.prepare(
+        `INSERT INTO trucks (
+           id, carrier_tenant_id, assigned_driver_id, home_hub_id, plate_number,
+           plate_country_iso2, truck_type, make_model, manufacture_year, payload_capacity_kg,
+           cargo_volume_cbm, has_reefer_unit, has_gps_tracker, gcc_cross_border_approved,
+           availability_status, available_from_at, is_public_listed, allow_direct_rental,
+           daily_rental_rate_cents, per_km_rate_cents, current_latitude, current_longitude,
+           current_location, current_heading_deg, current_speed_kmh, last_gps_ping_at,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 2024, ?, 68.00, ?, 1, ?, 'AVAILABLE_NOW', ?, 1, 1, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`
+      ).run(
+        tr.truckId,
+        input.tenantId,
+        input.userId,
+        plateUpper,
+        (tr.plateCountryIso2 || 'YE').trim().toUpperCase().slice(0, 2),
+        dbTruckType,
+        tr.makeModel.trim().slice(0, 120),
+        payloadKg,
+        hasReefer,
+        tr.gccCrossBorderApproved ? 1 : 0,
+        now,
+        dailyCents,
+        perKmCents,
+        lat,
+        lon,
+        `SRID=4326;POINT(${lon.toFixed(6)} ${lat.toFixed(6)})`,
+        now,
+        now,
+        now
+      );
+      persistedTruckId = tr.truckId;
+    }
+
+    return {
+      tenantId: input.tenantId,
+      userId: input.userId,
+      truckId: persistedTruckId,
+    };
+  });
+}
+
+export interface PersistDriverAndTruckInput {
+  carrierSlug?: string;
+  driverNameAr: string;
+  driverNameEn?: string;
+  phone: string;
+  licenseNumber: string;
+  nationalIdOrPassport?: string;
+  plateNumber: string;
+  plateCountryIso2?: string;
+  truckType: string;
+  makeModel: string;
+  payloadCapacityKg: number;
+  dailyRentalRateCents: number;
+  perKmRateCents: number;
+  gccCrossBorderApproved: boolean;
+  latitude: number;
+  longitude: number;
+}
+
+export function persistDriverAndTruck(
+  input: PersistDriverAndTruckInput
+): { truckId: string; driverUserId: string; driverProfileId: string; carrierTenantId: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const plateUpper = input.plateNumber.trim().toUpperCase();
+    const existingPlate = db
+      .prepare('SELECT id FROM trucks WHERE UPPER(plate_number) = UPPER(?) LIMIT 1')
+      .get(plateUpper) as { id?: string } | undefined;
+    if (existingPlate?.id) {
+      throw new Error('DUPLICATE_PLATE');
+    }
+
+    const carrierTenantId = resolveOrCreateCarrierTenantId(db, input.carrierSlug);
+    const cleanPhone = input.phone.trim() || `+96770${Math.floor(1000000 + Math.random() * 8999999)}`;
+    const compactPhone = cleanPhone.replace(/\s+/g, '');
+    const nameAr = input.driverNameAr.trim() || input.driverNameEn?.trim() || 'Driver';
+    const nameEn = input.driverNameEn?.trim() || nameAr;
+
+    let driverRow = db
+      .prepare("SELECT id FROM users WHERE phone_e164 = ? OR REPLACE(phone_e164, ' ', '') = ? LIMIT 1")
+      .get(cleanPhone, compactPhone) as { id?: string } | undefined;
+
+    let driverUserId = driverRow?.id;
+    if (!driverUserId) {
+      driverUserId = newSqliteUuid();
+      const syntheticEmail = `drv.${driverUserId.slice(0, 8)}@trucker-ye.online`;
+      const randomHash = hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
+      db.prepare(
+        `INSERT INTO users (
+           id, tenant_id, email, phone_e164, password_hash, full_name_en, full_name_ar,
+           role, preferred_locale, preferred_currency, is_active, last_login_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRIVER', 'AR', 'USD', 1, NULL, ?, ?)`
+      ).run(driverUserId, carrierTenantId, syntheticEmail, cleanPhone, randomHash, nameEn, nameAr, now, now);
+    }
+
+    let profileRow = db
+      .prepare('SELECT id FROM driver_profiles WHERE user_id = ? LIMIT 1')
+      .get(driverUserId) as { id?: string } | undefined;
+
+    let driverProfileId = profileRow?.id;
+    if (!driverProfileId) {
+      driverProfileId = newSqliteUuid();
+      const rawLic = (input.licenseNumber || `VERIFIED-${driverUserId.slice(0, 6)}`).trim().toUpperCase();
+      const dupLic = db
+        .prepare('SELECT id FROM driver_profiles WHERE UPPER(heavy_license_number) = UPPER(?) LIMIT 1')
+        .get(rawLic) as { id?: string } | undefined;
+      const finalLic = dupLic?.id ? `${rawLic}-${driverUserId.slice(0, 4).toUpperCase()}` : rawLic;
+      const nid = (input.nationalIdOrPassport || '').trim() || `NID-${finalLic}`;
+      const expiry = sqlUtcNow(new Date(Date.now() + 730 * 86400_000));
+
+      db.prepare(
+        `INSERT INTO driver_profiles (
+           id, user_id, national_id_number, heavy_license_number, license_expiry_date,
+           gcc_border_permit_valid, kyc_document_s3_key, rating_avg, completed_trips_count,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, 5.00, 0, ?, ?)`
+      ).run(
+        driverProfileId,
+        driverUserId,
+        nid,
+        finalLic,
+        expiry,
+        input.gccCrossBorderApproved ? 1 : 0,
+        now,
+        now
+      );
+    }
+
+    const truckId = newSqliteUuid();
+    const dbTruckType = normalizeDbTruckType(input.truckType);
+    const hasReefer = dbTruckType.startsWith('REEFER') ? 1 : 0;
+    const payloadKg = Math.max(1000, Math.round(Number(input.payloadCapacityKg) || 30000));
+    const dailyCents = Math.max(0, Math.round(Number(input.dailyRentalRateCents) || 45000));
+    const perKmCents = Math.max(0, Math.round(Number(input.perKmRateCents) || 220));
+    const lat = Number.isFinite(input.latitude) ? input.latitude : 15.3694;
+    const lon = Number.isFinite(input.longitude) ? input.longitude : 44.191;
+
+    db.prepare(
+      `INSERT INTO trucks (
+         id, carrier_tenant_id, assigned_driver_id, home_hub_id, plate_number,
+         plate_country_iso2, truck_type, make_model, manufacture_year, payload_capacity_kg,
+         cargo_volume_cbm, has_reefer_unit, has_gps_tracker, gcc_cross_border_approved,
+         availability_status, available_from_at, is_public_listed, allow_direct_rental,
+         daily_rental_rate_cents, per_km_rate_cents, current_latitude, current_longitude,
+         current_location, current_heading_deg, current_speed_kmh, last_gps_ping_at,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, 2024, ?, 68.00, ?, 1, ?, 'AVAILABLE_NOW', ?, 1, 1, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`
+    ).run(
+      truckId,
+      carrierTenantId,
+      driverUserId,
+      plateUpper,
+      (input.plateCountryIso2 || 'YE').trim().toUpperCase().slice(0, 2),
+      dbTruckType,
+      (input.makeModel || 'Heavy Commercial Truck').trim().slice(0, 120),
+      payloadKg,
+      hasReefer,
+      input.gccCrossBorderApproved ? 1 : 0,
+      now,
+      dailyCents,
+      perKmCents,
+      lat,
+      lon,
+      `SRID=4326;POINT(${lon.toFixed(6)} ${lat.toFixed(6)})`,
+      now,
+      now,
+      now
+    );
+
+    return { truckId, driverUserId, driverProfileId, carrierTenantId };
+  });
+}
+
+export interface PersistFleetDriverUpsertInput {
+  mode: 'create' | 'update';
+  tenantSlug: string;
+  driverProfileId?: string;
+  fullNameEn: string;
+  fullNameAr: string;
+  phone: string;
+  licenseNumber: string;
+  licenseExpiresAt?: string;
+  gccBorderPermit: boolean;
+  assignedTruckPlate?: string;
+  status?: 'ACTIVE' | 'ON_TRIP' | 'OFF_DUTY' | 'SUSPENDED';
+}
+
+export function persistFleetDriverUpsert(
+  input: PersistFleetDriverUpsertInput
+): { driverProfileId: string; userId: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const tenantId = resolveOrCreateCarrierTenantId(db, input.tenantSlug);
+    const licUpper = input.licenseNumber.trim().toUpperCase();
+
+    if (input.mode === 'update') {
+      const existing = db
+        .prepare(
+          `SELECT id, user_id FROM driver_profiles
+           WHERE id = ? OR UPPER(heavy_license_number) = UPPER(?)
+           LIMIT 1`
+        )
+        .get(input.driverProfileId || '', licUpper) as { id?: string; user_id?: string } | undefined;
+
+      if (existing?.id && existing?.user_id) {
+        db.prepare(
+          `UPDATE driver_profiles
+           SET gcc_border_permit_valid = ?, updated_at = ?
+           WHERE id = ?`
+        ).run(input.gccBorderPermit ? 1 : 0, now, existing.id);
+
+        if (input.status) {
+          db.prepare('UPDATE users SET is_active = ?, updated_at = ? WHERE id = ?').run(
+            input.status === 'SUSPENDED' ? 0 : 1,
+            now,
+            existing.user_id
+          );
+        }
+
+        if (input.assignedTruckPlate) {
+          db.prepare(
+            'UPDATE trucks SET assigned_driver_id = ?, updated_at = ? WHERE UPPER(plate_number) = UPPER(?)'
+          ).run(existing.user_id, now, input.assignedTruckPlate.trim().toUpperCase());
+        }
+
+        return { driverProfileId: existing.id, userId: existing.user_id };
+      }
+    }
+
+    const cleanPhone = input.phone.trim();
+    const compactPhone = cleanPhone.replace(/\s+/g, '');
+    const existingUser = db
+      .prepare("SELECT id FROM users WHERE phone_e164 = ? OR REPLACE(phone_e164, ' ', '') = ? LIMIT 1")
+      .get(cleanPhone, compactPhone) as { id?: string } | undefined;
+
+    let userId = existingUser?.id;
+    if (!userId) {
+      userId = newSqliteUuid();
+      const syntheticEmail = `drv.${userId.slice(0, 8)}@trucker-ye.online`;
+      const randomHash = hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
+      db.prepare(
+        `INSERT INTO users (
+           id, tenant_id, email, phone_e164, password_hash, full_name_en, full_name_ar,
+           role, preferred_locale, preferred_currency, is_active, last_login_at, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, 'DRIVER', 'AR', 'USD', 1, NULL, ?, ?)`
+      ).run(
+        userId,
+        tenantId,
+        syntheticEmail,
+        cleanPhone,
+        randomHash,
+        input.fullNameEn.trim(),
+        (input.fullNameAr || input.fullNameEn).trim(),
+        now,
+        now
+      );
+    }
+
+    const existingProf = db
+      .prepare('SELECT id FROM driver_profiles WHERE user_id = ? OR UPPER(heavy_license_number) = UPPER(?) LIMIT 1')
+      .get(userId, licUpper) as { id?: string } | undefined;
+
+    let driverProfileId = existingProf?.id;
+    if (!driverProfileId) {
+      driverProfileId = newSqliteUuid();
+      const expiryRaw = (input.licenseExpiresAt || '2028-01-31').trim();
+      const expirySql = expiryRaw.includes(' ') ? expiryRaw : `${expiryRaw.slice(0, 10)} 00:00:00.000000`;
+      db.prepare(
+        `INSERT INTO driver_profiles (
+           id, user_id, national_id_number, heavy_license_number, license_expiry_date,
+           gcc_border_permit_valid, kyc_document_s3_key, rating_avg, completed_trips_count,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, NULL, 5.00, 0, ?, ?)`
+      ).run(
+        driverProfileId,
+        userId,
+        `NID-${licUpper}`,
+        licUpper,
+        expirySql,
+        input.gccBorderPermit ? 1 : 0,
+        now,
+        now
+      );
+    }
+
+    if (input.assignedTruckPlate) {
+      db.prepare(
+        'UPDATE trucks SET assigned_driver_id = ?, updated_at = ? WHERE UPPER(plate_number) = UPPER(?)'
+      ).run(userId, now, input.assignedTruckPlate.trim().toUpperCase());
+    }
+
+    return { driverProfileId, userId };
+  });
+}
+
+export interface PersistOrgSubUserUpsertInput {
+  mode: 'create' | 'update';
+  tenantSlug: string;
+  portalKind: 'FLEET' | 'SHIPPER';
+  userId?: string;
+  email: string;
+  fullNameEn: string;
+  fullNameAr: string;
+  phone: string;
+  roleTitle: string;
+  status: 'ACTIVE' | 'INVITED' | 'SUSPENDED';
+}
+
+export function persistOrgSubUserUpsert(
+  input: PersistOrgSubUserUpsertInput
+): { userId: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const emailLower = input.email.trim().toLowerCase();
+    const isActive = input.status === 'SUSPENDED' ? 0 : 1;
+    const fallbackRole = input.portalKind === 'SHIPPER' ? 'WAREHOUSE_MANAGER' : 'DISPATCHER';
+    const dbRole = normalizeDbRole(input.roleTitle, fallbackRole);
+
+    const existing = db
+      .prepare('SELECT id FROM users WHERE id = ? OR LOWER(email) = LOWER(?) LIMIT 1')
+      .get(input.userId || '', emailLower) as { id?: string } | undefined;
+
+    if (existing?.id) {
+      db.prepare(
+        `UPDATE users
+         SET full_name_en = ?, full_name_ar = ?, phone_e164 = ?, role = ?, is_active = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        input.fullNameEn.trim(),
+        (input.fullNameAr || input.fullNameEn).trim(),
+        input.phone.trim(),
+        dbRole,
+        isActive,
+        now,
+        existing.id
+      );
+      return { userId: existing.id };
+    }
+
+    const tenantId = resolveOrCreateCarrierTenantId(db, input.tenantSlug);
+    const userId = newSqliteUuid();
+    const randomHash = hashPasswordScrypt(crypto.randomBytes(24).toString('hex'));
+
+    db.prepare(
+      `INSERT INTO users (
+         id, tenant_id, email, phone_e164, password_hash, full_name_en, full_name_ar,
+         role, preferred_locale, preferred_currency, is_active, last_login_at, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AR', 'USD', ?, NULL, ?, ?)`
+    ).run(
+      userId,
+      tenantId,
+      emailLower,
+      input.phone.trim(),
+      randomHash,
+      input.fullNameEn.trim(),
+      (input.fullNameAr || input.fullNameEn).trim(),
+      dbRole,
+      isActive,
+      now,
+      now
+    );
+
+    return { userId };
+  });
+}
+
+export interface PersistGovernanceUserUpdateInput {
+  id: string;
+  email: string;
+  fullNameEn: string;
+  fullNameAr: string;
+  role: string;
+  isActive?: boolean;
+}
+
+export function persistGovernanceUserUpdate(input: PersistGovernanceUserUpdateInput): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const dbRole = normalizeDbRole(input.role, 'DISPATCHER');
+    if (typeof input.isActive === 'boolean') {
+      const r = db
+        .prepare(
+          `UPDATE users
+           SET full_name_en = ?, full_name_ar = ?, role = ?, is_active = ?, updated_at = ?
+           WHERE id = ? OR LOWER(email) = LOWER(?)`
+        )
+        .run(
+          input.fullNameEn.trim(),
+          input.fullNameAr.trim(),
+          dbRole,
+          input.isActive ? 1 : 0,
+          now,
+          input.id,
+          input.email.trim().toLowerCase()
+        );
+      return Number(r.changes) > 0;
+    }
+    const r = db
+      .prepare(
+        `UPDATE users
+         SET full_name_en = ?, full_name_ar = ?, role = ?, updated_at = ?
+         WHERE id = ? OR LOWER(email) = LOWER(?)`
+      )
+      .run(
+        input.fullNameEn.trim(),
+        input.fullNameAr.trim(),
+        dbRole,
+        now,
+        input.id,
+        input.email.trim().toLowerCase()
+      );
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
+}
+
+export interface PersistUserProfileUpdateInput {
+  id: string;
+  previousEmail: string;
+  email: string;
+  phone: string;
+  fullNameEn: string;
+  fullNameAr: string;
+  locale: string;
+  currency: string;
+  passwordHash?: string;
+}
+
+export function persistUserProfileUpdate(input: PersistUserProfileUpdateInput): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const dbLocale = normalizeDbLocale(input.locale);
+    const dbCurrency = normalizeDbCurrency(input.currency);
+    if (input.passwordHash) {
+      const r = db
+        .prepare(
+          `UPDATE users
+           SET full_name_en = ?, full_name_ar = ?, email = ?, phone_e164 = ?,
+               preferred_locale = ?, preferred_currency = ?, password_hash = ?, updated_at = ?
+           WHERE id = ? OR LOWER(email) = LOWER(?)`
+        )
+        .run(
+          input.fullNameEn.trim(),
+          input.fullNameAr.trim(),
+          input.email.trim().toLowerCase(),
+          input.phone.trim(),
+          dbLocale,
+          dbCurrency,
+          input.passwordHash,
+          now,
+          input.id,
+          input.previousEmail.trim().toLowerCase()
+        );
+      return Number(r.changes) > 0;
+    }
+    const r = db
+      .prepare(
+        `UPDATE users
+         SET full_name_en = ?, full_name_ar = ?, email = ?, phone_e164 = ?,
+             preferred_locale = ?, preferred_currency = ?, updated_at = ?
+         WHERE id = ? OR LOWER(email) = LOWER(?)`
+      )
+      .run(
+        input.fullNameEn.trim(),
+        input.fullNameAr.trim(),
+        input.email.trim().toLowerCase(),
+        input.phone.trim(),
+        dbLocale,
+        dbCurrency,
+        now,
+        input.id,
+        input.previousEmail.trim().toLowerCase()
+      );
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
+}
+
+export function persistUserPasswordReset(input: {
+  id: string;
+  email: string;
+  passwordHash: string;
+}): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const r = db
+      .prepare(
+        `UPDATE users
+         SET password_hash = ?, updated_at = ?
+         WHERE id = ? OR LOWER(email) = LOWER(?)`
+      )
+      .run(input.passwordHash, now, input.id, input.email.trim().toLowerCase());
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
+}
+
+export function persistUserLastLogin(userId: string, email: string): void {
+  try {
+    withSqliteWrite((db) => {
+      const now = sqlUtcNow();
+      db.prepare(
+        `UPDATE users
+         SET last_login_at = ?, updated_at = ?
+         WHERE id = ? OR LOWER(email) = LOWER(?)`
+      ).run(now, now, userId, email.trim().toLowerCase());
+      return true;
+    });
+  } catch {
+    // Non-fatal login audit timestamp update
+  }
+}
+
+export interface PersistTenantUpsertInput {
+  id?: string;
+  slug: string;
+  nameEn: string;
+  nameAr: string;
+  tenantType: string;
+  customSubdomain?: string | null;
+  commercialRegId?: string;
+  defaultCurrency?: string;
+  defaultLocale?: string;
+  kycVerified: boolean;
+  isActive: boolean;
+  brandingConfig: Record<string, unknown>;
+}
+
+export function persistTenantUpsert(input: PersistTenantUpsertInput): { tenantId: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const cleanSlug = input.slug.trim().toLowerCase();
+    const dbTenantType = normalizeDbTenantType(input.tenantType);
+    const dbCurrency = normalizeDbCurrency(input.defaultCurrency || 'USD');
+    const dbLocale = normalizeDbLocale(input.defaultLocale || 'AR');
+    const brandingJson = JSON.stringify(input.brandingConfig || {});
+    const cleanSubdomain =
+      input.customSubdomain !== undefined
+        ? input.customSubdomain
+          ? input.customSubdomain.trim().toLowerCase()
+          : null
+        : undefined;
+
+    const existing = db
+      .prepare('SELECT id, custom_subdomain FROM tenants WHERE LOWER(slug) = LOWER(?) LIMIT 1')
+      .get(cleanSlug) as { id?: string; custom_subdomain?: string | null } | undefined;
+
+    if (existing?.id) {
+      db.prepare(
+        `UPDATE tenants
+         SET name_en = ?, name_ar = ?, tenant_type = ?,
+             custom_subdomain = ?,
+             commercial_registration_no = COALESCE(?, commercial_registration_no),
+             kyc_verified = ?, is_active = ?, branding_config = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        input.nameEn.trim(),
+        input.nameAr.trim(),
+        dbTenantType,
+        cleanSubdomain !== undefined ? cleanSubdomain : existing.custom_subdomain ?? null,
+        input.commercialRegId || null,
+        input.kycVerified ? 1 : 0,
+        input.isActive ? 1 : 0,
+        brandingJson,
+        now,
+        existing.id
+      );
+      return { tenantId: existing.id };
+    }
+
+    const tenantId = input.id && /^[0-9a-f]{32}$/i.test(input.id) ? input.id.toLowerCase() : newSqliteUuid();
+    db.prepare(
+      `INSERT INTO tenants (
+         id, slug, name_en, name_ar, tenant_type, custom_subdomain, commercial_registration_no,
+         tax_vat_number, default_currency, default_locale, kyc_verified, is_active,
+         branding_config, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      tenantId,
+      cleanSlug,
+      input.nameEn.trim(),
+      input.nameAr.trim(),
+      dbTenantType,
+      cleanSubdomain ?? null,
+      input.commercialRegId || null,
+      dbCurrency,
+      dbLocale,
+      input.kycVerified ? 1 : 0,
+      input.isActive ? 1 : 0,
+      brandingJson,
+      now,
+      now
+    );
+    return { tenantId };
+  });
+}
+
+export function persistTenantKybDecision(
+  tenantSlug: string,
+  decision: 'APPROVED' | 'INFO_REQUESTED' | 'SUSPENDED'
+): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const kycVerified = decision === 'APPROVED' ? 1 : 0;
+    const isActive = decision === 'SUSPENDED' ? 0 : 1;
+    const r = db
+      .prepare(
+        `UPDATE tenants
+         SET kyc_verified = ?, is_active = ?, updated_at = ?
+         WHERE LOWER(slug) = LOWER(?)`
+      )
+      .run(kycVerified, isActive, now, tenantSlug.trim().toLowerCase());
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
+}
+
+const VALID_DB_TRUCK_STATUSES = new Set([
+  'AVAILABLE_NOW',
+  'AVAILABLE_SOON',
+  'EN_ROUTE_LOADED',
+  'NOT_AVAILABLE',
+  'MAINTENANCE',
+]);
+
+function normalizeDbTruckStatus(raw: string | undefined): string {
+  const upper = (raw || 'AVAILABLE_NOW').trim().toUpperCase();
+  return VALID_DB_TRUCK_STATUSES.has(upper) ? upper : 'AVAILABLE_NOW';
+}
+
+export interface PersistFleetTruckUpsertInput {
+  id?: string;
+  carrierSlug: string;
+  plate: string;
+  plateCountryIso2?: string;
+  model: string;
+  type: string;
+  payloadKg?: number;
+  dailyRentalRateCents: number;
+  perKmRateCents?: number;
+  status?: string;
+  isPublicListed?: boolean;
+  gccCrossBorderApproved?: boolean;
+  latitude?: number;
+  longitude?: number;
+}
+
+export function persistFleetTruckUpsert(
+  input: PersistFleetTruckUpsertInput
+): { truckId: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const plateUpper = input.plate.trim().toUpperCase();
+    const dbTruckType = normalizeDbTruckType(input.type);
+    const dbStatus = normalizeDbTruckStatus(input.status);
+    const hasReefer = dbTruckType.startsWith('REEFER') ? 1 : 0;
+    const payloadKg = Math.max(1000, Math.round(Number(input.payloadKg) || 30000));
+    const dailyCents = Math.max(0, Math.round(Number(input.dailyRentalRateCents) || 45000));
+    const perKmCents = Math.max(0, Math.round(Number(input.perKmRateCents) || Math.round(dailyCents / 180)));
+    const isPublic = input.isPublicListed === false ? 0 : 1;
+    const lat = typeof input.latitude === 'number' && Number.isFinite(input.latitude) ? input.latitude : 15.3694;
+    const lon = typeof input.longitude === 'number' && Number.isFinite(input.longitude) ? input.longitude : 44.191;
+
+    const existing = db
+      .prepare('SELECT id FROM trucks WHERE id = ? OR UPPER(plate_number) = UPPER(?) LIMIT 1')
+      .get(input.id || '', plateUpper) as { id?: string } | undefined;
+
+    if (existing?.id) {
+      db.prepare(
+        `UPDATE trucks
+         SET plate_number = ?, truck_type = ?, make_model = ?, payload_capacity_kg = ?,
+             has_reefer_unit = ?, availability_status = ?, is_public_listed = ?,
+             daily_rental_rate_cents = ?, per_km_rate_cents = ?,
+             current_latitude = ?, current_longitude = ?, current_location = ?,
+             last_gps_ping_at = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(
+        plateUpper,
+        dbTruckType,
+        input.model.trim().slice(0, 120),
+        payloadKg,
+        hasReefer,
+        dbStatus,
+        isPublic,
+        dailyCents,
+        perKmCents,
+        lat,
+        lon,
+        `SRID=4326;POINT(${lon.toFixed(6)} ${lat.toFixed(6)})`,
+        now,
+        now,
+        existing.id
+      );
+      return { truckId: existing.id };
+    }
+
+    const carrierTenantId = resolveOrCreateCarrierTenantId(db, input.carrierSlug);
+    const truckId = newSqliteUuid();
+    db.prepare(
+      `INSERT INTO trucks (
+         id, carrier_tenant_id, assigned_driver_id, home_hub_id, plate_number,
+         plate_country_iso2, truck_type, make_model, manufacture_year, payload_capacity_kg,
+         cargo_volume_cbm, has_reefer_unit, has_gps_tracker, gcc_cross_border_approved,
+         availability_status, available_from_at, is_public_listed, allow_direct_rental,
+         daily_rental_rate_cents, per_km_rate_cents, current_latitude, current_longitude,
+         current_location, current_heading_deg, current_speed_kmh, last_gps_ping_at,
+         created_at, updated_at
+       ) VALUES (?, ?, NULL, NULL, ?, ?, ?, ?, 2024, ?, 68.00, ?, 1, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)`
+    ).run(
+      truckId,
+      carrierTenantId,
+      plateUpper,
+      (input.plateCountryIso2 || 'YE').trim().toUpperCase().slice(0, 2),
+      dbTruckType,
+      input.model.trim().slice(0, 120),
+      payloadKg,
+      hasReefer,
+      input.gccCrossBorderApproved === false ? 0 : 1,
+      dbStatus,
+      now,
+      isPublic,
+      dailyCents,
+      perKmCents,
+      lat,
+      lon,
+      `SRID=4326;POINT(${lon.toFixed(6)} ${lat.toFixed(6)})`,
+      now,
+      now,
+      now
+    );
+    return { truckId };
+  });
+}
+
+export function persistTruckGovernanceAction(input: {
+  id: string;
+  plate: string;
+  action: 'AMEND' | 'CANCEL' | 'ARCHIVE' | 'RESTORE' | 'SOFT_DELETE' | 'HARD_DELETE';
+  model?: string;
+  status?: string;
+  rateCents?: number;
+}): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const plateUpper = input.plate.trim().toUpperCase();
+    if (input.action === 'HARD_DELETE') {
+      const r = db
+        .prepare('DELETE FROM trucks WHERE id = ? OR UPPER(plate_number) = UPPER(?)')
+        .run(input.id, plateUpper);
+      return Number(r.changes) > 0;
+    }
+    const dbStatus = normalizeDbTruckStatus(input.status);
+    const isPublic =
+      input.action === 'CANCEL' || input.action === 'ARCHIVE' || input.action === 'SOFT_DELETE'
+        ? 0
+        : input.action === 'RESTORE'
+          ? 1
+          : undefined;
+    if (input.action === 'AMEND') {
+      const r = db
+        .prepare(
+          `UPDATE trucks
+           SET make_model = COALESCE(?, make_model),
+               availability_status = ?,
+               daily_rental_rate_cents = COALESCE(?, daily_rental_rate_cents),
+               updated_at = ?
+           WHERE id = ? OR UPPER(plate_number) = UPPER(?)`
+        )
+        .run(
+          input.model ? input.model.trim().slice(0, 120) : null,
+          dbStatus,
+          typeof input.rateCents === 'number' && input.rateCents > 0 ? Math.round(input.rateCents) : null,
+          now,
+          input.id,
+          plateUpper
+        );
+      return Number(r.changes) > 0;
+    }
+    const r = db
+      .prepare(
+        `UPDATE trucks
+         SET availability_status = ?, is_public_listed = COALESCE(?, is_public_listed), updated_at = ?
+         WHERE id = ? OR UPPER(plate_number) = UPPER(?)`
+      )
+      .run(dbStatus, isPublic ?? null, now, input.id, plateUpper);
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
+}
+
+export interface PersistPartnerInquiryInput {
+  id?: string;
+  referenceCode: string;
+  companyName: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  partnerType: string;
+  monthlyLoadsVolume: string;
+  notes: string;
+  status?: string;
+}
+
+export function persistPartnerInquiryUpsert(
+  input: PersistPartnerInquiryInput
+): { id: string } | null {
+  return withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const cleanRef = input.referenceCode.trim();
+    const statusVal = (input.status || 'NEW').trim().toUpperCase();
+    const existing = db
+      .prepare('SELECT id FROM partner_inquiries WHERE id = ? OR reference_code = ? LIMIT 1')
+      .get(input.id || '', cleanRef) as { id?: string } | undefined;
+
+    if (existing?.id) {
+      db.prepare(
+        `UPDATE partner_inquiries
+         SET status = ?, notes = ?, updated_at = ?
+         WHERE id = ?`
+      ).run(statusVal, input.notes, now, existing.id);
+      return { id: existing.id };
+    }
+
+    const rowId = input.id && /^[0-9a-f]{32}$/i.test(input.id) ? input.id.toLowerCase() : newSqliteUuid();
+    db.prepare(
+      `INSERT INTO partner_inquiries (
+         id, reference_code, company_name, contact_name, email, phone,
+         partner_type, monthly_loads_volume, notes, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      rowId,
+      cleanRef,
+      input.companyName.trim().slice(0, 180),
+      input.contactName.trim().slice(0, 180),
+      input.email.trim().toLowerCase().slice(0, 255),
+      input.phone.trim().slice(0, 64),
+      input.partnerType.trim().slice(0, 40),
+      input.monthlyLoadsVolume.trim().slice(0, 64),
+      input.notes,
+      statusVal,
+      now,
+      now
+    );
+    return { id: rowId };
+  });
+}
+
+export function persistPartnerInquiryStatus(idOrRef: string, status: string): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const r = db
+      .prepare(
+        `UPDATE partner_inquiries
+         SET status = ?, updated_at = ?
+         WHERE id = ? OR reference_code = ?`
+      )
+      .run(status.trim().toUpperCase(), now, idOrRef, idOrRef);
+    return Number(r.changes) > 0;
+  });
+  return Boolean(res);
 }

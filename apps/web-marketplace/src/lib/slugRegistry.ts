@@ -8,7 +8,13 @@ import {
   type PublicSlugResolution,
   type SlugSubSection,
 } from '@trucker-os/shared-contracts';
-import { getStore, haversineKm, REGIONAL_HUBS } from './mockStore';
+import { getStore, haversineKm, REGIONAL_HUBS, syncMockStoreFromSqlite } from './mockStore';
+import {
+  getTenantDbConfigBySlug,
+  loadTenantIsolatedData,
+  parseTenantHomeConfig,
+  toPublicDbRouting,
+} from './tenantDbManager';
 
 const APP_BASE_URL = process.env.APP_URL || 'https://trucker-ye.online';
 
@@ -33,13 +39,32 @@ export function resolvePublicSlug(rawSlug: string): PublicSlugResolution | null 
   if (!slug || isReservedSlug(slug) || isReservedSubdomain(slug)) return null;
 
   const store = getStore();
+  syncMockStoreFromSqlite(store);
 
-  // 1. Verified Tenant / Organization Profile
+  // 1. Verified Tenant / Organization Profile (reads isolated DB when configured)
   const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === slug);
   if (tenant) {
-    const trucks = store.trucks.filter((tr) => tr.carrier_slug === tenant.slug);
-    const shipments = store.shipments.filter((sh) => sh.shipperSlug === tenant.slug);
-    return { kind: 'TENANT', slug: tenant.slug, entity: tenant, trucks, shipments };
+    const dbConfig = getTenantDbConfigBySlug(tenant.slug);
+    const isolated = loadTenantIsolatedData(tenant.slug);
+    const trucks = isolated
+      ? isolated.trucks
+      : store.trucks.filter((tr) => tr.carrier_slug === tenant.slug);
+    const shipments =
+      isolated && isolated.shipments.length > 0
+        ? isolated.shipments
+        : store.shipments.filter(
+            (sh) => sh.shipperSlug === tenant.slug || sh.assignedCarrierSlug === tenant.slug
+          );
+    const enrichedTenant = {
+      ...tenant,
+      subdomain: dbConfig?.subdomain || tenant.subdomain || tenant.slug,
+      custom_domain: dbConfig?.custom_domain || tenant.custom_domain,
+      home_config: parseTenantHomeConfig(dbConfig?.home_config_json),
+      db_routing: toPublicDbRouting(dbConfig, tenant.slug),
+      active_trucks_count: trucks.length,
+      active_loads_count: shipments.length,
+    };
+    return { kind: 'TENANT', slug: tenant.slug, entity: enrichedTenant, trucks, shipments };
   }
 
   // 2. Live Truck Unit (by slug or plate number)

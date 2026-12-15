@@ -311,6 +311,9 @@ class Tenant(Base, TimestampMixin):
     )
     kyc_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
     branding_config: Mapped[dict[str, Any]] = mapped_column(
         JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
     )
@@ -318,6 +321,32 @@ class Tenant(Base, TimestampMixin):
     users: Mapped[list[User]] = relationship(back_populates="tenant", cascade="all, delete-orphan")
     trucks: Mapped[list[Truck]] = relationship(back_populates="carrier_tenant")
     warehouses: Mapped[list[Warehouse]] = relationship(back_populates="tenant")
+
+
+class TenantDbConfig(Base, TimestampMixin):
+    """Per-tenant database isolation, custom domain, subdomain, and home-page routing metadata."""
+
+    __tablename__ = "tenant_db_configs"
+
+    tenant_slug: Mapped[str] = mapped_column(String(80), primary_key=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    isolation_mode: Mapped[str] = mapped_column(
+        String(32), default="ISOLATED_LOCAL_DB", nullable=False
+    )
+    db_engine: Mapped[str] = mapped_column(String(24), default="sqlite", nullable=False)
+    isolated_db_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    encrypted_dsn: Mapped[str | None] = mapped_column(Text, nullable=True)
+    external_dsn_masked: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    subdomain: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    custom_domain: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True, index=True)
+    home_config_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    last_health_status: Mapped[str] = mapped_column(String(24), default="UNCHECKED", nullable=False)
+    last_health_checked_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    last_health_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    last_health_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
 
 
 class PartnerInquiry(Base, TimestampMixin):
@@ -351,6 +380,9 @@ class User(Base, TimestampMixin):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name_en: Mapped[str] = mapped_column(String(180), nullable=False)
     full_name_ar: Mapped[str] = mapped_column(String(180), nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
     role: Mapped[UserRole] = mapped_column(
         SAEnum(UserRole, name="user_role_enum"),
         nullable=False,
@@ -445,6 +477,9 @@ class Truck(Base, TimestampMixin):
     )
     plate_number: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
     plate_country_iso2: Mapped[str] = mapped_column(String(2), default="YE", nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
     truck_type: Mapped[TruckType] = mapped_column(
         SAEnum(TruckType, name="truck_type_enum"),
         nullable=False,
@@ -539,6 +574,9 @@ class Shipment(Base, TimestampMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     reference_code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
     shipper_tenant_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
     )
@@ -1327,7 +1365,15 @@ async def bootstrap_database(target_engine: AsyncEngine | None = None) -> None:
     async with active_engine.begin() as conn:
         has_timescaledb = False
         if not is_sqlite:
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis;"))
+            has_postgis = bool(
+                (
+                    await conn.execute(
+                        text("SELECT 1 FROM pg_extension WHERE extname = 'postgis';")
+                    )
+                ).scalar()
+            )
+            if not has_postgis:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis;"))
             has_timescaledb = bool(
                 (
                     await conn.execute(

@@ -16,7 +16,8 @@ export type HostRoutingKind =
   | 'DRIVER_PORTAL'
   | 'SHIPPER_PORTAL'
   | 'PUBLIC_TRACKING'
-  | 'TENANT_WHITE_LABEL';
+  | 'TENANT_WHITE_LABEL'
+  | 'CUSTOM_DOMAIN';
 
 export const RESERVED_SYSTEM_SUBDOMAINS: ReadonlySet<string> = new Set([
   'www',
@@ -73,6 +74,44 @@ export function isValidDnsLabel(label: string): boolean {
   return DNS_LABEL_REGEX.test(label);
 }
 
+const IPV4_REGEX = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+/**
+ * Normalize and validate an external tenant custom domain (FQDN).
+ * Rejects localhost, raw IPv4 addresses, trucker-ye.online itself, and invalid DNS labels.
+ */
+export function normalizeCustomDomain(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  let cleaned = raw
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .replace(/:\d+$/, '')
+    .replace(/\.+$/, '');
+
+  if (!cleaned || cleaned.length > 253 || !cleaned.includes('.')) return null;
+  if (
+    cleaned === 'localhost' ||
+    cleaned.endsWith('.localhost') ||
+    cleaned.endsWith('.local') ||
+    cleaned === PRIMARY_ROOT_DOMAIN ||
+    cleaned.endsWith(`.${PRIMARY_ROOT_DOMAIN}`) ||
+    IPV4_REGEX.test(cleaned)
+  ) {
+    return null;
+  }
+
+  const labels = cleaned.split('.');
+  if (labels.length < 2) return null;
+  if (labels.some((label) => !isValidDnsLabel(label))) return null;
+  // Require an alphabetic TLD of at least 2 characters
+  const tld = labels[labels.length - 1];
+  if (!/^[a-z]{2,63}$/.test(tld)) return null;
+  return cleaned;
+}
+
 export function isReservedSubdomain(label: string): boolean {
   const cleaned = normalizeSlug(label);
   if (!cleaned) return true;
@@ -83,6 +122,7 @@ export interface ResolvedHostContext {
   kind: HostRoutingKind;
   subdomain: string | null;
   tenantSlug: string | null;
+  customDomain: string | null;
   canonicalOrigin: string;
   isPreviewOrLocal: boolean;
 }
@@ -123,6 +163,18 @@ export function resolveHostContext(
     if (cleaned && !cleaned.includes('.') && isValidDnsLabel(cleaned)) {
       extractedSubdomain = cleaned;
     }
+  } else if (hostNoPort && !isPreviewOrLocal) {
+    const normalizedCustom = normalizeCustomDomain(hostNoPort);
+    if (normalizedCustom) {
+      return {
+        kind: 'CUSTOM_DOMAIN',
+        subdomain: null,
+        tenantSlug: null,
+        customDomain: normalizedCustom,
+        canonicalOrigin: `https://${normalizedCustom}`,
+        isPreviewOrLocal: false,
+      };
+    }
   }
 
   if (!extractedSubdomain || extractedSubdomain === 'www') {
@@ -130,6 +182,7 @@ export function resolveHostContext(
       kind: 'PRIMARY',
       subdomain: null,
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -140,6 +193,7 @@ export function resolveHostContext(
       kind: 'MARKETPLACE',
       subdomain: 'market',
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -150,6 +204,7 @@ export function resolveHostContext(
       kind: 'DRIVER_PORTAL',
       subdomain: 'driver',
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -160,6 +215,7 @@ export function resolveHostContext(
       kind: 'SHIPPER_PORTAL',
       subdomain: 'shipper',
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -170,6 +226,7 @@ export function resolveHostContext(
       kind: 'PUBLIC_TRACKING',
       subdomain: 'track',
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -181,6 +238,7 @@ export function resolveHostContext(
       kind: 'PRIMARY',
       subdomain: extractedSubdomain,
       tenantSlug: null,
+      customDomain: null,
       canonicalOrigin: CANONICAL_ORIGIN,
       isPreviewOrLocal,
     };
@@ -190,6 +248,7 @@ export function resolveHostContext(
     kind: 'TENANT_WHITE_LABEL',
     subdomain: extractedSubdomain,
     tenantSlug: extractedSubdomain,
+    customDomain: null,
     canonicalOrigin: `https://${extractedSubdomain}.${PRIMARY_ROOT_DOMAIN}`,
     isPreviewOrLocal,
   };

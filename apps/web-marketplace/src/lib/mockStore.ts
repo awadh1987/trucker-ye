@@ -42,6 +42,23 @@ import {
   mapDbTruckTypeToPortal,
   parseBrandingConfig,
 } from './sqlitePersistence';
+import {
+  listTenantDbConfigs,
+  parseTenantHomeConfig,
+  toPublicDbRouting,
+} from './tenantDbManager';
+import { fetchPgPlatformSnapshot } from './pgPlatformBridge';
+
+export function isDemoMockDataEnabled(): boolean {
+  if ((process.env.TRUCKER_ENABLE_DEMO_MOCK_DATA || '').trim().toLowerCase() === 'false') {
+    return false;
+  }
+  try {
+    return !loadEnterpriseState().mockDataPurged;
+  } catch {
+    return true;
+  }
+}
 
 export interface StoredUser {
   id: string;
@@ -71,6 +88,7 @@ export interface StoredUser {
   notification_preferences: NotificationPreferences;
   kyc_verified: boolean;
   onboarding_completed: boolean;
+  is_active?: boolean;
   password_hash: string;
 }
 
@@ -1326,6 +1344,9 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
   if (!snapshot) return;
 
   const persisted = loadEnterpriseState();
+  const dbConfigsBySlug = new Map(
+    listTenantDbConfigs().map((cfg) => [cfg.tenant_slug.toLowerCase(), cfg])
+  );
 
   // 1. Merge tenants by slug
   for (const row of snapshot.tenants) {
@@ -1335,6 +1356,11 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
     const { branding, dualRoleEnabled } = parseBrandingConfig(row.branding_config, initials);
     const hasEnterpriseOverride = Boolean(persisted.tenants[slug]);
     const existing = store.tenants.find((t) => t.slug === slug);
+    const dbCfg = dbConfigsBySlug.get(slug.toLowerCase());
+    const dbRouting = toPublicDbRouting(dbCfg, slug);
+    const homeConfig = parseTenantHomeConfig(dbCfg?.home_config_json);
+    const subdomain = dbCfg?.subdomain || row.custom_subdomain || slug;
+    const customDomain = dbCfg?.custom_domain || undefined;
 
     if (existing) {
       if (!hasEnterpriseOverride) {
@@ -1350,6 +1376,10 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
             existing.branding?.commercial_reg_id,
         };
       }
+      existing.subdomain = subdomain;
+      existing.custom_domain = customDomain;
+      existing.home_config = homeConfig;
+      existing.db_routing = dbRouting;
     } else {
       store.tenants.push({
         id: row.id,
@@ -1376,6 +1406,10 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
           ...branding,
           commercial_reg_id: row.commercial_registration_no || branding.commercial_reg_id,
         },
+        subdomain,
+        custom_domain: customDomain,
+        home_config: homeConfig,
+        db_routing: dbRouting,
       });
     }
   }
@@ -1394,6 +1428,7 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
       existing.phone = row.phone_e164;
       existing.role = row.role;
       existing.kyc_verified = Boolean(row.tenant_kyc_verified);
+      existing.is_active = Boolean(row.is_active);
     } else {
       store.users.push({
         id: row.id,
@@ -1432,6 +1467,7 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
         notification_preferences: { in_app: true, whatsapp: true, email: true },
         kyc_verified: Boolean(row.tenant_kyc_verified),
         onboarding_completed: true,
+        is_active: Boolean(row.is_active),
         password_hash: hashPasswordScrypt(crypto.randomBytes(24).toString('hex')),
       });
     }
@@ -1496,6 +1532,282 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
       });
     }
   }
+
+  // 4. Merge persisted partner inquiries from SQLite
+  if (Array.isArray(snapshot.partnerInquiries)) {
+    for (const row of snapshot.partnerInquiries) {
+      const existing = store.partnerLeads.find(
+        (l) => l.id === row.id || l.referenceCode === row.reference_code
+      );
+      const validStatus = (
+        ['NEW', 'CONTACTED', 'QUALIFIED', 'ARCHIVED'].includes(row.status.toUpperCase())
+          ? row.status.toUpperCase()
+          : 'NEW'
+      ) as EnterprisePartnerLead['status'];
+      const validType = (
+        ['ENTERPRISE_SHIPPER', 'FLEET_CARRIER', 'HYBRID_3PL', 'GOVERNMENT_NGO', 'CUSTOMS_BROKER'].includes(
+          row.partner_type.toUpperCase()
+        )
+          ? row.partner_type.toUpperCase()
+          : 'ENTERPRISE_SHIPPER'
+      ) as EnterprisePartnerLead['partnerType'];
+      if (existing) {
+        existing.status = validStatus;
+        existing.updatedAt = row.updated_at;
+      } else {
+        store.partnerLeads.push({
+          id: row.id,
+          referenceCode: row.reference_code,
+          companyName: row.company_name,
+          contactName: row.contact_name,
+          email: row.email,
+          phone: row.phone,
+          partnerType: validType,
+          monthlyLoadsVolume: row.monthly_loads_volume,
+          notes: row.notes,
+          status: validStatus,
+          createdAt: row.created_at,
+          updatedAt: row.updated_at,
+        });
+      }
+    }
+  }
+}
+
+const DEMO_MOCK_SLUGS = new Set([
+  'al-saeed-overland',
+  'yemen-grain-traders',
+  'hadramout-exports',
+  'gulf-corridor-logistics',
+]);
+
+/**
+ * Primary PostgreSQL live synchronization for Next.js API routes and Server Components.
+ * Falls back to legacy SQLite (`syncMockStoreFromSqlite`) only if PostgreSQL/FastAPI is unreachable.
+ */
+export async function syncMockStoreFromPostgresAsync(
+  store: MockStore,
+  forceRefresh = false
+): Promise<boolean> {
+  const demoEnabled = isDemoMockDataEnabled();
+  const pgSnap = await fetchPgPlatformSnapshot({
+    forceRefresh,
+    includeTestData: demoEnabled,
+  });
+
+  if (!pgSnap) {
+    syncMockStoreFromSqlite(store);
+    return false;
+  }
+
+  // If demo/mock data has been purged or disabled, strip hardcoded mock fixtures from memory
+  if (!demoEnabled) {
+    const pgTenantSlugs = new Set(pgSnap.tenants.map((t) => t.slug.toLowerCase()));
+    const pgUserEmails = new Set(pgSnap.users.map((u) => u.email.toLowerCase()));
+    const pgTruckPlates = new Set(pgSnap.trucks.map((tr) => tr.plate_number.toUpperCase()));
+    store.tenants = store.tenants.filter(
+      (t) => pgTenantSlugs.has(t.slug.toLowerCase()) && !t.is_test_data
+    );
+    store.users = store.users.filter((u) => pgUserEmails.has(u.email.toLowerCase()));
+    store.trucks = store.trucks.filter((tr) => pgTruckPlates.has(tr.plate.toUpperCase()));
+    store.shipments = store.shipments.filter(
+      (sh) => !DEMO_MOCK_SLUGS.has((sh.shipperSlug || '').toLowerCase())
+    );
+  }
+
+  const persisted = loadEnterpriseState();
+  const dbCfgBySlug = new Map(
+    (pgSnap.tenantDbConfigs || []).map((c) => [c.tenant_slug.toLowerCase(), c])
+  );
+
+  // 1. Merge tenants from PostgreSQL
+  for (const row of pgSnap.tenants) {
+    const slug = row.slug;
+    const portalType = mapDbTenantTypeToPortal(row.tenant_type, row.branding_config);
+    const initials = (row.name_en || slug).slice(0, 2).toUpperCase();
+    const { branding, dualRoleEnabled } = parseBrandingConfig(row.branding_config, initials);
+    const hasEnterpriseOverride = Boolean(persisted.tenants[slug]);
+    const existing = store.tenants.find((t) => t.slug === slug);
+    const dbCfg = dbCfgBySlug.get(slug.toLowerCase());
+    const dbRouting = dbCfg
+      ? {
+          isolation_mode: dbCfg.isolation_mode,
+          db_engine: dbCfg.db_engine,
+          isolated_db_path: dbCfg.isolated_db_path || undefined,
+          external_dsn_configured: dbCfg.external_dsn_configured,
+          external_dsn_masked: dbCfg.external_dsn_masked || undefined,
+          last_health_status: dbCfg.last_health_status,
+          last_health_checked_at: dbCfg.last_health_checked_at || undefined,
+          last_health_latency_ms:
+            typeof dbCfg.last_health_latency_ms === 'number'
+              ? dbCfg.last_health_latency_ms
+              : undefined,
+          last_health_message: dbCfg.last_health_message || undefined,
+        }
+      : toPublicDbRouting(null, slug);
+    const homeConfig = parseTenantHomeConfig(dbCfg?.home_config_json);
+    const subdomain = dbCfg?.subdomain || row.custom_subdomain || slug;
+    const customDomain = dbCfg?.custom_domain || undefined;
+
+    if (existing) {
+      if (!hasEnterpriseOverride) {
+        existing.name_en = row.name_en;
+        existing.name_ar = row.name_ar;
+        existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.branding = {
+          ...existing.branding,
+          ...branding,
+          commercial_reg_id:
+            row.commercial_registration_no ||
+            branding.commercial_reg_id ||
+            existing.branding?.commercial_reg_id,
+        };
+      }
+      existing.subdomain = subdomain;
+      existing.custom_domain = customDomain;
+      existing.home_config = homeConfig;
+      existing.db_routing = dbRouting;
+      existing.is_test_data = Boolean(row.is_test_data);
+    } else {
+      store.tenants.push({
+        id: row.id,
+        slug,
+        tenant_type: portalType,
+        name_en: row.name_en,
+        name_ar: row.name_ar,
+        city_en: portalType === 'PLATFORM' ? 'Yemen & GCC' : 'Yemen',
+        city_ar: portalType === 'PLATFORM' ? 'اليمن والخليج' : 'اليمن',
+        country_iso2: 'YE',
+        kyc_verified: Boolean(row.kyc_verified),
+        rating: 4.9,
+        completed_trips: 0,
+        active_trucks_count: pgSnap.trucks.filter((tr) => tr.carrier_slug === slug).length,
+        active_loads_count: 0,
+        corridors_en: ["Al Hudaydah ↔ Sana'a", 'Aden ↔ Al Wadeeah'],
+        corridors_ar: ['الحديدة ↔ صنعاء', 'عدن ↔ منفذ الوديعة'],
+        description_en: branding.tagline_en || `${row.name_en} — Verified Trucker OS Organization`,
+        description_ar: branding.tagline_ar || `${row.name_ar} — مؤسسة موثقة على منصة تراكر أُو إس`,
+        contact_phone: '+967736735733',
+        contact_email: `ops@${slug}.trucker-ye.online`,
+        dual_role_enabled: dualRoleEnabled,
+        branding: {
+          ...branding,
+          commercial_reg_id: row.commercial_registration_no || branding.commercial_reg_id,
+        },
+        subdomain,
+        custom_domain: customDomain,
+        home_config: homeConfig,
+        db_routing: dbRouting,
+        is_test_data: Boolean(row.is_test_data),
+      });
+    }
+  }
+
+  // 2. Merge users from PostgreSQL (never copies password_hash)
+  for (const row of pgSnap.users) {
+    const emailLower = row.email.trim().toLowerCase();
+    const existing = store.users.find((u) => u.email.trim().toLowerCase() === emailLower);
+    const portalTenant = store.tenants.find((t) => t.slug === row.tenant_slug);
+    const tenantType = portalTenant?.tenant_type || mapDbTenantTypeToPortal(row.tenant_type);
+    const { activeRole, availableRoles } = mapDbRoleToPortalRoles(row.role, tenantType);
+    if (existing) {
+      existing.full_name_en = row.full_name_en;
+      existing.full_name_ar = row.full_name_ar;
+      existing.phone = row.phone_e164;
+      existing.role = row.role;
+      existing.kyc_verified = Boolean(row.tenant_kyc_verified);
+      existing.is_active = Boolean(row.is_active);
+    } else {
+      store.users.push({
+        id: row.id,
+        email: row.email,
+        phone: row.phone_e164,
+        full_name_ar: row.full_name_ar,
+        full_name_en: row.full_name_en,
+        role: row.role,
+        active_role: activeRole,
+        available_roles: availableRoles,
+        avatar_url: '',
+        bio_en: `${row.full_name_en} — ${row.tenant_name_en}`,
+        bio_ar: `${row.full_name_ar} — ${row.tenant_name_ar}`,
+        company_role_title: row.role,
+        tenant_id: row.tenant_id,
+        tenant_slug: row.tenant_slug,
+        tenant_name_en: row.tenant_name_en,
+        tenant_name_ar: row.tenant_name_ar,
+        tenant_type: tenantType,
+        linked_organizations: [
+          {
+            tenant_id: row.tenant_id,
+            slug: row.tenant_slug,
+            name_en: row.tenant_name_en,
+            name_ar: row.tenant_name_ar,
+            tenant_type: tenantType,
+            roles: availableRoles,
+          },
+        ],
+        currency: mapDbCurrency(row.preferred_currency),
+        payout_currency: mapDbCurrency(row.preferred_currency),
+        locale: mapDbLocale(row.preferred_locale),
+        whatsapp_verified: true,
+        two_factor_enabled: false,
+        two_factor_method: 'NONE',
+        notification_preferences: { in_app: true, whatsapp: true, email: true },
+        kyc_verified: Boolean(row.tenant_kyc_verified),
+        onboarding_completed: true,
+        is_active: Boolean(row.is_active),
+        password_hash: '',
+      });
+    }
+  }
+
+  // 3. Merge trucks from PostgreSQL
+  for (const row of pgSnap.trucks) {
+    const plateUpper = row.plate_number.trim().toUpperCase();
+    const existing = store.trucks.find((tr) => tr.plate.trim().toUpperCase() === plateUpper);
+    const portalType = mapDbTruckTypeToPortal(row.truck_type);
+    const driverDisplay = row.driver_name_ar || row.driver_name_en || row.carrier_name_ar;
+    if (existing) {
+      existing.model = row.make_model;
+      existing.type = portalType;
+      existing.status = row.availability_status || existing.status;
+      existing.rate = Number(row.daily_rental_rate_cents) || existing.rate;
+      existing.carrier_slug = row.carrier_slug;
+    } else {
+      const hasReefer = Boolean(row.has_reefer_unit);
+      const gccApproved = Boolean(row.gcc_cross_border_approved);
+      store.trucks.push({
+        id: row.id,
+        slug: normalizeSlug(plateUpper),
+        plate: plateUpper,
+        model: row.make_model,
+        type: portalType,
+        driver: driverDisplay,
+        license: row.license_number || 'VERIFIED-YE',
+        rate: Number(row.daily_rental_rate_cents) || 45000,
+        perKmRateCents: Number(row.per_km_rate_cents) || 225,
+        payloadKg: Number(row.payload_capacity_kg) || 30000,
+        status: row.availability_status || 'AVAILABLE_NOW',
+        city_en: row.plate_country_iso2 === 'SA' ? 'Riyadh' : row.plate_country_iso2 === 'OM' ? 'Salalah' : "Sana'a",
+        city_ar: row.plate_country_iso2 === 'SA' ? 'الرياض' : row.plate_country_iso2 === 'OM' ? 'صلالة' : 'صنعاء',
+        corridorLabelEn: `${row.carrier_name_en} Corridor`,
+        corridorLabelAr: `ممر ${row.carrier_name_ar}`,
+        carrier_slug: row.carrier_slug,
+        carrier_name_en: row.carrier_name_en,
+        carrier_name_ar: row.carrier_name_ar,
+        gcc_cross_border_approved: gccApproved,
+        has_reefer_unit: hasReefer,
+        trailerSpec: hasReefer ? '53ft ThermoKing Tri-Axle Reefer' : '12m Tri-Axle Reinforced Trailer',
+        complianceItems: buildDefaultComplianceItems({ gccApproved, hasReefer }),
+        lastPingAt: row.last_gps_ping_at || new Date().toISOString(),
+        imageUrl: '/images/hero_yemen_gcc_corridor.jpg',
+        latitude: row.current_latitude != null ? Number(row.current_latitude) : 15.3694,
+        longitude: row.current_longitude != null ? Number(row.current_longitude) : 44.191,
+      });
+    }
+  }
+
+  return true;
 }
 
 export function sanitizeUser(u: StoredUser): UserSession {

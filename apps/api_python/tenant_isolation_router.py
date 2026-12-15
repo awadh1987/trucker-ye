@@ -1,0 +1,182 @@
+"""FastAPI router for multi-tenant host/domain resolution, DB connectivity checks, and isolated schema bootstrap."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.api_python.models import Tenant, TenantDbConfig, get_async_session
+from apps.api_python.tenant_db import (
+    bootstrap_tenant_engine_schema,
+    get_isolated_tenant_sqlite_path,
+    mask_dsn,
+    provision_isolated_postgres_db,
+    resolve_tenant_context_from_request,
+    sanitize_tenant_slug,
+    tenant_db_router,
+    test_dsn_connectivity,
+)
+
+router = APIRouter(prefix="/api/v2/tenants", tags=["Multi-Tenant DB Isolation"])
+
+
+class DbConnectivityTestRequest(BaseModel):
+    dsn: str = Field(..., min_length=6, max_length=1024)
+    bootstrap_schema: bool = False
+
+
+class BootstrapTenantDbRequest(BaseModel):
+    seed_metadata: bool = True
+
+
+@router.get("/resolve")
+async def resolve_tenant_endpoint(
+    request: Request,
+    slug: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Resolve tenant deterministically from custom domain -> subdomain -> slug -> platform default."""
+    ctx = await resolve_tenant_context_from_request(request, session, explicit_slug=slug)
+    tenant: Tenant | None = ctx.get("tenant")
+    cfg: TenantDbConfig | None = ctx.get("config")
+
+    if not tenant and not cfg:
+        return {
+            "resolved_by": ctx["resolved_by"],
+            "host_info": ctx["host_info"],
+            "tenant": None,
+            "db_routing": None,
+            "home_config": None,
+        }
+
+    home_config: dict[str, Any] = {}
+    if cfg and cfg.home_config_json:
+        try:
+            parsed = json.loads(cfg.home_config_json)
+            if isinstance(parsed, dict):
+                home_config = parsed
+        except Exception:
+            home_config = {}
+
+    return {
+        "resolved_by": ctx["resolved_by"],
+        "host_info": ctx["host_info"],
+        "tenant": (
+            {
+                "id": str(tenant.id),
+                "slug": tenant.slug,
+                "name_en": tenant.name_en,
+                "name_ar": tenant.name_ar,
+                "tenant_type": tenant.tenant_type.value
+                if hasattr(tenant.tenant_type, "value")
+                else str(tenant.tenant_type),
+                "subdomain": (cfg.subdomain if cfg else None) or tenant.custom_subdomain or tenant.slug,
+                "custom_domain": cfg.custom_domain if cfg else None,
+                "kyc_verified": bool(tenant.kyc_verified),
+                "is_active": bool(tenant.is_active),
+            }
+            if tenant
+            else {
+                "slug": cfg.tenant_slug if cfg else None,
+                "subdomain": cfg.subdomain if cfg else None,
+                "custom_domain": cfg.custom_domain if cfg else None,
+            }
+        ),
+        "db_routing": (
+            {
+                "isolation_mode": cfg.isolation_mode,
+                "db_engine": cfg.db_engine,
+                "isolated_db_path": cfg.isolated_db_path,
+                "external_dsn_configured": bool(cfg.encrypted_dsn),
+                "external_dsn_masked": cfg.external_dsn_masked,
+                "last_health_status": cfg.last_health_status,
+                "last_health_checked_at": cfg.last_health_checked_at,
+                "last_health_latency_ms": cfg.last_health_latency_ms,
+                "last_health_message": cfg.last_health_message,
+            }
+            if cfg
+            else {
+                "isolation_mode": "SHARED_FALLBACK",
+                "db_engine": "sqlite",
+                "external_dsn_configured": False,
+                "last_health_status": "UNCHECKED",
+            }
+        ),
+        "home_config": home_config,
+    }
+
+
+@router.post("/db-connectivity-test")
+async def db_connectivity_test_endpoint(body: DbConnectivityTestRequest) -> dict[str, Any]:
+    """Validate and probe a SQLite or PostgreSQL external custom server DSN with credential redaction."""
+    return await test_dsn_connectivity(body.dsn, bootstrap_schema=body.bootstrap_schema)
+
+
+@router.post("/{slug}/bootstrap-db")
+async def bootstrap_tenant_db_endpoint(
+    slug: str,
+    _body: BootstrapTenantDbRequest | None = None,
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Bootstrap core schema on a tenant's isolated local SQLite or configured external custom DB."""
+    safe_slug = sanitize_tenant_slug(slug)
+    if not safe_slug:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tenant slug.")
+
+    cfg = await session.scalar(
+        select(TenantDbConfig).where(func.lower(TenantDbConfig.tenant_slug) == safe_slug)
+    )
+    if cfg is None:
+        prov = await provision_isolated_postgres_db(safe_slug)
+        cfg = TenantDbConfig(
+            tenant_slug=safe_slug,
+            isolation_mode="ISOLATED_LOCAL_DB",
+            db_engine="postgresql",
+            isolated_db_path=prov["db_name"],
+            encrypted_dsn=prov["encrypted_dsn"],
+            external_dsn_masked=prov["masked_dsn"],
+            subdomain=safe_slug,
+            home_config_json="{}",
+            last_health_status="HEALTHY",
+            last_health_message=f"Isolated PostgreSQL DB '{prov['db_name']}' ready ({prov['tables_count']} tables).",
+        )
+        session.add(cfg)
+        await session.commit()
+    elif cfg.isolation_mode == "ISOLATED_LOCAL_DB" and cfg.db_engine == "postgresql":
+        prov = await provision_isolated_postgres_db(safe_slug)
+        cfg.isolated_db_path = prov["db_name"]
+        cfg.encrypted_dsn = prov["encrypted_dsn"]
+        cfg.external_dsn_masked = prov["masked_dsn"]
+        cfg.last_health_status = "HEALTHY"
+        await session.commit()
+
+    dsn = tenant_db_router.resolve_dsn_for_config(cfg)
+    if not dsn:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tenant isolation mode does not have an isolated or external DSN configured.",
+        )
+
+    factory = await tenant_db_router.get_sessionmaker(cfg, bootstrap=True)
+    if factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to initialize tenant database engine.",
+        )
+
+    # Confirm schema tables on cached engine
+    cached_entry = tenant_db_router._cache.get(safe_slug)
+    tables = await bootstrap_tenant_engine_schema(cached_entry[1]) if cached_entry else []
+    return {
+        "tenant_slug": safe_slug,
+        "isolation_mode": cfg.isolation_mode,
+        "db_engine": cfg.db_engine,
+        "target_masked": mask_dsn(dsn),
+        "tables_count": len(tables),
+        "tables": tables,
+    }

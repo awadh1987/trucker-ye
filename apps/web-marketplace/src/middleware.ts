@@ -34,6 +34,15 @@ export function middleware(req: NextRequest) {
 
   const rewritePath = computeSubdomainRewritePath(hostContext, pathname);
 
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set('x-trucker-host-mode', hostContext.kind);
+  if (hostContext.tenantSlug) {
+    requestHeaders.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+  }
+  if (hostContext.kind === 'CUSTOM_DOMAIN' && hostContext.customDomain) {
+    requestHeaders.set('x-trucker-custom-domain', hostContext.customDomain);
+  }
+
   let response: NextResponse;
   if (rewritePath) {
     const rewriteUrl = req.nextUrl.clone();
@@ -44,14 +53,21 @@ export function middleware(req: NextRequest) {
     ) {
       rewriteUrl.protocol = 'http:';
     }
-    response = NextResponse.rewrite(rewriteUrl);
+    response = NextResponse.rewrite(rewriteUrl, {
+      request: { headers: requestHeaders },
+    });
   } else {
-    response = NextResponse.next();
+    response = NextResponse.next({
+      request: { headers: requestHeaders },
+    });
   }
 
   response.headers.set('x-trucker-host-mode', hostContext.kind);
   if (hostContext.tenantSlug) {
     response.headers.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+  }
+  if (hostContext.kind === 'CUSTOM_DOMAIN' && hostContext.customDomain) {
+    response.headers.set('x-trucker-custom-domain', hostContext.customDomain);
   }
 
   // Propagate explicit ?lang=ar|en hint cleanly without mutating external redirects

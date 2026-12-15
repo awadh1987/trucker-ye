@@ -840,3 +840,9 @@ app.include_router(admin_rbac_router)
 
 from apps.api_python.enterprise_partners_router import router as enterprise_partners_router
 app.include_router(enterprise_partners_router)
+
+from apps.api_python.tenant_isolation_router import router as tenant_isolation_router
+app.include_router(tenant_isolation_router)
+
+from apps.api_python.pg_platform_router import router as pg_platform_router
+app.include_router(pg_platform_router)
