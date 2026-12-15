@@ -687,3 +687,6 @@ app.include_router(auth_profile_router)
 
 from apps.api_python.admin_rbac_router import router as admin_rbac_router
 app.include_router(admin_rbac_router)
+
+from apps.api_python.enterprise_partners_router import router as enterprise_partners_router
+app.include_router(enterprise_partners_router)

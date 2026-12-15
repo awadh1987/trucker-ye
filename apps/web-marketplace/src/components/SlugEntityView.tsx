@@ -271,9 +271,62 @@ export function SlugEntityView({
       )}
 
       {/* Primary Entity Header */}
-      <section className="lightable-card rounded-2xl p-6 sm:p-8 space-y-5">
+      <section
+        className="lightable-card rounded-2xl p-6 sm:p-8 space-y-5 overflow-hidden"
+        style={
+          resolved.kind === 'TENANT'
+            ? { borderTop: `3px solid ${resolved.entity.branding?.primary_color || '#F59E0B'}` }
+            : undefined
+        }
+      >
+        {resolved.kind === 'TENANT' && resolved.entity.branding?.banner_url && (
+          <div
+            className="-mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-3 h-28 bg-cover bg-center border-b border-[var(--border-subtle)]"
+            style={{
+              backgroundColor: resolved.entity.branding?.surface_color || '#0F172A',
+              backgroundImage: `url(${resolved.entity.branding.banner_url})`,
+            }}
+          />
+        )}
         <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-6">
           <div className="space-y-2.5">
+            {resolved.kind === 'TENANT' && (
+              <div className="flex items-center gap-3 pb-1">
+                {resolved.entity.branding?.logo_url ? (
+                  <img
+                    src={resolved.entity.branding.logo_url}
+                    alt={resolved.entity.name_en}
+                    className="w-11 h-11 rounded-xl object-cover shrink-0 border"
+                    style={{
+                      borderColor: resolved.entity.branding?.accent_color || '#10B981',
+                      backgroundColor: resolved.entity.branding?.surface_color || '#0F172A',
+                    }}
+                  />
+                ) : (
+                  <div
+                    className="w-11 h-11 rounded-xl flex items-center justify-center text-white font-extrabold text-sm shrink-0"
+                    style={{ backgroundColor: resolved.entity.branding?.primary_color || '#F59E0B' }}
+                  >
+                    {resolved.entity.branding?.logo_initials ||
+                      resolved.entity.name_en.slice(0, 2).toUpperCase()}
+                  </div>
+                )}
+                {resolved.entity.branding?.tagline_en && (
+                  <span
+                    className="text-xs font-semibold px-2.5 py-1 rounded-full border"
+                    style={{
+                      color: resolved.entity.branding?.accent_color || '#10B981',
+                      borderColor: `${resolved.entity.branding?.accent_color || '#10B981'}44`,
+                    }}
+                  >
+                    {t(
+                      resolved.entity.branding.tagline_en,
+                      resolved.entity.branding.tagline_ar || resolved.entity.branding.tagline_en
+                    )}
+                  </span>
+                )}
+              </div>
+            )}
             <div className="flex flex-wrap items-center gap-2 text-xs theme-muted">
               <span className="font-mono font-bold text-amber-500" dir="ltr">
                 {resolved.kind}

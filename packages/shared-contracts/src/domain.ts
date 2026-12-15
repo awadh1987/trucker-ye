@@ -135,8 +135,10 @@ export interface LinkedOrganization {
 export interface TenantBrandingConfig {
   primary_color: string;
   accent_color: string;
+  surface_color?: string;
   logo_initials: string;
   logo_url?: string;
+  banner_url?: string;
   tagline_en?: string;
   tagline_ar?: string;
   commercial_reg_id?: string;
@@ -500,7 +502,9 @@ export interface EnterprisePartnerLead {
   partnerType: 'WHITE_LABEL' | 'ENTERPRISE_SHIPPER' | 'FLEET_AGGREGATOR' | 'CUSTOMS_BROKER';
   monthlyLoadsVolume: string;
   notes: string;
+  status?: 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'ARCHIVED';
   createdAt: string;
+  updatedAt?: string;
 }
 
 export type PublicSlugResolution =

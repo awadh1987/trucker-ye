@@ -26,6 +26,7 @@ import {
   CURRENCY_SPECS,
   simulateHybridRevenueModel,
   type AdminAuditLogEntry,
+  type EnterprisePartnerLead,
   type FxRateHistoryItem,
   type FxRateMap,
   type GatewayConfigState,
@@ -67,6 +68,7 @@ interface SuperAdminOverviewPayload {
     tiersCount: number;
   };
   tenants: TenantGovernanceRecord[];
+  partnerLeads?: EnterprisePartnerLead[];
   pricingConfig: PlatformPricingConfig;
   fxRates: FxRateMap;
   fxUpdatedAt: string;
@@ -259,6 +261,32 @@ export function SuperAdminControlTower() {
           `${action.titleEn} completed with WhatsApp 2FA verification.`,
           `تم تنفيذ "${action.titleAr}" بنجاح بعد التحقق الثنائي عبر واتساب.`
         ),
+      });
+      await loadOverview();
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleUpdatePartnerLeadStatus = async (
+    leadId: string,
+    nextStatus: NonNullable<EnterprisePartnerLead['status']>
+  ) => {
+    setBusyKey(`lead-${leadId}`);
+    try {
+      const res = await authFetch(`/v2/admin/platform/partner-leads/${encodeURIComponent(leadId)}/status`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        setStatusBanner({ tone: 'err', text: json?.detail || t('Could not update inquiry status.', 'تعذر تحديث حالة الطلب.') });
+        return;
+      }
+      setStatusBanner({
+        tone: 'ok',
+        text: t(`Updated partner inquiry status to ${nextStatus}.`, `تم تحديث حالة طلب الشراكة إلى ${nextStatus}.`),
       });
       await loadOverview();
     } finally {
@@ -762,6 +790,76 @@ export function SuperAdminControlTower() {
               </tbody>
             </table>
           </div>
+
+          {/* Enterprise & White-Label Partner Inquiries */}
+          <div className="theme-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold">
+                {t('Enterprise & White-Label Partner Inquiries', 'طلبات الشراكة المؤسسية والهوية الخاصة')}
+              </h3>
+              <span className="text-xs font-mono text-amber-500">
+                {(data.partnerLeads || []).length} {t('leads', 'طلبات')}
+              </span>
+            </div>
+            {(data.partnerLeads || []).length === 0 ? (
+              <p className="text-xs theme-muted">
+                {t('No partner inquiries submitted yet via /enterprise.', 'لا توجد طلبات شراكة مسجلة بعد عبر /enterprise.')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-start border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] theme-muted text-[11px] uppercase">
+                      <th className="py-2.5 px-3 text-start">{t('Ref / Company', 'المرجع / الشركة')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Contact', 'التواصل')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Model / Volume', 'النموذج / الحجم')}</th>
+                      <th className="py-2.5 px-3 text-end">{t('Status', 'الحالة')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {(data.partnerLeads || []).map((lead) => (
+                      <tr key={lead.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold">{lead.companyName}</div>
+                          <div className="text-[11px] font-mono text-amber-500" dir="ltr">
+                            {lead.referenceCode}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{lead.contactName}</div>
+                          <div className="text-[11px] theme-muted font-mono" dir="ltr">
+                            {lead.phone} · {lead.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-[11px]">{lead.partnerType}</div>
+                          <div className="text-[11px] theme-muted">{lead.monthlyLoadsVolume}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          <select
+                            value={lead.status || 'NEW'}
+                            disabled={busyKey === `lead-${lead.id}`}
+                            onChange={(e) =>
+                              void handleUpdatePartnerLeadStatus(
+                                lead.id,
+                                e.target.value as NonNullable<EnterprisePartnerLead['status']>
+                              )
+                            }
+                            className="theme-input rounded-lg px-2 py-1 text-xs font-mono"
+                          >
+                            <option value="NEW">NEW</option>
+                            <option value="CONTACTED">CONTACTED</option>
+                            <option value="QUALIFIED">QUALIFIED</option>
+                            <option value="ARCHIVED">ARCHIVED</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1115,6 +1213,76 @@ export function SuperAdminControlTower() {
               </tbody>
             </table>
           </div>
+
+          {/* Enterprise & White-Label Partner Inquiries */}
+          <div className="theme-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold">
+                {t('Enterprise & White-Label Partner Inquiries', 'طلبات الشراكة المؤسسية والهوية الخاصة')}
+              </h3>
+              <span className="text-xs font-mono text-amber-500">
+                {(data.partnerLeads || []).length} {t('leads', 'طلبات')}
+              </span>
+            </div>
+            {(data.partnerLeads || []).length === 0 ? (
+              <p className="text-xs theme-muted">
+                {t('No partner inquiries submitted yet via /enterprise.', 'لا توجد طلبات شراكة مسجلة بعد عبر /enterprise.')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-start border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] theme-muted text-[11px] uppercase">
+                      <th className="py-2.5 px-3 text-start">{t('Ref / Company', 'المرجع / الشركة')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Contact', 'التواصل')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Model / Volume', 'النموذج / الحجم')}</th>
+                      <th className="py-2.5 px-3 text-end">{t('Status', 'الحالة')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {(data.partnerLeads || []).map((lead) => (
+                      <tr key={lead.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold">{lead.companyName}</div>
+                          <div className="text-[11px] font-mono text-amber-500" dir="ltr">
+                            {lead.referenceCode}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{lead.contactName}</div>
+                          <div className="text-[11px] theme-muted font-mono" dir="ltr">
+                            {lead.phone} · {lead.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-[11px]">{lead.partnerType}</div>
+                          <div className="text-[11px] theme-muted">{lead.monthlyLoadsVolume}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          <select
+                            value={lead.status || 'NEW'}
+                            disabled={busyKey === `lead-${lead.id}`}
+                            onChange={(e) =>
+                              void handleUpdatePartnerLeadStatus(
+                                lead.id,
+                                e.target.value as NonNullable<EnterprisePartnerLead['status']>
+                              )
+                            }
+                            className="theme-input rounded-lg px-2 py-1 text-xs font-mono"
+                          >
+                            <option value="NEW">NEW</option>
+                            <option value="CONTACTED">CONTACTED</option>
+                            <option value="QUALIFIED">QUALIFIED</option>
+                            <option value="ARCHIVED">ARCHIVED</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1423,6 +1591,76 @@ export function SuperAdminControlTower() {
               </tbody>
             </table>
           </div>
+
+          {/* Enterprise & White-Label Partner Inquiries */}
+          <div className="theme-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold">
+                {t('Enterprise & White-Label Partner Inquiries', 'طلبات الشراكة المؤسسية والهوية الخاصة')}
+              </h3>
+              <span className="text-xs font-mono text-amber-500">
+                {(data.partnerLeads || []).length} {t('leads', 'طلبات')}
+              </span>
+            </div>
+            {(data.partnerLeads || []).length === 0 ? (
+              <p className="text-xs theme-muted">
+                {t('No partner inquiries submitted yet via /enterprise.', 'لا توجد طلبات شراكة مسجلة بعد عبر /enterprise.')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-start border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] theme-muted text-[11px] uppercase">
+                      <th className="py-2.5 px-3 text-start">{t('Ref / Company', 'المرجع / الشركة')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Contact', 'التواصل')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Model / Volume', 'النموذج / الحجم')}</th>
+                      <th className="py-2.5 px-3 text-end">{t('Status', 'الحالة')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {(data.partnerLeads || []).map((lead) => (
+                      <tr key={lead.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold">{lead.companyName}</div>
+                          <div className="text-[11px] font-mono text-amber-500" dir="ltr">
+                            {lead.referenceCode}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{lead.contactName}</div>
+                          <div className="text-[11px] theme-muted font-mono" dir="ltr">
+                            {lead.phone} · {lead.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-[11px]">{lead.partnerType}</div>
+                          <div className="text-[11px] theme-muted">{lead.monthlyLoadsVolume}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          <select
+                            value={lead.status || 'NEW'}
+                            disabled={busyKey === `lead-${lead.id}`}
+                            onChange={(e) =>
+                              void handleUpdatePartnerLeadStatus(
+                                lead.id,
+                                e.target.value as NonNullable<EnterprisePartnerLead['status']>
+                              )
+                            }
+                            className="theme-input rounded-lg px-2 py-1 text-xs font-mono"
+                          >
+                            <option value="NEW">NEW</option>
+                            <option value="CONTACTED">CONTACTED</option>
+                            <option value="QUALIFIED">QUALIFIED</option>
+                            <option value="ARCHIVED">ARCHIVED</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1498,6 +1736,76 @@ export function SuperAdminControlTower() {
                 ))}
               </tbody>
             </table>
+          </div>
+
+          {/* Enterprise & White-Label Partner Inquiries */}
+          <div className="theme-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold">
+                {t('Enterprise & White-Label Partner Inquiries', 'طلبات الشراكة المؤسسية والهوية الخاصة')}
+              </h3>
+              <span className="text-xs font-mono text-amber-500">
+                {(data.partnerLeads || []).length} {t('leads', 'طلبات')}
+              </span>
+            </div>
+            {(data.partnerLeads || []).length === 0 ? (
+              <p className="text-xs theme-muted">
+                {t('No partner inquiries submitted yet via /enterprise.', 'لا توجد طلبات شراكة مسجلة بعد عبر /enterprise.')}
+              </p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-start border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-[var(--border-subtle)] theme-muted text-[11px] uppercase">
+                      <th className="py-2.5 px-3 text-start">{t('Ref / Company', 'المرجع / الشركة')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Contact', 'التواصل')}</th>
+                      <th className="py-2.5 px-3 text-start">{t('Model / Volume', 'النموذج / الحجم')}</th>
+                      <th className="py-2.5 px-3 text-end">{t('Status', 'الحالة')}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--border-subtle)]">
+                    {(data.partnerLeads || []).map((lead) => (
+                      <tr key={lead.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-bold">{lead.companyName}</div>
+                          <div className="text-[11px] font-mono text-amber-500" dir="ltr">
+                            {lead.referenceCode}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{lead.contactName}</div>
+                          <div className="text-[11px] theme-muted font-mono" dir="ltr">
+                            {lead.phone} · {lead.email}
+                          </div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div className="font-mono text-[11px]">{lead.partnerType}</div>
+                          <div className="text-[11px] theme-muted">{lead.monthlyLoadsVolume}</div>
+                        </td>
+                        <td className="py-2.5 px-3 text-end">
+                          <select
+                            value={lead.status || 'NEW'}
+                            disabled={busyKey === `lead-${lead.id}`}
+                            onChange={(e) =>
+                              void handleUpdatePartnerLeadStatus(
+                                lead.id,
+                                e.target.value as NonNullable<EnterprisePartnerLead['status']>
+                              )
+                            }
+                            className="theme-input rounded-lg px-2 py-1 text-xs font-mono"
+                          >
+                            <option value="NEW">NEW</option>
+                            <option value="CONTACTED">CONTACTED</option>
+                            <option value="QUALIFIED">QUALIFIED</option>
+                            <option value="ARCHIVED">ARCHIVED</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

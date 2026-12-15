@@ -39,6 +39,12 @@ import {
 } from './adminRbac';
 import { dispatchPlatformNotification } from './commsEngine';
 import { getMonetizationCmsStore, resolveTenantFeeSchedule } from './monetizationCmsStore';
+import {
+  TRUCKER_YE_BRAND_DEFAULTS,
+  persistPartnerLeadStatus,
+  persistShipperPolicy,
+  persistTenantProfile,
+} from './enterprisePersistence';
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
@@ -251,6 +257,7 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
       },
       kybQueue: adminStore.kybQueue,
       disputes: adminStore.disputes,
+      partnerLeads: store.partnerLeads,
       slaHealth: {
         activeCorridorsCount: activeShipments.length,
         delayedOrRiskCount: delayedShipments.length,
@@ -342,6 +349,7 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
       hybridRevenue,
       subscriptionStats,
       tenants,
+      partnerLeads: store.partnerLeads,
       pricingConfig: adminStore.pricingConfig,
       fxRates: store.fxRates,
       fxUpdatedAt: store.fxUpdatedAt,
@@ -840,6 +848,17 @@ export async function handleAdminPost(
     if (typeof body.tagline_en === 'string') policy.taglineEn = body.tagline_en.trim();
     if (typeof body.tagline_ar === 'string') policy.taglineAr = body.tagline_ar.trim();
 
+    const surfaceColor =
+      typeof body.surface_color === 'string' && HEX_COLOR_RE.test(body.surface_color)
+        ? body.surface_color
+        : undefined;
+    const logoUrl = typeof body.logo_url === 'string' ? body.logo_url.trim() : undefined;
+    const bannerUrl = typeof body.banner_url === 'string' ? body.banner_url.trim() : undefined;
+    const logoInitials =
+      typeof body.logo_initials === 'string' && body.logo_initials.trim()
+        ? body.logo_initials.trim().toUpperCase().slice(0, 4)
+        : undefined;
+
     // Sync white-label branding to public tenant record so /[slug]/login reflects live updates
     const tenant = store.tenants.find((x) => x.slug === tenantSlug);
     if (tenant) {
@@ -847,16 +866,23 @@ export async function handleAdminPost(
       tenant.contact_email = policy.supportEmail;
       tenant.branding = {
         ...(tenant.branding || {
-          primary_color: policy.brandPrimaryColor,
-          accent_color: policy.brandAccentColor,
+          primary_color: policy.brandPrimaryColor || TRUCKER_YE_BRAND_DEFAULTS.primary_color,
+          accent_color: policy.brandAccentColor || TRUCKER_YE_BRAND_DEFAULTS.accent_color,
+          surface_color: TRUCKER_YE_BRAND_DEFAULTS.surface_color,
           logo_initials: tenant.name_en.slice(0, 2).toUpperCase(),
         }),
         primary_color: policy.brandPrimaryColor,
         accent_color: policy.brandAccentColor,
+        ...(surfaceColor ? { surface_color: surfaceColor } : {}),
+        ...(logoInitials ? { logo_initials: logoInitials } : {}),
+        ...(logoUrl !== undefined ? { logo_url: logoUrl || undefined } : {}),
+        ...(bannerUrl !== undefined ? { banner_url: bannerUrl || undefined } : {}),
         tagline_en: policy.taglineEn,
         tagline_ar: policy.taglineAr,
       };
     }
+
+    persistShipperPolicy(tenantSlug, policy, tenant || undefined);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1133,6 +1159,46 @@ export async function handleAdminPost(
     return NextResponse.json({ item });
   }
 
+  if (
+    (path[1] === 'platform' || path[1] === 'super') &&
+    path[2] === 'partner-leads' &&
+    path[3] &&
+    path[4] === 'status'
+  ) {
+    const guard = requirePlatformAdminAccess(req);
+    if (!guard.ok) return guard.response;
+
+    const { user, clientIp } = guard;
+    const leadId = path[3];
+    const lead = store.partnerLeads.find((l) => l.id === leadId);
+    if (!lead) {
+      return NextResponse.json({ detail: 'Partner inquiry not found.' }, { status: 404 });
+    }
+    const nextStatus = String(body.status || 'CONTACTED').toUpperCase();
+    if (!['NEW', 'CONTACTED', 'QUALIFIED', 'ARCHIVED'].includes(nextStatus)) {
+      return NextResponse.json({ detail: 'Invalid partner lead status.' }, { status: 400 });
+    }
+    lead.status = nextStatus as 'NEW' | 'CONTACTED' | 'QUALIFIED' | 'ARCHIVED';
+    lead.updatedAt = new Date().toISOString();
+    persistPartnerLeadStatus(lead.id, lead.status);
+
+    appendAdminAuditLog({
+      actorUserId: user.id,
+      actorName: user.full_name_en,
+      actorRole: user.role,
+      scope: 'PLATFORM_ADMIN',
+      action: 'PARTNER_LEAD_STATUS_UPDATED',
+      targetType: 'PARTNER_LEAD',
+      targetId: lead.id,
+      summaryEn: `Updated partner inquiry ${lead.referenceCode} (${lead.companyName}) to ${lead.status}.`,
+      summaryAr: `تم تحديث حالة طلب الشراكة ${lead.referenceCode} (${lead.companyName}) إلى ${lead.status}.`,
+      twoFactorVerified: false,
+      clientIp,
+    });
+
+    return NextResponse.json({ lead });
+  }
+
   if (path[1] === 'platform' && path[2] === 'disputes' && path[3] && path[4] === 'resolve') {
     const guard = requirePlatformAdminAccess(req);
     if (!guard.ok) return guard.response;
@@ -1289,9 +1355,26 @@ export async function handleAdminPost(
       branding: {
         primary_color: HEX_COLOR_RE.test(String(body.brand_primary_color || ''))
           ? String(body.brand_primary_color)
-          : '#f59e0b',
-        accent_color: '#10b981',
-        logo_initials: nameEn.slice(0, 2).toUpperCase(),
+          : TRUCKER_YE_BRAND_DEFAULTS.primary_color,
+        accent_color: HEX_COLOR_RE.test(String(body.brand_accent_color || ''))
+          ? String(body.brand_accent_color)
+          : TRUCKER_YE_BRAND_DEFAULTS.accent_color,
+        surface_color: HEX_COLOR_RE.test(String(body.surface_color || ''))
+          ? String(body.surface_color)
+          : TRUCKER_YE_BRAND_DEFAULTS.surface_color,
+        logo_initials: String(body.logo_initials || nameEn.slice(0, 2)).trim().toUpperCase().slice(0, 4),
+        ...(typeof body.logo_url === 'string' && body.logo_url.trim()
+          ? { logo_url: body.logo_url.trim() }
+          : {}),
+        ...(typeof body.banner_url === 'string' && body.banner_url.trim()
+          ? { banner_url: body.banner_url.trim() }
+          : {}),
+        ...(typeof body.tagline_en === 'string' && body.tagline_en.trim()
+          ? { tagline_en: body.tagline_en.trim() }
+          : {}),
+        ...(typeof body.tagline_ar === 'string' && body.tagline_ar.trim()
+          ? { tagline_ar: body.tagline_ar.trim() }
+          : {}),
       },
     };
     store.tenants.unshift(newTenant);
@@ -1305,6 +1388,7 @@ export async function handleAdminPost(
         hybrid_mode: tenantType === 'HYBRID',
       },
     };
+    persistTenantProfile(newTenant, adminStore.tenantGovernance[rawSlug]);
 
     appendAdminAuditLog({
       actorUserId: user.id,
@@ -1362,6 +1446,36 @@ export async function handleAdminPost(
       };
       tenant.dual_role_enabled = gov.featureFlags.hybrid_mode;
     }
+    if (body.branding && typeof body.branding === 'object') {
+      const b = body.branding as Record<string, unknown>;
+      const prev = tenant.branding || {
+        primary_color: TRUCKER_YE_BRAND_DEFAULTS.primary_color,
+        accent_color: TRUCKER_YE_BRAND_DEFAULTS.accent_color,
+        surface_color: TRUCKER_YE_BRAND_DEFAULTS.surface_color,
+        logo_initials: tenant.name_en.slice(0, 2).toUpperCase(),
+      };
+      tenant.branding = {
+        ...prev,
+        ...(typeof b.primary_color === 'string' && HEX_COLOR_RE.test(b.primary_color)
+          ? { primary_color: b.primary_color }
+          : {}),
+        ...(typeof b.accent_color === 'string' && HEX_COLOR_RE.test(b.accent_color)
+          ? { accent_color: b.accent_color }
+          : {}),
+        ...(typeof b.surface_color === 'string' && HEX_COLOR_RE.test(b.surface_color)
+          ? { surface_color: b.surface_color }
+          : {}),
+        ...(typeof b.logo_initials === 'string' && b.logo_initials.trim()
+          ? { logo_initials: b.logo_initials.trim().toUpperCase().slice(0, 4) }
+          : {}),
+        ...(typeof b.logo_url === 'string' ? { logo_url: b.logo_url.trim() || undefined } : {}),
+        ...(typeof b.banner_url === 'string' ? { banner_url: b.banner_url.trim() || undefined } : {}),
+        ...(typeof b.tagline_en === 'string' ? { tagline_en: b.tagline_en.trim() } : {}),
+        ...(typeof b.tagline_ar === 'string' ? { tagline_ar: b.tagline_ar.trim() } : {}),
+      };
+    }
+
+    persistTenantProfile(tenant, gov);
 
     appendAdminAuditLog({
       actorUserId: user.id,

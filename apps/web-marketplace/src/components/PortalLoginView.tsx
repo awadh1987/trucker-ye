@@ -90,7 +90,9 @@ export function PortalLoginView({ tenant = null, unknownTenantSlug }: PortalLogi
   const [initialChallenge, setInitialChallenge] = useState<OtpDispatchResult | null>(null);
 
   const activeTabConfig = PORTAL_TABS.find((p) => p.id === portalTab) || PORTAL_TABS[0];
-  const brandPrimary = tenant?.branding?.primary_color || '#f59e0b';
+  const brandPrimary = tenant?.branding?.primary_color || '#F59E0B';
+  const brandAccent = tenant?.branding?.accent_color || '#10B981';
+  const brandSurface = tenant?.branding?.surface_color || '#0F172A';
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -201,22 +203,43 @@ export function PortalLoginView({ tenant = null, unknownTenantSlug }: PortalLogi
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Main Sign-In Card */}
-        <div className="lg:col-span-7 lightable-card rounded-3xl p-6 sm:p-8 space-y-6">
+        <div
+          className="lg:col-span-7 lightable-card rounded-3xl p-6 sm:p-8 space-y-6 overflow-hidden"
+          style={tenant ? { borderTop: `3px solid ${brandPrimary}` } : undefined}
+        >
+          {tenant?.branding?.banner_url && (
+            <div
+              className="-mx-6 -mt-6 sm:-mx-8 sm:-mt-8 mb-2 h-24 bg-cover bg-center border-b border-[var(--border-subtle)]"
+              style={{
+                backgroundColor: brandSurface,
+                backgroundImage: `url(${tenant.branding.banner_url})`,
+              }}
+            />
+          )}
           {/* Branded Header (White-Label Tenant OR Trucker OS Core) */}
           <div className="flex items-start justify-between gap-4 pb-5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-3.5">
               {tenant ? (
-                <div
-                  className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-extrabold text-lg shrink-0 shadow-lg"
-                  style={{ backgroundColor: brandPrimary }}
-                >
-                  {tenant.branding?.logo_initials || tenant.name_en.slice(0, 2).toUpperCase()}
-                </div>
+                tenant.branding?.logo_url ? (
+                  <img
+                    src={tenant.branding.logo_url}
+                    alt={tenant.name_en}
+                    className="w-12 h-12 rounded-2xl object-cover shrink-0 shadow-lg border"
+                    style={{ borderColor: brandAccent, backgroundColor: brandSurface }}
+                  />
+                ) : (
+                  <div
+                    className="w-12 h-12 rounded-2xl flex items-center justify-center text-white font-extrabold text-lg shrink-0 shadow-lg"
+                    style={{ backgroundColor: brandPrimary }}
+                  >
+                    {tenant.branding?.logo_initials || tenant.name_en.slice(0, 2).toUpperCase()}
+                  </div>
+                )
               ) : (
                 <BrandLogo size={46} />
               )}
               <div>
-                <div className="text-[11px] font-mono font-bold text-amber-500">
+                <div className="text-[11px] font-mono font-bold" style={{ color: brandPrimary }}>
                   {tenant
                     ? `${t('WHITE-LABEL TENANT PORTAL', 'بوابة الدخول الخاصة بالمؤسسة')} · /${tenant.slug}`
                     : t('TRUCKER OS UNIFIED ACCESS', 'بوابة الدخول الموحدة — تراكر أُو إس')}
@@ -234,7 +257,10 @@ export function PortalLoginView({ tenant = null, unknownTenantSlug }: PortalLogi
               </div>
             </div>
             {tenant?.kyc_verified && (
-              <span className="text-xs font-bold text-emerald-500 inline-flex items-center gap-1 whitespace-nowrap">
+              <span
+                className="text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap px-2.5 py-1 rounded-full border"
+                style={{ color: brandAccent, borderColor: `${brandAccent}55` }}
+              >
                 <ShieldCheck className="w-4 h-4 shrink-0" />
                 <span>{t('KYC Verified', 'موثّق')}</span>
               </span>

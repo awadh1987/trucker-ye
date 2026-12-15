@@ -301,6 +301,23 @@ class Tenant(Base, TimestampMixin):
     warehouses: Mapped[list[Warehouse]] = relationship(back_populates="tenant")
 
 
+class PartnerInquiry(Base, TimestampMixin):
+    """Durable enterprise & white-label partner onboarding inquiry."""
+
+    __tablename__ = "partner_inquiries"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    reference_code: Mapped[str] = mapped_column(String(40), unique=True, nullable=False, index=True)
+    company_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    contact_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    phone: Mapped[str] = mapped_column(String(64), nullable=False)
+    partner_type: Mapped[str] = mapped_column(String(40), default="WHITE_LABEL", nullable=False)
+    monthly_loads_volume: Mapped[str] = mapped_column(String(64), default="50-200", nullable=False)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="NEW", nullable=False, index=True)
+
+
 class User(Base, TimestampMixin):
     """Authenticated portal or mobile user bound to a tenant and role."""
 

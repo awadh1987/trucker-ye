@@ -20,6 +20,7 @@ import type {
   WarehouseHubRecord,
 } from '@trucker-os/shared-contracts';
 import { getStore } from './mockStore';
+import { loadEnterpriseState } from './enterprisePersistence';
 
 export interface TenantGovernanceMeta {
   status: 'ACTIVE' | 'SUSPENDED' | 'PENDING_KYB';
@@ -636,6 +637,18 @@ export function getAdminStore(): AdminStoreState {
         },
       ],
     };
+
+    const persisted = loadEnterpriseState();
+    const adminStore = globalForAdminStore.__truckerAdminStoreV1;
+    for (const [slug, gov] of Object.entries(persisted.tenantGovernance)) {
+      adminStore.tenantGovernance[slug] = gov;
+    }
+    for (const [slug, pol] of Object.entries(persisted.shipperPolicies)) {
+      adminStore.shipperPolicies[slug] = {
+        ...(adminStore.shipperPolicies[slug] || {}),
+        ...(pol as ShipperProcurementPolicy),
+      };
+    }
   }
   return globalForAdminStore.__truckerAdminStoreV1;
 }

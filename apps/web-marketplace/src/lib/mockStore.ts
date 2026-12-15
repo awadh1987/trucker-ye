@@ -31,6 +31,7 @@ import {
   type UserSession,
 } from '@trucker-os/shared-contracts';
 import { hashPasswordScrypt } from './authSecurity';
+import { loadEnterpriseState } from './enterprisePersistence';
 
 export interface StoredUser {
   id: string;
@@ -1275,6 +1276,32 @@ export function getStore(): MockStore {
       fxRates: { ...DEFAULT_FX_RATES },
       fxUpdatedAt: new Date().toISOString(),
     };
+
+    const persisted = loadEnterpriseState();
+    const store = globalForStore.__truckerMockStoreV5;
+    if (persisted.partnerLeads.length > 0) {
+      const seen = new Set(store.partnerLeads.map((l) => l.id));
+      for (const lead of persisted.partnerLeads) {
+        if (!seen.has(lead.id)) {
+          store.partnerLeads.push(lead);
+          seen.add(lead.id);
+        }
+      }
+    }
+    for (const [slug, savedTenant] of Object.entries(persisted.tenants)) {
+      const idx = store.tenants.findIndex((t) => t.slug === slug);
+      if (idx >= 0) {
+        store.tenants[idx] = {
+          ...store.tenants[idx],
+          ...savedTenant,
+          branding: savedTenant.branding
+            ? { ...store.tenants[idx].branding, ...savedTenant.branding }
+            : store.tenants[idx].branding,
+        };
+      } else {
+        store.tenants.unshift(savedTenant);
+      }
+    }
   }
   return globalForStore.__truckerMockStoreV5!;
 }

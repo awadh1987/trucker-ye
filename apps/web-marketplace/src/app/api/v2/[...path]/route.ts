@@ -100,7 +100,8 @@ import {
   writeIdempotencyCache,
 } from '@/lib/monetizationCmsStore';
 import { appendAdminAuditLog } from '@/lib/adminStore';
-import { extractClientIp } from '@/lib/adminRbac';
+import { extractClientIp, requirePlatformAdminAccess } from '@/lib/adminRbac';
+import { persistPartnerLead } from '@/lib/enterprisePersistence';
 
 type RouteContext = {
   params: Promise<{ path: string[] }>;
@@ -356,6 +357,12 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
   if (route === 'marketplace/negotiations') {
     return NextResponse.json(store.negotiations);
+  }
+
+  if (route === 'partners/inquiries') {
+    const guard = requirePlatformAdminAccess(req);
+    if (!guard.ok) return guard.response;
+    return NextResponse.json({ leads: store.partnerLeads, count: store.partnerLeads.length });
   }
 
   if (path[0] === 'entities' && path[1]) {
@@ -1763,9 +1770,39 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
 
+    const nowIso = new Date().toISOString();
+    let leadId = `lead-${crypto.randomUUID().slice(0, 8)}`;
+    let referenceCode = `ENT-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
+
+    // Best-effort sync to FastAPI SQLite/PostgreSQL backend
+    try {
+      const apiInternal = (process.env.TRUCKER_API_INTERNAL_URL || 'http://127.0.0.1:18040').replace(/\/$/, '');
+      const upstream = await fetch(`${apiInternal}/api/v2/partners/inquiries`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          company_name: companyName,
+          contact_name: contactName,
+          email,
+          phone,
+          partner_type: partnerType,
+          monthly_loads_volume: monthlyLoadsVolume,
+          notes,
+        }),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (upstream.ok) {
+        const upJson = (await upstream.json()) as Partial<EnterprisePartnerLead>;
+        if (upJson.id) leadId = String(upJson.id);
+        if (upJson.referenceCode) referenceCode = String(upJson.referenceCode);
+      }
+    } catch {
+      // BFF local disk persistence still guarantees durability if FastAPI is restarting
+    }
+
     const lead: EnterprisePartnerLead = {
-      id: `lead-${crypto.randomUUID().slice(0, 8)}`,
-      referenceCode: `ENT-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
+      id: leadId,
+      referenceCode,
       companyName,
       contactName,
       email,
@@ -1773,9 +1810,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       partnerType,
       monthlyLoadsVolume,
       notes,
-      createdAt: new Date().toISOString(),
+      status: 'NEW',
+      createdAt: nowIso,
+      updatedAt: nowIso,
     };
     store.partnerLeads.unshift(lead);
+    persistPartnerLead(lead);
     return NextResponse.json(lead, { status: 201 });
   }
 
