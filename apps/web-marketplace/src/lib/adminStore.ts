@@ -21,6 +21,7 @@ import type {
 } from '@trucker-os/shared-contracts';
 import { getStore } from './mockStore';
 import { loadEnterpriseState } from './enterprisePersistence';
+import { loadSqliteSnapshot } from './sqlitePersistence';
 
 export interface TenantGovernanceMeta {
   status: 'ACTIVE' | 'SUSPENDED' | 'PENDING_KYB';
@@ -640,6 +641,7 @@ export function getAdminStore(): AdminStoreState {
 
     const persisted = loadEnterpriseState();
     const adminStore = globalForAdminStore.__truckerAdminStoreV1;
+    syncAdminStoreFromSqlite(adminStore);
     for (const [slug, gov] of Object.entries(persisted.tenantGovernance)) {
       adminStore.tenantGovernance[slug] = gov;
     }
@@ -651,6 +653,123 @@ export function getAdminStore(): AdminStoreState {
     }
   }
   return globalForAdminStore.__truckerAdminStoreV1;
+}
+
+/**
+ * Hydrates persisted driver_profiles and tenant sub-users from SQLite (`trucker_prod.db` read-only)
+ * without exposing national IDs or password hashes.
+ */
+export function syncAdminStoreFromSqlite(adminStore: AdminStoreState): void {
+  const snapshot = loadSqliteSnapshot();
+  if (!snapshot) return;
+
+  // 1. Merge persisted driver_profiles by licenseNumber
+  for (const row of snapshot.drivers) {
+    const licUpper = row.heavy_license_number.trim().toUpperCase();
+    const existing = adminStore.drivers.find(
+      (d) => d.licenseNumber.trim().toUpperCase() === licUpper
+    );
+    const derivedStatus: DriverRosterRecord['status'] =
+      row.truck_status === 'EN_ROUTE_LOADED'
+        ? 'ON_TRIP'
+        : row.truck_status === 'MAINTENANCE' || row.truck_status === 'NOT_AVAILABLE'
+          ? 'OFF_DUTY'
+          : 'ACTIVE';
+    const expiryDate = row.license_expiry_date
+      ? row.license_expiry_date.slice(0, 10)
+      : '2027-08-30';
+
+    if (existing) {
+      existing.tenantSlug = row.tenant_slug;
+      existing.fullNameEn = row.full_name_en;
+      existing.fullNameAr = row.full_name_ar;
+      existing.phone = row.phone_e164;
+      existing.licenseExpiresAt = expiryDate;
+      existing.gccBorderPermit = Boolean(row.gcc_border_permit_valid);
+      existing.completedTrips = Number(row.completed_trips_count) || existing.completedTrips;
+      if (row.assigned_truck_plate) existing.assignedTruckPlate = row.assigned_truck_plate;
+    } else {
+      adminStore.drivers.push({
+        id: row.id,
+        tenantSlug: row.tenant_slug,
+        fullNameEn: row.full_name_en,
+        fullNameAr: row.full_name_ar,
+        phone: row.phone_e164,
+        licenseNumber: licUpper,
+        licenseExpiresAt: expiryDate,
+        gccBorderPermit: Boolean(row.gcc_border_permit_valid),
+        complianceVerified: true,
+        assignedTruckId: row.assigned_truck_id || undefined,
+        assignedTruckPlate: row.assigned_truck_plate || undefined,
+        status: derivedStatus,
+        completedTrips: Number(row.completed_trips_count) || 0,
+        onTimeRatePct: 97.0,
+        safetyScorePct: Math.min(100, Math.round((Number(row.rating_avg) || 4.9) * 20 * 10) / 10),
+      });
+    }
+  }
+
+  // 2. Merge persisted org sub-users by email
+  const subUserRoles = new Set([
+    'DISPATCHER',
+    'ACCOUNTANT',
+    'BROKER_AGENT',
+    'WAREHOUSE_MANAGER',
+    'WAREHOUSE_SUPERVISOR',
+    'SHIPPER_MANAGER',
+    'CARRIER_ADMIN',
+  ]);
+  for (const row of snapshot.users) {
+    const roleUpper = (row.role || '').toUpperCase();
+    if (!subUserRoles.has(roleUpper)) continue;
+    const emailLower = row.email.trim().toLowerCase();
+    const existing = adminStore.subUsers.find(
+      (s) => s.email.trim().toLowerCase() === emailLower
+    );
+    if (existing) {
+      existing.fullNameEn = row.full_name_en;
+      existing.fullNameAr = row.full_name_ar;
+      existing.phone = row.phone_e164;
+      existing.tenantSlug = row.tenant_slug;
+    } else {
+      const isShipperSide =
+        row.tenant_type === 'SHIPPER_ENTERPRISE' ||
+        roleUpper === 'WAREHOUSE_MANAGER' ||
+        roleUpper === 'WAREHOUSE_SUPERVISOR' ||
+        roleUpper === 'SHIPPER_MANAGER';
+      adminStore.subUsers.push({
+        id: row.id,
+        tenantSlug: row.tenant_slug,
+        portalKind: isShipperSide ? 'SHIPPER' : 'FLEET',
+        fullNameEn: row.full_name_en,
+        fullNameAr: row.full_name_ar,
+        email: row.email,
+        phone: row.phone_e164,
+        roleTitle: roleUpper,
+        status: row.is_active ? 'ACTIVE' : 'SUSPENDED',
+        ...(isShipperSide
+          ? {
+              shipperPermissions: {
+                shipments: 'WRITE',
+                warehouses: 'WRITE',
+                procurement: 'READ',
+                escrowFinance: roleUpper === 'ACCOUNTANT' ? 'APPROVE' : 'READ',
+                epodAudit: 'READ',
+              },
+            }
+          : {
+              fleetPermissions: {
+                fleet: 'WRITE',
+                loadsBidding: 'WRITE',
+                liveGps: 'READ',
+                epodDocs: 'WRITE',
+                payoutsQuickpay: roleUpper === 'ACCOUNTANT' ? 'APPROVE' : 'READ',
+              },
+            }),
+        lastActiveAt: new Date().toISOString(),
+      });
+    }
+  }
 }
 
 export function appendAdminAuditLog(entry: Omit<AdminAuditLogEntry, 'id' | 'timestamp'>): AdminAuditLogEntry {

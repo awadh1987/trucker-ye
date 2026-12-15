@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import hashlib
 import os
+import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from dotenv import load_dotenv
@@ -23,7 +25,19 @@ from apps.api_python.models import (
     Truck, TruckAvailabilityStatus, TruckType, User, UserRole
 )
 
-router = APIRouter(prefix="/v2/fleet", tags=["Fleet & Driver Registration"])
+router = APIRouter(prefix="/api/v2/fleet", tags=["Fleet & Driver Registration"])
+
+def _hash_random_password() -> str:
+    salt = secrets.token_hex(16)
+    derived = hashlib.scrypt(
+        secrets.token_urlsafe(24).encode("utf-8"),
+        salt=salt.encode("utf-8"),
+        n=16384,
+        r=8,
+        p=1,
+        dklen=64,
+    ).hex()
+    return f"scrypt${salt}${derived}"
 
 def _get_session_factory():
     url = os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./trucker_local.db")
@@ -64,7 +78,7 @@ async def list_registered_units():
                 "model": tr.make_model or tr.truck_type.value,
                 "type": tr.truck_type.value,
                 "driver": f"{drv.full_name_ar or drv.full_name_en} ({drv.phone_e164})" if drv else "Unassigned",
-                "license": prof.commercial_license_no if prof else "VERIFIED-YE",
+                "license": prof.heavy_license_number if prof else "VERIFIED-YE",
                 "rate": tr.daily_rental_rate_cents or 42000,
                 "status": tr.availability_status.value,
             })
@@ -83,14 +97,14 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
             await engine.dispose()
             raise HTTPException(status_code=400, detail="Truck plate number already registered.")
 
-        carrier = await db.scalar(select(Tenant).where(Tenant.tenant_type == TenantType.CARRIER).limit(1))
+        carrier = await db.scalar(select(Tenant).where(Tenant.tenant_type == TenantType.CARRIER_FLEET).limit(1))
         if not carrier:
             carrier = Tenant(
                 id=uuid.uuid4(),
                 slug="yemen-independent-fleet",
                 name_en="Yemen & GCC Independent Fleet",
                 name_ar="أسطول النقل المستقل - اليمن والخليج",
-                tenant_type=TenantType.CARRIER,
+                tenant_type=TenantType.CARRIER_FLEET,
                 default_currency=CurrencyCode.USD,
                 default_locale=LocaleCode.AR,
                 kyc_verified=True,
@@ -108,7 +122,7 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
                 tenant_id=carrier.id,
                 email=f"drv.{uuid.uuid4().hex[:8]}@trucker-ye.online",
                 phone_e164=clean_phone,
-                password_hash="otp_registered",
+                password_hash=_hash_random_password(),
                 full_name_en=payload.driver_name_en.strip() or payload.driver_name_ar.strip(),
                 full_name_ar=payload.driver_name_ar.strip(),
                 role=UserRole.DRIVER,
@@ -119,17 +133,25 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
             db.add(driver_user)
             await db.flush()
 
+            license_no = payload.license_number.strip().upper()
             db.add(DriverProfile(
+                id=uuid.uuid4(),
                 user_id=driver_user.id,
-                commercial_license_no=payload.license_number.strip().upper(),
-                license_issuing_country=payload.plate_country_iso2.upper(),
-                passport_or_national_id=payload.national_id_or_passport.strip() or None,
-                gcc_visa_eligible=payload.gcc_cross_border_approved,
-                is_available_for_dispatch=True,
+                national_id_number=payload.national_id_or_passport.strip() or f"NID-{license_no}",
+                heavy_license_number=license_no,
+                license_expiry_date=now + timedelta(days=730),
+                gcc_border_permit_valid=payload.gcc_cross_border_approved,
+                rating_avg=Decimal("5.00"),
+                completed_trips_count=0,
             ))
 
+        truck_type_aliases = {
+            "REEFER_53": TruckType.REEFER_CHILLED.value,
+            "CURTAINSIDE": TruckType.CURTAINSIDER.value,
+        }
+        normalized_truck_type = truck_type_aliases.get(payload.truck_type, payload.truck_type)
         try:
-            t_type = TruckType(payload.truck_type)
+            t_type = TruckType(normalized_truck_type)
         except ValueError:
             t_type = TruckType.FLATBED_12M
 
@@ -144,7 +166,7 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
             manufacture_year=2023,
             payload_capacity_kg=payload.payload_capacity_kg,
             cargo_volume_cbm=Decimal("68.0"),
-            has_reefer_unit=(t_type == TruckType.REEFER_53),
+            has_reefer_unit=(t_type in (TruckType.REEFER_CHILLED, TruckType.REEFER_FROZEN)),
             has_gps_tracker=True,
             gcc_cross_border_approved=payload.gcc_cross_border_approved,
             availability_status=TruckAvailabilityStatus.AVAILABLE_NOW,

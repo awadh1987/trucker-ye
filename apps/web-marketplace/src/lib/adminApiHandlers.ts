@@ -21,7 +21,12 @@ import {
   type TruckUnitSummary,
   type WarehouseHubRecord,
 } from '@trucker-os/shared-contracts';
-import { REGIONAL_HUBS, buildDefaultComplianceItems, getStore } from './mockStore';
+import {
+  REGIONAL_HUBS,
+  buildDefaultComplianceItems,
+  getStore,
+  syncMockStoreFromSqlite,
+} from './mockStore';
 import {
   appendAdminAuditLog,
   buildHybridRevenueLedgerBreakdown,
@@ -30,6 +35,7 @@ import {
   ensureTenantGovernance,
   getAdminStore,
   getRbacPermissionMatrix,
+  syncAdminStoreFromSqlite,
 } from './adminStore';
 import {
   requireFleetAdminAccess,
@@ -51,6 +57,8 @@ const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 export async function handleAdminGet(req: NextRequest, path: string[]): Promise<NextResponse> {
   const store = getStore();
   const adminStore = getAdminStore();
+  syncMockStoreFromSqlite(store);
+  syncAdminStoreFromSqlite(adminStore);
   const subRoute = path.slice(1).join('/');
 
   // =========================================================================

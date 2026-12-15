@@ -121,12 +121,17 @@ class UserRole(str, enum.Enum):
     """Role-based access control across white-label portals and mobile apps."""
 
     SUPER_ADMIN = "SUPER_ADMIN"
+    PLATFORM_OPS = "PLATFORM_OPS"
     FINANCE_CONTROLLER = "FINANCE_CONTROLLER"
     TENANT_ADMIN = "TENANT_ADMIN"
+    CARRIER_ADMIN = "CARRIER_ADMIN"
+    SHIPPER_ADMIN = "SHIPPER_ADMIN"
     DISPATCHER = "DISPATCHER"
     DRIVER = "DRIVER"
     SHIPPER_MANAGER = "SHIPPER_MANAGER"
     BROKER_AGENT = "BROKER_AGENT"
+    ACCOUNTANT = "ACCOUNTANT"
+    WAREHOUSE_MANAGER = "WAREHOUSE_MANAGER"
     WAREHOUSE_SUPERVISOR = "WAREHOUSE_SUPERVISOR"
     WAREHOUSE_SCANNER = "WAREHOUSE_SCANNER"
 
@@ -1364,6 +1369,14 @@ async def bootstrap_database(target_engine: AsyncEngine | None = None) -> None:
 
 
 from sqlalchemy import event, text as _sa_text
+from sqlalchemy.engine import Engine as _SaEngine
+
+
+@event.listens_for(_SaEngine, "connect")
+def _sqlite_register_geo_shims(dbapi_connection: Any, _connection_record: Any) -> None:
+    if hasattr(dbapi_connection, "create_function"):
+        dbapi_connection.create_function("AsBinary", 1, lambda x: x)
+        dbapi_connection.create_function("ST_GeogFromText", 1, lambda x: x)
 
 
 @event.listens_for(Base.metadata, "before_create")

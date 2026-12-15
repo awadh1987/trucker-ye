@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   DEFAULT_FX_RATES,
   MASTER_GEO_HUBS,
@@ -32,6 +33,15 @@ import {
 } from '@trucker-os/shared-contracts';
 import { hashPasswordScrypt } from './authSecurity';
 import { loadEnterpriseState } from './enterprisePersistence';
+import {
+  loadSqliteSnapshot,
+  mapDbCurrency,
+  mapDbLocale,
+  mapDbRoleToPortalRoles,
+  mapDbTenantTypeToPortal,
+  mapDbTruckTypeToPortal,
+  parseBrandingConfig,
+} from './sqlitePersistence';
 
 export interface StoredUser {
   id: string;
@@ -254,7 +264,7 @@ export function buildDefaultComplianceItems(params: {
   ];
 }
 
-interface MockStore {
+export interface MockStore {
   users: StoredUser[];
   tenants: TenantPublicProfile[];
   trucks: TruckUnitSummary[];
@@ -1279,6 +1289,7 @@ export function getStore(): MockStore {
 
     const persisted = loadEnterpriseState();
     const store = globalForStore.__truckerMockStoreV5;
+    syncMockStoreFromSqlite(store);
     if (persisted.partnerLeads.length > 0) {
       const seen = new Set(store.partnerLeads.map((l) => l.id));
       for (const lead of persisted.partnerLeads) {
@@ -1304,6 +1315,187 @@ export function getStore(): MockStore {
     }
   }
   return globalForStore.__truckerMockStoreV5!;
+}
+
+/**
+ * Hydrates and merges persisted records from SQLite (`trucker_prod.db` in read-only mode)
+ * into the in-memory store without exposing password hashes or overwriting runtime enterprise overlays.
+ */
+export function syncMockStoreFromSqlite(store: MockStore): void {
+  const snapshot = loadSqliteSnapshot();
+  if (!snapshot) return;
+
+  const persisted = loadEnterpriseState();
+
+  // 1. Merge tenants by slug
+  for (const row of snapshot.tenants) {
+    const slug = row.slug;
+    const portalType = mapDbTenantTypeToPortal(row.tenant_type, row.branding_config);
+    const initials = (row.name_en || slug).slice(0, 2).toUpperCase();
+    const { branding, dualRoleEnabled } = parseBrandingConfig(row.branding_config, initials);
+    const hasEnterpriseOverride = Boolean(persisted.tenants[slug]);
+    const existing = store.tenants.find((t) => t.slug === slug);
+
+    if (existing) {
+      if (!hasEnterpriseOverride) {
+        existing.name_en = row.name_en;
+        existing.name_ar = row.name_ar;
+        existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.branding = {
+          ...existing.branding,
+          ...branding,
+          commercial_reg_id:
+            row.commercial_registration_no ||
+            branding.commercial_reg_id ||
+            existing.branding?.commercial_reg_id,
+        };
+      }
+    } else {
+      store.tenants.push({
+        id: row.id,
+        slug,
+        tenant_type: portalType,
+        name_en: row.name_en,
+        name_ar: row.name_ar,
+        city_en: portalType === 'PLATFORM' ? 'Yemen & GCC' : 'Yemen',
+        city_ar: portalType === 'PLATFORM' ? 'اليمن والخليج' : 'اليمن',
+        country_iso2: 'YE',
+        kyc_verified: Boolean(row.kyc_verified),
+        rating: 4.9,
+        completed_trips: 0,
+        active_trucks_count: snapshot.trucks.filter((tr) => tr.carrier_slug === slug).length,
+        active_loads_count: 0,
+        corridors_en: ["Al Hudaydah ↔ Sana'a", 'Aden ↔ Al Wadeeah'],
+        corridors_ar: ['الحديدة ↔ صنعاء', 'عدن ↔ منفذ الوديعة'],
+        description_en: branding.tagline_en || `${row.name_en} — Verified Trucker OS Organization`,
+        description_ar: branding.tagline_ar || `${row.name_ar} — مؤسسة موثقة على منصة تراكر أُو إس`,
+        contact_phone: '+967736735733',
+        contact_email: `ops@${slug}.trucker-ye.online`,
+        dual_role_enabled: dualRoleEnabled,
+        branding: {
+          ...branding,
+          commercial_reg_id: row.commercial_registration_no || branding.commercial_reg_id,
+        },
+      });
+    }
+  }
+
+  // 2. Merge users by email (never exposes or copies DB password_hash)
+  for (const row of snapshot.users) {
+    const emailLower = row.email.trim().toLowerCase();
+    const existing = store.users.find((u) => u.email.trim().toLowerCase() === emailLower);
+    const portalTenant = store.tenants.find((t) => t.slug === row.tenant_slug);
+    const tenantType = portalTenant?.tenant_type || mapDbTenantTypeToPortal(row.tenant_type);
+    const { activeRole, availableRoles } = mapDbRoleToPortalRoles(row.role, tenantType);
+
+    if (existing) {
+      existing.full_name_en = row.full_name_en;
+      existing.full_name_ar = row.full_name_ar;
+      existing.phone = row.phone_e164;
+      existing.role = row.role;
+      existing.kyc_verified = Boolean(row.tenant_kyc_verified);
+    } else {
+      store.users.push({
+        id: row.id,
+        email: row.email,
+        phone: row.phone_e164,
+        full_name_ar: row.full_name_ar,
+        full_name_en: row.full_name_en,
+        role: row.role,
+        active_role: activeRole,
+        available_roles: availableRoles,
+        avatar_url: '',
+        bio_en: `${row.full_name_en} — ${row.tenant_name_en}`,
+        bio_ar: `${row.full_name_ar} — ${row.tenant_name_ar}`,
+        company_role_title: row.role,
+        tenant_id: row.tenant_id,
+        tenant_slug: row.tenant_slug,
+        tenant_name_en: row.tenant_name_en,
+        tenant_name_ar: row.tenant_name_ar,
+        tenant_type: tenantType,
+        linked_organizations: [
+          {
+            tenant_id: row.tenant_id,
+            slug: row.tenant_slug,
+            name_en: row.tenant_name_en,
+            name_ar: row.tenant_name_ar,
+            tenant_type: tenantType,
+            roles: availableRoles,
+          },
+        ],
+        currency: mapDbCurrency(row.preferred_currency),
+        payout_currency: mapDbCurrency(row.preferred_currency),
+        locale: mapDbLocale(row.preferred_locale),
+        whatsapp_verified: true,
+        two_factor_enabled: false,
+        two_factor_method: 'WHATSAPP_OTP',
+        notification_preferences: { in_app: true, whatsapp: true, email: true },
+        kyc_verified: Boolean(row.tenant_kyc_verified),
+        onboarding_completed: true,
+        password_hash: hashPasswordScrypt(crypto.randomBytes(24).toString('hex')),
+      });
+    }
+  }
+
+  // 3. Merge trucks by plate number
+  for (const row of snapshot.trucks) {
+    const plateUpper = row.plate_number.trim().toUpperCase();
+    const portalType = mapDbTruckTypeToPortal(row.truck_type);
+    const driverDisplay = row.driver_name_ar || row.driver_name_en
+      ? `${row.driver_name_ar || row.driver_name_en}${row.driver_phone ? ` (${row.driver_phone})` : ''}`
+      : 'Unassigned';
+    const existing = store.trucks.find((tr) => tr.plate.trim().toUpperCase() === plateUpper);
+
+    if (existing) {
+      existing.model = row.make_model || existing.model;
+      existing.type = portalType;
+      existing.driver = driverDisplay;
+      existing.license = row.license_number || existing.license;
+      existing.rate = Number(row.daily_rental_rate_cents) || existing.rate;
+      existing.perKmRateCents = Number(row.per_km_rate_cents) || existing.perKmRateCents;
+      existing.payloadKg = Number(row.payload_capacity_kg) || existing.payloadKg;
+      existing.status = row.availability_status || existing.status;
+      existing.carrier_slug = row.carrier_slug;
+      existing.carrier_name_en = row.carrier_name_en;
+      existing.carrier_name_ar = row.carrier_name_ar;
+      existing.gcc_cross_border_approved = Boolean(row.gcc_cross_border_approved);
+      existing.has_reefer_unit = Boolean(row.has_reefer_unit);
+      if (row.current_latitude != null) existing.latitude = Number(row.current_latitude);
+      if (row.current_longitude != null) existing.longitude = Number(row.current_longitude);
+      if (row.last_gps_ping_at) existing.lastPingAt = row.last_gps_ping_at;
+    } else {
+      const hasReefer = Boolean(row.has_reefer_unit);
+      const gccApproved = Boolean(row.gcc_cross_border_approved);
+      store.trucks.push({
+        id: row.id,
+        slug: normalizeSlug(plateUpper),
+        plate: plateUpper,
+        model: row.make_model,
+        type: portalType,
+        driver: driverDisplay,
+        license: row.license_number || 'VERIFIED-YE',
+        rate: Number(row.daily_rental_rate_cents) || 45000,
+        perKmRateCents: Number(row.per_km_rate_cents) || 225,
+        payloadKg: Number(row.payload_capacity_kg) || 30000,
+        status: row.availability_status || 'AVAILABLE_NOW',
+        city_en: row.plate_country_iso2 === 'SA' ? 'Riyadh' : row.plate_country_iso2 === 'OM' ? 'Salalah' : "Sana'a",
+        city_ar: row.plate_country_iso2 === 'SA' ? 'الرياض' : row.plate_country_iso2 === 'OM' ? 'صلالة' : 'صنعاء',
+        corridorLabelEn: `${row.carrier_name_en} Corridor`,
+        corridorLabelAr: `ممر ${row.carrier_name_ar}`,
+        carrier_slug: row.carrier_slug,
+        carrier_name_en: row.carrier_name_en,
+        carrier_name_ar: row.carrier_name_ar,
+        gcc_cross_border_approved: gccApproved,
+        has_reefer_unit: hasReefer,
+        trailerSpec: hasReefer ? '53ft ThermoKing Tri-Axle Reefer' : '12m Tri-Axle Reinforced Trailer',
+        complianceItems: buildDefaultComplianceItems({ gccApproved, hasReefer }),
+        lastPingAt: row.last_gps_ping_at || new Date().toISOString(),
+        imageUrl: '/images/hero_yemen_gcc_corridor.jpg',
+        latitude: row.current_latitude != null ? Number(row.current_latitude) : 15.3694,
+        longitude: row.current_longitude != null ? Number(row.current_longitude) : 44.191,
+      });
+    }
+  }
 }
 
 export function sanitizeUser(u: StoredUser): UserSession {

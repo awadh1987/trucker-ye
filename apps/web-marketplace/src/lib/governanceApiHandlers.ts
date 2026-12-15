@@ -48,7 +48,7 @@ import {
   renderBrandedEmailTemplate,
   triggerAutoReplyRule,
 } from './governanceStore';
-import { getStore, type StoredUser } from './mockStore';
+import { getStore, syncMockStoreFromSqlite, type StoredUser } from './mockStore';
 import { findShipmentByAnyIdentifier, recordAuditEvent } from './operationsEngine';
 
 function isPlatformOrSuperAdmin(user: StoredUser | null): boolean {
@@ -113,6 +113,7 @@ export async function handleGovernanceGet(req: NextRequest, path: string[]): Pro
   const sub = path.slice(1).join('/');
   const user = getRequestUser(req);
   const store = getStore();
+  syncMockStoreFromSqlite(store);
   const gov = getGovernanceStore();
   const comms = getCommsStore();
 

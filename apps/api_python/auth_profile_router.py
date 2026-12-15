@@ -200,7 +200,7 @@ def _user_dict(u: User, tenant: Tenant | None = None) -> dict[str, Any]:
     available = extras.get(
         "available_roles",
         ["CARRIER", "SHIPPER", "BROKER"]
-        if tenant and tenant.tenant_type == TenantType.HYBRID
+        if tenant and tenant.tenant_type == TenantType.FREIGHT_BROKER
         else [default_active],
     )
     active_role = extras.get("active_role", default_active)
@@ -213,7 +213,7 @@ def _user_dict(u: User, tenant: Tenant | None = None) -> dict[str, Any]:
         "role": u.role.value,
         "active_role": active_role,
         "available_roles": available,
-        "avatar_url": u.avatar_url or "",
+        "avatar_url": getattr(u, "avatar_url", None) or extras.get("avatar_url", ""),
         "bio_en": extras.get("bio_en", ""),
         "bio_ar": extras.get("bio_ar", ""),
         "company_role_title": extras.get("company_role_title", ""),
@@ -635,28 +635,28 @@ async def register_user(p: RegisterReq):
 
         if p.track == "TRUCKER":
             t_type, u_role, active_role, avail_roles = (
-                TenantType.CARRIER,
+                TenantType.CARRIER_FLEET,
                 UserRole.DRIVER,
                 "DRIVER",
                 ["DRIVER", "CARRIER"],
             )
         elif p.track == "FLEET":
             t_type, u_role, active_role, avail_roles = (
-                TenantType.CARRIER,
+                TenantType.CARRIER_FLEET,
                 UserRole.CARRIER_ADMIN,
                 "CARRIER",
                 ["CARRIER", "DRIVER"],
             )
         elif p.track == "HYBRID":
             t_type, u_role, active_role, avail_roles = (
-                TenantType.HYBRID,
+                TenantType.FREIGHT_BROKER,
                 UserRole.BROKER_AGENT,
                 "CARRIER",
                 ["CARRIER", "SHIPPER", "BROKER"],
             )
         else:
             t_type, u_role, active_role, avail_roles = (
-                TenantType.SHIPPER,
+                TenantType.SHIPPER_ENTERPRISE,
                 UserRole.SHIPPER_ADMIN,
                 "SHIPPER",
                 ["SHIPPER"],
@@ -916,8 +916,10 @@ async def upload_profile_avatar(
     async with sf() as db:
         u = await db.scalar(select(User).where(User.id == uuid.UUID(uid)))
         if u:
-            u.avatar_url = avatar_url
-            await db.commit()
+            _USER_EXTRAS.setdefault(uid, {})["avatar_url"] = avatar_url
+            if hasattr(u, "avatar_url"):
+                u.avatar_url = avatar_url
+                await db.commit()
             tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
             ud = _user_dict(u, tenant)
         else:

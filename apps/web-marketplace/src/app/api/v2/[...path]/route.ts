@@ -67,6 +67,7 @@ import {
   REGIONAL_HUBS,
   resolveRedirectPathForRole,
   sanitizeUser,
+  syncMockStoreFromSqlite,
   type StoredUser,
 } from '@/lib/mockStore';
 import {
@@ -195,6 +196,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
   const { path } = await context.params;
   const route = path.join('/');
   const store = getStore();
+  syncMockStoreFromSqlite(store);
 
   // Phase 5: Role-Enforced Multi-Tier Admin APIs (Fleet, Shipper, Platform, Super Admin)
   if (path[0] === 'admin') {
