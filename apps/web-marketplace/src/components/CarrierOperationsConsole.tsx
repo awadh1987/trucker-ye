@@ -51,6 +51,7 @@ import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { LiveControlTowerPanel } from './LiveControlTowerPanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
+import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 
 type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'EARNINGS' | 'RECORDS';
 
@@ -1285,6 +1286,7 @@ export function CarrierOperationsConsole() {
       {/* TAB 4: EARNINGS, 40% FUEL ADVANCE & 48H QUICKPAY (WHATSAPP 2FA PROTECTED) */}
       {activeTab === 'EARNINGS' && (
         <section className="space-y-6">
+          <AccountingEscrowLedgerPanel mode="CARRIER" />
           {!user && (
             <div className="lightable-card rounded-2xl p-4 border-amber-500/40 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2">

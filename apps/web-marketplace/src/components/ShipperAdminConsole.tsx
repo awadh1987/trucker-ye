@@ -39,6 +39,7 @@ import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
+import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 
 interface ShipperOverviewPayload {
   tenantSlug: string;
@@ -1156,6 +1157,8 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
 
       {/* TAB 4: ESCROW WALLET & CORRIDOR COST ANALYTICS */}
       {tab === 'finance' && (
+        <div className="space-y-6">
+        <AccountingEscrowLedgerPanel mode="SHIPPER" />
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="lg:col-span-2 space-y-6">
             <div className="theme-card rounded-2xl p-5 space-y-4">
@@ -1266,6 +1269,7 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                 : t('Deposit & Post Balanced Journal', 'إيداع وترحيل القيد المتوازن')}
             </button>
           </form>
+        </div>
         </div>
       )}
       {tab === 'billing' && (

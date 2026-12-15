@@ -49,8 +49,9 @@ import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { LiveControlTowerPanel } from './LiveControlTowerPanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
+import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 
-type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'RECORDS';
+type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'ESCROW_LEDGER' | 'AI_OPS' | 'RECORDS';
 
 const UOM_OPTIONS: ShipmentSkuItem['uom'][] = [
   'PALLET',
@@ -129,9 +130,9 @@ export function ShipperOperationsConsole() {
 
   const isHybridDualClient = Boolean(
     user &&
-      (user.tenant_type === 'HYBRID' ||
-        ((user.available_roles?.includes('SHIPPER') || user.available_roles?.includes('BROKER')) &&
-          user.available_roles?.includes('CARRIER')))
+    (user.tenant_type === 'HYBRID' ||
+      ((user.available_roles?.includes('SHIPPER') || user.available_roles?.includes('BROKER')) &&
+        user.available_roles?.includes('CARRIER')))
   );
 
   const loadWorkspace = useCallback(async () => {
@@ -404,9 +405,9 @@ export function ShipperOperationsConsole() {
         text:
           decision === 'AWARD'
             ? t(
-                `Awarded shipment to ${bid.carrierNameEn}. You can now fund escrow in 1 click.`,
-                `تم ترسية الشحنة على ${bid.carrierNameAr}. يمكنك الآن تمويل الضمان بنقرة واحدة.`
-              )
+              `Awarded shipment to ${bid.carrierNameEn}. You can now fund escrow in 1 click.`,
+              `تم ترسية الشحنة على ${bid.carrierNameAr}. يمكنك الآن تمويل الضمان بنقرة واحدة.`
+            )
             : decision === 'COUNTER'
               ? t('Counter-offer sent to carrier.', 'تم إرسال السعر المقابل إلى الناقل.')
               : t('Carrier bid declined.', 'تم رفض عرض الناقل.'),
@@ -513,6 +514,11 @@ export function ShipperOperationsConsole() {
           icon: <Boxes className="w-4 h-4" />,
         },
         {
+          id: 'ESCROW_LEDGER',
+          label: t('Escrow & Ledger', 'الضمان والدفتر المحاسبي'),
+          icon: <Wallet className="w-4 h-4" />,
+        },
+        {
           id: 'AI_OPS',
           label: t('AI Concierge (Nova/Sentinel)', 'المساعد الذكي نوفا'),
           icon: <Bot className="w-4 h-4" />,
@@ -555,1042 +561,1040 @@ export function ShipperOperationsConsole() {
       <div className="space-y-6">
         <OnboardingChecklistBanner />
 
-      {/* HYBRID Dual-Client Awareness Bar */}
-      {isHybridDualClient && (
-        <div className="lightable-card rounded-2xl p-4 border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5 text-xs">
-            <div className="font-bold text-emerald-500 flex items-center gap-1.5">
-              <ArrowLeftRight className="w-4 h-4 shrink-0" />
-              <span>
+        {/* HYBRID Dual-Client Awareness Bar */}
+        {isHybridDualClient && (
+          <div className="lightable-card rounded-2xl p-4 border-emerald-500/40 flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-0.5 text-xs">
+              <div className="font-bold text-emerald-500 flex items-center gap-1.5">
+                <ArrowLeftRight className="w-4 h-4 shrink-0" />
+                <span>
+                  {t(
+                    'HYBRID DUAL-CLIENT ACCOUNT · Acting as Shipper-Client of Carriers',
+                    'حساب هجين ثنائي الدور · تعمل حالياً كشاحن (عميل للناقلين)'
+                  )}
+                </span>
+              </div>
+              <p className="theme-muted">
                 {t(
-                  'HYBRID DUAL-CLIENT ACCOUNT · Acting as Shipper-Client of Carriers',
-                  'حساب هجين ثنائي الدور · تعمل حالياً كشاحن (عميل للناقلين)'
-                )}
-              </span>
-            </div>
-            <p className="theme-muted">
-              {t(
-                `${shipments.length} corridor loads active · ${rentals.filter((r) => r.status === 'PENDING_CARRIER').length} incoming carrier truck rental requests awaiting fleet dispatch.`,
-                `${shipments.length} شحنات نشطة · ${rentals.filter((r) => r.status === 'PENDING_CARRIER').length} طلبات تأجير شاحنات واردة بانتظار أسطولك.`
-              )}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void handleSwitchToCarrierPortal()}
-            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Truck className="w-4 h-4 shrink-0" />
-            <span>{t('Switch to Carrier / Fleet Portal', 'التبديل لبوابة الناقل والأسطول')}</span>
-          </button>
-        </div>
-      )}
-
-      {/* Portal Header & Top KPIs */}
-      <section className="lightable-card rounded-2xl p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-mono font-bold text-amber-500">
-              {t('SHIPPER-AS-CLIENT WORKSPACE', 'بوابة الشاحن والتاجر (عميل للناقلين)')} ·{' '}
-              {user?.tenant_slug ? `/${user.tenant_slug}/loads` : '/shipper-portal'}
-            </div>
-            <h1 className="text-2xl sm:text-3xl font-extrabold">
-              {t('Shipper & Trader Operations Portal', 'بوابة عمليات الشاحنين والتجار')}
-            </h1>
-            <p className="text-xs sm:text-sm theme-muted max-w-2xl">
-              {t(
-                'Publish corridor loads with SKU manifests, rent trucks directly, award carrier bids, fund milestone escrow in 1 click, and inspect live GPS + ePOD proof of delivery.',
-                'انشر الشحنات مع تفاصيل SKU، استأجر الشاحنات مباشرة، قم بترسية عروض الناقلين، موّل الضمان المالي بنقرة واحدة، وتابع GPS وإثبات التسليم ePOD.'
-              )}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setActiveTab('PUBLISH')}
-              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <PlusCircle className="w-4 h-4 shrink-0" />
-              <span>{t('Publish Shipment', 'نشر شحنة جديدة')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void loadWorkspace()}
-              aria-label={t('Refresh portal', 'تحديث البوابة')}
-              className="p-2.5 rounded-xl border theme-surface hover:border-amber-500/60 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
-        </div>
-
-        {/* Clean 4-Metric Operational Bar */}
-        <div className="pt-4 border-t border-[var(--border-subtle)] grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-          <div>
-            <div className="theme-muted">{t('Corridor Shipments', 'الشحنات النشطة')}</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums mt-0.5">
-              {shipments.length}
-            </div>
-          </div>
-          <div>
-            <div className="theme-muted">{t('Escrow Funded (GAAP)', 'شحنات بضمان ممول')}</div>
-            <div className="text-xl font-extrabold font-mono text-emerald-500 tabular-nums mt-0.5">
-              {escrowFundedCount}
-            </div>
-          </div>
-          <div>
-            <div className="theme-muted">{t('Open Carrier Bids', 'عروض الناقلين المفتوحة')}</div>
-            <div className="text-xl font-extrabold font-mono text-amber-500 tabular-nums mt-0.5">
-              {openBidsCount}
-            </div>
-          </div>
-          <div>
-            <div className="theme-muted">{t('Direct Truck Rentals', 'تأجير الشاحنات المباشر')}</div>
-            <div className="text-xl font-extrabold font-mono tabular-nums mt-0.5">
-              {rentals.length}
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {feedback && (
-        <div
-          className={`p-4 rounded-xl text-xs font-semibold flex items-center gap-2 ${
-            feedback.kind === 'ok'
-              ? 'bg-emerald-500/15 text-emerald-500'
-              : 'bg-rose-500/15 text-rose-500'
-          }`}
-        >
-          {feedback.kind === 'ok' ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          ) : (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
-
-      {/* TAB 1: MY SHIPMENTS & 1-CLICK ESCROW */}
-      {activeTab === 'SHIPMENTS' && (
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap gap-2">
-              {(
-                [
-                  { id: 'ALL', en: 'All', ar: 'الكل' },
-                  { id: 'OPEN', en: 'Open / Bidding', ar: 'مفتوحة / عروض' },
-                  { id: 'ACTIVE', en: 'Escrow & In Transit', ar: 'بالضمان / في الطريق' },
-                  { id: 'DELIVERED', en: 'Delivered / Settled', ar: 'تم التسليم / مسوّاة' },
-                ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setStatusFilter(f.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                    statusFilter === f.id
-                      ? 'bg-amber-500 text-slate-950 font-bold'
-                      : 'border theme-surface theme-muted'
-                  }`}
-                >
-                  {t(f.en, f.ar)}
-                </button>
-              ))}
-            </div>
-            <input
-              type="search"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={t('Filter by ref, route, or cargo...', 'بحث بالمرجع أو المسار أو البضاعة...')}
-              className="theme-input rounded-xl px-3.5 py-2 text-xs w-full sm:w-64"
-            />
-          </div>
-
-          <div className="space-y-3">
-            {filteredShipments.map((sh) => {
-              const escrowFunded =
-                sh.escrowStatus === 'FUNDED' ||
-                sh.escrowStatus === 'FUEL_ADVANCE_DISBURSED' ||
-                sh.escrowStatus === 'RELEASED_SETTLED';
-              const canConfirmDelivery =
-                !sh.deliveryConfirmedByShipper &&
-                ['AT_DELIVERY', 'DELIVERED'].includes(sh.status);
-
-              return (
-                <article
-                  key={sh.id}
-                  className="lightable-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono font-bold text-amber-500" dir="ltr">
-                        {sh.ref}
-                      </span>
-                      <span className="theme-muted">·</span>
-                      <span className="font-mono font-semibold">{sh.status}</span>
-                      <span className="theme-muted">·</span>
-                      <span className="theme-muted">{sh.bookingMode || 'PUBLIC_BID'}</span>
-                      <span className="theme-muted">·</span>
-                      <span
-                        className={`font-semibold ${
-                          escrowFunded ? 'text-emerald-500' : 'text-amber-500'
-                        }`}
-                      >
-                        {escrowFunded
-                          ? t(`Escrow: ${sh.escrowStatus}`, `الضمان: ${sh.escrowStatus}`)
-                          : t('Escrow Pending Funding', 'بانتظار تمويل الضمان')}
-                      </span>
-                    </div>
-
-                    <h3 className="font-bold text-base truncate">
-                      {t(sh.titleEn, sh.titleAr)}
-                    </h3>
-
-                    <div className="text-xs theme-muted flex flex-wrap items-center gap-x-2 gap-y-1">
-                      <span>{t(sh.route, sh.routeAr || sh.route)}</span>
-                      <span>·</span>
-                      <span className="font-mono tabular-nums" dir="ltr">
-                        {((sh.cargoWeightKg || 24000) / 1000).toFixed(1)}t
-                      </span>
-                      <span>·</span>
-                      <span>
-                        {sh.bids} {t('bids', 'عروض')}
-                      </span>
-                      {sh.assignedCarrierNameEn && (
-                        <>
-                          <span>·</span>
-                          <span className="text-[var(--text-primary)] font-semibold">
-                            {t(
-                              sh.assignedCarrierNameEn,
-                              sh.assignedCarrierNameAr || sh.assignedCarrierNameEn
-                            )}
-                            {sh.assignedTruckPlate ? ` (${sh.assignedTruckPlate})` : ''}
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2.5 shrink-0">
-                    <div className="text-start lg:text-end">
-                      <div className="font-mono text-lg font-extrabold text-amber-500 tabular-nums">
-                        {formatMoney(sh.rate)}
-                      </div>
-                      <div className="text-[11px] font-mono theme-muted tabular-nums" dir="ltr">
-                        {sh.trackingToken || sh.slug}
-                      </div>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2">
-                      {!escrowFunded && (
-                        <button
-                          type="button"
-                          disabled={busyId === sh.id}
-                          onClick={() => void handleFundEscrow(sh)}
-                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                          <span>
-                            {busyId === sh.id
-                              ? t('Funding...', 'جاري التمويل...')
-                              : t('1-Click Fund Escrow', 'تمويل الضمان الآن')}
-                          </span>
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setPaymentModalOp({ id: sh.id, ref: sh.ref })}
-                        className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Wallet className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t('Pay / Hold / Close', 'الدفع / التجميد / الإغلاق')}</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setDocModalOpId(sh.id)}
-                        className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t('eBOL / Bill / Receipt', 'البوليصة / الفاتورة')}</span>
-                      </button>
-
-                      {canConfirmDelivery && (
-                        <button
-                          type="button"
-                          disabled={busyId === sh.id}
-                          onClick={() => void handleConfirmDelivery(sh)}
-                          className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>{t('Confirm Delivery', 'تأكيد الاستلام')}</span>
-                        </button>
-                      )}
-
-                      <Link
-                        href={`/shipments/${sh.id}`}
-                        className="px-3 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1"
-                      >
-                        <span>{t('GPS & ePOD', 'GPS و ePOD')}</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </Link>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleCopyTrack(sh)}
-                        className="px-2.5 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5 text-amber-500" />
-                        <span>
-                          {copiedId === sh.id
-                            ? t('Copied', 'نُسخ')
-                            : t('Share Track', 'مشاركة التتبع')}
-                        </span>
-                      </button>
-                    </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* TAB 2: PUBLISH NEW SHIPMENT WITH HUBS, BOOKING MODE & SKU/UOM */}
-      {activeTab === 'PUBLISH' && (
-        <form
-          onSubmit={handlePublishShipment}
-          className="lightable-card rounded-2xl p-6 space-y-6"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-lg font-bold flex items-center gap-2">
-                <PlusCircle className="w-5 h-5 text-amber-500" />
-                <span>{t('Publish Commercial Corridor Shipment', 'نشر شحنة تجارية على الممر')}</span>
-              </h2>
-              <p className="text-xs theme-muted mt-0.5">
-                {t(
-                  'Origin & destination hub geofences (0.5 mi) and integer USD-cent contract ledger are created automatically.',
-                  'يتم إنشاء السياج الجغرافي للمصدر والوجهة (0.5 ميل) وحساب العقد بالسنت الصحيح تلقائياً.'
+                  `${shipments.length} corridor loads active · ${rentals.filter((r) => r.status === 'PENDING_CARRIER').length} incoming carrier truck rental requests awaiting fleet dispatch.`,
+                  `${shipments.length} شحنات نشطة · ${rentals.filter((r) => r.status === 'PENDING_CARRIER').length} طلبات تأجير شاحنات واردة بانتظار أسطولك.`
                 )}
               </p>
             </div>
-            <div className="font-mono text-xs text-amber-500 font-bold tabular-nums">
-              ~{estimatedDistanceKm} km {t('corridor', 'مسافة الممر')}
-            </div>
+            <button
+              type="button"
+              onClick={() => void handleSwitchToCarrierPortal()}
+              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Truck className="w-4 h-4 shrink-0" />
+              <span>{t('Switch to Carrier / Fleet Portal', 'التبديل لبوابة الناقل والأسطول')}</span>
+            </button>
           </div>
+        )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-            <label className="space-y-1.5">
-              <span className="font-semibold block">
-                {t('Cargo Title (English) *', 'وصف الشحنة (إنجليزي) *')}
-              </span>
-              <input
-                required
-                value={pubTitleEn}
-                onChange={(e) => setPubTitleEn(e.target.value)}
-                placeholder="e.g. 24 Pallets Enriched Wheat Flour"
-                className="theme-input w-full rounded-xl px-3.5 py-2.5"
-              />
-            </label>
-
-            <label className="space-y-1.5">
-              <span className="font-semibold block">
-                {t('Cargo Title (Arabic)', 'وصف الشحنة (عربي)')}
-              </span>
-              <input
-                value={pubTitleAr}
-                onChange={(e) => setPubTitleAr(e.target.value)}
-                placeholder="مثال: 24 طبلية دقيق قمح مدعم"
-                dir="rtl"
-                className="theme-input w-full rounded-xl px-3.5 py-2.5"
-              />
-            </label>
-
-            <div>
-              <HubSearchCombobox
-                value={originHubCode}
-                onChange={(code) => {
-                  if (code) setOriginHubCode(code);
-                }}
-                locale={locale}
-                label={t('Origin Hub & Pickup Geofence (104 Yemen & GCC Hubs)', 'مركز التحميل والسياج الجغرافي (104 محور)')}
-              />
+        {/* Portal Header & Top KPIs */}
+        <section className="lightable-card rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-mono font-bold text-amber-500">
+                {t('SHIPPER-AS-CLIENT WORKSPACE', 'بوابة الشاحن والتاجر (عميل للناقلين)')} ·{' '}
+                {user?.tenant_slug ? `/${user.tenant_slug}/loads` : '/shipper-portal'}
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold">
+                {t('Shipper & Trader Operations Portal', 'بوابة عمليات الشاحنين والتجار')}
+              </h1>
+              <p className="text-xs sm:text-sm theme-muted max-w-2xl">
+                {t(
+                  'Publish corridor loads with SKU manifests, rent trucks directly, award carrier bids, fund milestone escrow in 1 click, and inspect live GPS + ePOD proof of delivery.',
+                  'انشر الشحنات مع تفاصيل SKU، استأجر الشاحنات مباشرة، قم بترسية عروض الناقلين، موّل الضمان المالي بنقرة واحدة، وتابع GPS وإثبات التسليم ePOD.'
+                )}
+              </p>
             </div>
 
-            <div>
-              <HubSearchCombobox
-                value={destHubCode}
-                onChange={(code) => {
-                  if (code) setDestHubCode(code);
-                }}
-                locale={locale}
-                label={t('Destination Hub & Delivery Geofence (104 Yemen & GCC Hubs)', 'مركز التسليم والسياج الجغرافي (104 محور)')}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-            <label className="space-y-1.5">
-              <span className="font-semibold block">{t('Booking Mode', 'نمط الحجز')}</span>
-              <select
-                value={bookingMode}
-                onChange={(e) => setBookingMode(e.target.value as BookingMode)}
-                className="theme-input w-full rounded-xl px-3 py-2.5"
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('PUBLISH')}
+                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
               >
-                <option value="PUBLIC_BID">
-                  {t('Public Marketplace Bidding', 'مزايدة في السوق المفتوح')}
-                </option>
-                <option value="MANAGED_RATE">
-                  {t('Managed Rate (Instant Book)', 'سعر ثابت (حجز فوري للناقل)')}
-                </option>
-                <option value="DIRECT_RENTAL">
-                  {t('Direct Truck Charter', 'تأجير شاحنة مباشرة')}
-                </option>
-              </select>
-            </label>
-
-            <div className="min-w-0">
-              <EquipmentSelect
-                value={equipmentType}
-                onChange={(code) => setEquipmentType(code)}
-                locale={locale}
-                label={t('Equipment Type (22 Classes)', 'نوع الشاحنة المطلوبة (22 نوعاً)')}
-                compact
-              />
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <span>{t('Publish Shipment', 'نشر شحنة جديدة')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadWorkspace()}
+                aria-label={t('Refresh portal', 'تحديث البوابة')}
+                className="p-2.5 rounded-xl border theme-surface hover:border-amber-500/60 cursor-pointer"
+              >
+                <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              </button>
             </div>
-
-            <label className="space-y-1.5">
-              <span className="font-semibold block">{t('Total Weight (kg)', 'الوزن الإجمالي (كجم)')}</span>
-              <input
-                type="number"
-                min={500}
-                value={cargoWeightKg}
-                onChange={(e) => setCargoWeightKg(e.target.value)}
-                className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
-                dir="ltr"
-              />
-            </label>
-
-            <label className="space-y-1.5">
-              <span className="font-semibold block">
-                {t(`Target Rate (${currencySpec.symbolEn})`, `السعر المستهدف (${currencySpec.symbolAr})`)}
-              </span>
-              <input
-                type="number"
-                min={1}
-                step="any"
-                value={targetRateDisplay}
-                onChange={(e) => setTargetRateDisplay(e.target.value)}
-                className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
-                dir="ltr"
-              />
-            </label>
           </div>
 
-          {/* Urgency & Cold-Chain Control */}
-          <div className="flex flex-wrap items-center gap-6 text-xs pt-2">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold theme-muted">{t('Urgency:', 'الأولوية:')}</span>
-              {(['STANDARD', 'URGENT', 'CRITICAL'] as UrgencyLevel[]).map((u) => (
-                <button
-                  key={u}
-                  type="button"
-                  onClick={() => setUrgency(u)}
-                  className={`px-3 py-1 rounded-lg font-bold cursor-pointer ${
-                    urgency === u
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'border theme-surface theme-muted'
-                  }`}
-                >
-                  {u}
-                </button>
-              ))}
+          {/* Clean 4-Metric Operational Bar */}
+          <div className="pt-4 border-t border-[var(--border-subtle)] grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+            <div>
+              <div className="theme-muted">{t('Corridor Shipments', 'الشحنات النشطة')}</div>
+              <div className="text-xl font-extrabold font-mono tabular-nums mt-0.5">
+                {shipments.length}
+              </div>
+            </div>
+            <div>
+              <div className="theme-muted">{t('Escrow Funded (GAAP)', 'شحنات بضمان ممول')}</div>
+              <div className="text-xl font-extrabold font-mono text-emerald-500 tabular-nums mt-0.5">
+                {escrowFundedCount}
+              </div>
+            </div>
+            <div>
+              <div className="theme-muted">{t('Open Carrier Bids', 'عروض الناقلين المفتوحة')}</div>
+              <div className="text-xl font-extrabold font-mono text-amber-500 tabular-nums mt-0.5">
+                {openBidsCount}
+              </div>
+            </div>
+            <div>
+              <div className="theme-muted">{t('Direct Truck Rentals', 'تأجير الشاحنات المباشر')}</div>
+              <div className="text-xl font-extrabold font-mono tabular-nums mt-0.5">
+                {rentals.length}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {feedback && (
+          <div
+            className={`p-4 rounded-xl text-xs font-semibold flex items-center gap-2 ${feedback.kind === 'ok'
+                ? 'bg-emerald-500/15 text-emerald-500'
+                : 'bg-rose-500/15 text-rose-500'
+              }`}
+          >
+            {feedback.kind === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+        )}
+
+        {/* TAB 1: MY SHIPMENTS & 1-CLICK ESCROW */}
+        {activeTab === 'SHIPMENTS' && (
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap gap-2">
+                {(
+                  [
+                    { id: 'ALL', en: 'All', ar: 'الكل' },
+                    { id: 'OPEN', en: 'Open / Bidding', ar: 'مفتوحة / عروض' },
+                    { id: 'ACTIVE', en: 'Escrow & In Transit', ar: 'بالضمان / في الطريق' },
+                    { id: 'DELIVERED', en: 'Delivered / Settled', ar: 'تم التسليم / مسوّاة' },
+                  ] as const
+                ).map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    onClick={() => setStatusFilter(f.id)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer ${statusFilter === f.id
+                        ? 'bg-amber-500 text-slate-950 font-bold'
+                        : 'border theme-surface theme-muted'
+                      }`}
+                  >
+                    {t(f.en, f.ar)}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="search"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder={t('Filter by ref, route, or cargo...', 'بحث بالمرجع أو المسار أو البضاعة...')}
+                className="theme-input rounded-xl px-3.5 py-2 text-xs w-full sm:w-64"
+              />
             </div>
 
-            <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
-              <input
-                type="checkbox"
-                checked={requiresTemp}
-                onChange={(e) => setRequiresTemp(e.target.checked)}
-                className="w-4 h-4 accent-amber-500"
-              />
-              <Thermometer className="w-4 h-4 text-sky-400" />
-              <span>{t('Cold-Chain Temperature Control', 'تبريد ومراقبة حرارة')}</span>
-            </label>
+            <div className="space-y-3">
+              {filteredShipments.map((sh) => {
+                const escrowFunded =
+                  sh.escrowStatus === 'FUNDED' ||
+                  sh.escrowStatus === 'FUEL_ADVANCE_DISBURSED' ||
+                  sh.escrowStatus === 'RELEASED_SETTLED';
+                const canConfirmDelivery =
+                  !sh.deliveryConfirmedByShipper &&
+                  ['AT_DELIVERY', 'DELIVERED'].includes(sh.status);
 
-            {requiresTemp && (
-              <label className="inline-flex items-center gap-2">
-                <span className="theme-muted">{t('Target °C:', 'الدرجة المستهدفة °م:')}</span>
+                return (
+                  <article
+                    key={sh.id}
+                    className="lightable-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-mono font-bold text-amber-500" dir="ltr">
+                          {sh.ref}
+                        </span>
+                        <span className="theme-muted">·</span>
+                        <span className="font-mono font-semibold">{sh.status}</span>
+                        <span className="theme-muted">·</span>
+                        <span className="theme-muted">{sh.bookingMode || 'PUBLIC_BID'}</span>
+                        <span className="theme-muted">·</span>
+                        <span
+                          className={`font-semibold ${escrowFunded ? 'text-emerald-500' : 'text-amber-500'
+                            }`}
+                        >
+                          {escrowFunded
+                            ? t(`Escrow: ${sh.escrowStatus}`, `الضمان: ${sh.escrowStatus}`)
+                            : t('Escrow Pending Funding', 'بانتظار تمويل الضمان')}
+                        </span>
+                      </div>
+
+                      <h3 className="font-bold text-base truncate">
+                        {t(sh.titleEn, sh.titleAr)}
+                      </h3>
+
+                      <div className="text-xs theme-muted flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>{t(sh.route, sh.routeAr || sh.route)}</span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums" dir="ltr">
+                          {((sh.cargoWeightKg || 24000) / 1000).toFixed(1)}t
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {sh.bids} {t('bids', 'عروض')}
+                        </span>
+                        {sh.assignedCarrierNameEn && (
+                          <>
+                            <span>·</span>
+                            <span className="text-[var(--text-primary)] font-semibold">
+                              {t(
+                                sh.assignedCarrierNameEn,
+                                sh.assignedCarrierNameAr || sh.assignedCarrierNameEn
+                              )}
+                              {sh.assignedTruckPlate ? ` (${sh.assignedTruckPlate})` : ''}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2.5 shrink-0">
+                      <div className="text-start lg:text-end">
+                        <div className="font-mono text-lg font-extrabold text-amber-500 tabular-nums">
+                          {formatMoney(sh.rate)}
+                        </div>
+                        <div className="text-[11px] font-mono theme-muted tabular-nums" dir="ltr">
+                          {sh.trackingToken || sh.slug}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {!escrowFunded && (
+                          <button
+                            type="button"
+                            disabled={busyId === sh.id}
+                            onClick={() => void handleFundEscrow(sh)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {busyId === sh.id
+                                ? t('Funding...', 'جاري التمويل...')
+                                : t('1-Click Fund Escrow', 'تمويل الضمان الآن')}
+                            </span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => setPaymentModalOp({ id: sh.id, ref: sh.ref })}
+                          className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Wallet className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t('Pay / Hold / Close', 'الدفع / التجميد / الإغلاق')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setDocModalOpId(sh.id)}
+                          className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t('eBOL / Bill / Receipt', 'البوليصة / الفاتورة')}</span>
+                        </button>
+
+                        {canConfirmDelivery && (
+                          <button
+                            type="button"
+                            disabled={busyId === sh.id}
+                            onClick={() => void handleConfirmDelivery(sh)}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>{t('Confirm Delivery', 'تأكيد الاستلام')}</span>
+                          </button>
+                        )}
+
+                        <Link
+                          href={`/shipments/${sh.id}`}
+                          className="px-3 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1"
+                        >
+                          <span>{t('GPS & ePOD', 'GPS و ePOD')}</span>
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        </Link>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyTrack(sh)}
+                          className="px-2.5 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5 text-amber-500" />
+                          <span>
+                            {copiedId === sh.id
+                              ? t('Copied', 'نُسخ')
+                              : t('Share Track', 'مشاركة التتبع')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* TAB 2: PUBLISH NEW SHIPMENT WITH HUBS, BOOKING MODE & SKU/UOM */}
+        {activeTab === 'PUBLISH' && (
+          <form
+            onSubmit={handlePublishShipment}
+            className="lightable-card rounded-2xl p-6 space-y-6"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold flex items-center gap-2">
+                  <PlusCircle className="w-5 h-5 text-amber-500" />
+                  <span>{t('Publish Commercial Corridor Shipment', 'نشر شحنة تجارية على الممر')}</span>
+                </h2>
+                <p className="text-xs theme-muted mt-0.5">
+                  {t(
+                    'Origin & destination hub geofences (0.5 mi) and integer USD-cent contract ledger are created automatically.',
+                    'يتم إنشاء السياج الجغرافي للمصدر والوجهة (0.5 ميل) وحساب العقد بالسنت الصحيح تلقائياً.'
+                  )}
+                </p>
+              </div>
+              <div className="font-mono text-xs text-amber-500 font-bold tabular-nums">
+                ~{estimatedDistanceKm} km {t('corridor', 'مسافة الممر')}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+              <label className="space-y-1.5">
+                <span className="font-semibold block">
+                  {t('Cargo Title (English) *', 'وصف الشحنة (إنجليزي) *')}
+                </span>
+                <input
+                  required
+                  value={pubTitleEn}
+                  onChange={(e) => setPubTitleEn(e.target.value)}
+                  placeholder="e.g. 24 Pallets Enriched Wheat Flour"
+                  className="theme-input w-full rounded-xl px-3.5 py-2.5"
+                />
+              </label>
+
+              <label className="space-y-1.5">
+                <span className="font-semibold block">
+                  {t('Cargo Title (Arabic)', 'وصف الشحنة (عربي)')}
+                </span>
+                <input
+                  value={pubTitleAr}
+                  onChange={(e) => setPubTitleAr(e.target.value)}
+                  placeholder="مثال: 24 طبلية دقيق قمح مدعم"
+                  dir="rtl"
+                  className="theme-input w-full rounded-xl px-3.5 py-2.5"
+                />
+              </label>
+
+              <div>
+                <HubSearchCombobox
+                  value={originHubCode}
+                  onChange={(code) => {
+                    if (code) setOriginHubCode(code);
+                  }}
+                  locale={locale}
+                  label={t('Origin Hub & Pickup Geofence (104 Yemen & GCC Hubs)', 'مركز التحميل والسياج الجغرافي (104 محور)')}
+                />
+              </div>
+
+              <div>
+                <HubSearchCombobox
+                  value={destHubCode}
+                  onChange={(code) => {
+                    if (code) setDestHubCode(code);
+                  }}
+                  locale={locale}
+                  label={t('Destination Hub & Delivery Geofence (104 Yemen & GCC Hubs)', 'مركز التسليم والسياج الجغرافي (104 محور)')}
+                />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+              <label className="space-y-1.5">
+                <span className="font-semibold block">{t('Booking Mode', 'نمط الحجز')}</span>
+                <select
+                  value={bookingMode}
+                  onChange={(e) => setBookingMode(e.target.value as BookingMode)}
+                  className="theme-input w-full rounded-xl px-3 py-2.5"
+                >
+                  <option value="PUBLIC_BID">
+                    {t('Public Marketplace Bidding', 'مزايدة في السوق المفتوح')}
+                  </option>
+                  <option value="MANAGED_RATE">
+                    {t('Managed Rate (Instant Book)', 'سعر ثابت (حجز فوري للناقل)')}
+                  </option>
+                  <option value="DIRECT_RENTAL">
+                    {t('Direct Truck Charter', 'تأجير شاحنة مباشرة')}
+                  </option>
+                </select>
+              </label>
+
+              <div className="min-w-0">
+                <EquipmentSelect
+                  value={equipmentType}
+                  onChange={(code) => setEquipmentType(code)}
+                  locale={locale}
+                  label={t('Equipment Type (22 Classes)', 'نوع الشاحنة المطلوبة (22 نوعاً)')}
+                  compact
+                />
+              </div>
+
+              <label className="space-y-1.5">
+                <span className="font-semibold block">{t('Total Weight (kg)', 'الوزن الإجمالي (كجم)')}</span>
                 <input
                   type="number"
-                  step="0.5"
-                  value={targetTempC}
-                  onChange={(e) => setTargetTempC(e.target.value)}
-                  className="theme-input w-20 rounded-lg px-2.5 py-1 font-mono"
+                  min={500}
+                  value={cargoWeightKg}
+                  onChange={(e) => setCargoWeightKg(e.target.value)}
+                  className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
                   dir="ltr"
                 />
               </label>
-            )}
-          </div>
 
-          {/* Dynamic SKU / UoM Manifest Rows */}
-          <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                {t('Cargo SKU & Unit-of-Measure Line Items', 'بنود الشحنة والوحدات (SKU / UoM)')}
-              </h3>
-              <button
-                type="button"
-                onClick={() =>
-                  setSkuRows((prev) => [
-                    ...prev,
-                    {
-                      skuCode: `SKU-${prev.length + 101}`,
-                      descriptionEn: '',
-                      descriptionAr: '',
-                      quantity: 10,
-                      uom: 'PALLET',
-                      weightKg: 5000,
-                    },
-                  ])
-                }
-                className="text-xs font-bold text-amber-500 hover:underline inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t('Add SKU Line', 'إضافة بند SKU')}</span>
-              </button>
+              <label className="space-y-1.5">
+                <span className="font-semibold block">
+                  {t(`Target Rate (${currencySpec.symbolEn})`, `السعر المستهدف (${currencySpec.symbolAr})`)}
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step="any"
+                  value={targetRateDisplay}
+                  onChange={(e) => setTargetRateDisplay(e.target.value)}
+                  className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
+                  dir="ltr"
+                />
+              </label>
             </div>
 
-            <div className="space-y-2.5">
-              {skuRows.map((row, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs"
-                >
-                  <input
-                    value={row.skuCode}
-                    onChange={(e) =>
-                      setSkuRows((prev) =>
-                        prev.map((r, i) => (i === idx ? { ...r, skuCode: e.target.value } : r))
-                      )
-                    }
-                    placeholder="SKU Code"
-                    className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2 font-mono"
-                    dir="ltr"
-                  />
-                  <input
-                    value={row.descriptionEn}
-                    onChange={(e) =>
-                      setSkuRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx
-                            ? { ...r, descriptionEn: e.target.value, descriptionAr: e.target.value }
-                            : r
-                        )
-                      )
-                    }
-                    placeholder={t('Commodity item description', 'وصف الصنف')}
-                    className="theme-input sm:col-span-4 rounded-lg px-2.5 py-2"
-                  />
+            {/* Urgency & Cold-Chain Control */}
+            <div className="flex flex-wrap items-center gap-6 text-xs pt-2">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold theme-muted">{t('Urgency:', 'الأولوية:')}</span>
+                {(['STANDARD', 'URGENT', 'CRITICAL'] as UrgencyLevel[]).map((u) => (
+                  <button
+                    key={u}
+                    type="button"
+                    onClick={() => setUrgency(u)}
+                    className={`px-3 py-1 rounded-lg font-bold cursor-pointer ${urgency === u
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'border theme-surface theme-muted'
+                      }`}
+                  >
+                    {u}
+                  </button>
+                ))}
+              </div>
+
+              <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={requiresTemp}
+                  onChange={(e) => setRequiresTemp(e.target.checked)}
+                  className="w-4 h-4 accent-amber-500"
+                />
+                <Thermometer className="w-4 h-4 text-sky-400" />
+                <span>{t('Cold-Chain Temperature Control', 'تبريد ومراقبة حرارة')}</span>
+              </label>
+
+              {requiresTemp && (
+                <label className="inline-flex items-center gap-2">
+                  <span className="theme-muted">{t('Target °C:', 'الدرجة المستهدفة °م:')}</span>
                   <input
                     type="number"
-                    min={1}
-                    value={row.quantity}
-                    onChange={(e) =>
-                      setSkuRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx ? { ...r, quantity: Number(e.target.value) || 1 } : r
-                        )
-                      )
-                    }
-                    className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2 font-mono"
+                    step="0.5"
+                    value={targetTempC}
+                    onChange={(e) => setTargetTempC(e.target.value)}
+                    className="theme-input w-20 rounded-lg px-2.5 py-1 font-mono"
                     dir="ltr"
                   />
-                  <select
-                    value={row.uom}
-                    onChange={(e) =>
-                      setSkuRows((prev) =>
-                        prev.map((r, i) =>
-                          i === idx ? { ...r, uom: e.target.value as ShipmentSkuItem['uom'] } : r
-                        )
-                      )
-                    }
-                    className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2"
+                </label>
+              )}
+            </div>
+
+            {/* Dynamic SKU / UoM Manifest Rows */}
+            <div className="pt-4 border-t border-[var(--border-subtle)] space-y-3">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-bold">
+                  {t('Cargo SKU & Unit-of-Measure Line Items', 'بنود الشحنة والوحدات (SKU / UoM)')}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSkuRows((prev) => [
+                      ...prev,
+                      {
+                        skuCode: `SKU-${prev.length + 101}`,
+                        descriptionEn: '',
+                        descriptionAr: '',
+                        quantity: 10,
+                        uom: 'PALLET',
+                        weightKg: 5000,
+                      },
+                    ])
+                  }
+                  className="text-xs font-bold text-amber-500 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{t('Add SKU Line', 'إضافة بند SKU')}</span>
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                {skuRows.map((row, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs"
                   >
-                    {UOM_OPTIONS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="sm:col-span-2 flex items-center gap-1.5">
                     <input
-                      type="number"
-                      min={1}
-                      value={row.weightKg}
+                      value={row.skuCode}
+                      onChange={(e) =>
+                        setSkuRows((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, skuCode: e.target.value } : r))
+                        )
+                      }
+                      placeholder="SKU Code"
+                      className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2 font-mono"
+                      dir="ltr"
+                    />
+                    <input
+                      value={row.descriptionEn}
                       onChange={(e) =>
                         setSkuRows((prev) =>
                           prev.map((r, i) =>
-                            i === idx ? { ...r, weightKg: Number(e.target.value) || 100 } : r
+                            i === idx
+                              ? { ...r, descriptionEn: e.target.value, descriptionAr: e.target.value }
+                              : r
                           )
                         )
                       }
-                      className="theme-input w-full rounded-lg px-2.5 py-2 font-mono"
+                      placeholder={t('Commodity item description', 'وصف الصنف')}
+                      className="theme-input sm:col-span-4 rounded-lg px-2.5 py-2"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={row.quantity}
+                      onChange={(e) =>
+                        setSkuRows((prev) =>
+                          prev.map((r, i) =>
+                            i === idx ? { ...r, quantity: Number(e.target.value) || 1 } : r
+                          )
+                        )
+                      }
+                      className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2 font-mono"
                       dir="ltr"
                     />
-                    {skuRows.length > 1 && (
-                      <button
-                        type="button"
-                        onClick={() => setSkuRows((prev) => prev.filter((_, i) => i !== idx))}
-                        aria-label={t('Remove row', 'حذف البند')}
-                        className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )}
+                    <select
+                      value={row.uom}
+                      onChange={(e) =>
+                        setSkuRows((prev) =>
+                          prev.map((r, i) =>
+                            i === idx ? { ...r, uom: e.target.value as ShipmentSkuItem['uom'] } : r
+                          )
+                        )
+                      }
+                      className="theme-input sm:col-span-2 rounded-lg px-2.5 py-2"
+                    >
+                      {UOM_OPTIONS.map((u) => (
+                        <option key={u} value={u}>
+                          {u}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="sm:col-span-2 flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={1}
+                        value={row.weightKg}
+                        onChange={(e) =>
+                          setSkuRows((prev) =>
+                            prev.map((r, i) =>
+                              i === idx ? { ...r, weightKg: Number(e.target.value) || 100 } : r
+                            )
+                          )
+                        }
+                        className="theme-input w-full rounded-lg px-2.5 py-2 font-mono"
+                        dir="ltr"
+                      />
+                      {skuRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setSkuRows((prev) => prev.filter((_, i) => i !== idx))}
+                          aria-label={t('Remove row', 'حذف البند')}
+                          className="p-1.5 text-rose-500 hover:bg-rose-500/10 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--border-subtle)]">
+              <div className="text-xs theme-muted">
+                {t('Ledger Base:', 'القيمة المحاسبية:')}{' '}
+                <span className="font-mono font-bold text-amber-500">
+                  {formatMoney(toUsdCents(Number(targetRateDisplay) || 1450, currency))}
+                </span>
+              </div>
+              <button
+                type="submit"
+                disabled={busyId === 'publish'}
+                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
+              >
+                {busyId === 'publish'
+                  ? t('Publishing Shipment...', 'جاري نشر الشحنة...')
+                  : t('Publish Shipment to Marketplace', 'نشر الشحنة الآن')}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {/* TAB 3: CARRIER BIDS — AWARD / COUNTER / DECLINE */}
+        {activeTab === 'BIDS' && (
+          <section className="space-y-4">
+            {bids.length === 0 ? (
+              <div className="lightable-card rounded-2xl p-8 text-center text-xs theme-muted">
+                {t('No carrier bids submitted yet.', 'لا توجد عروض ناقلين حالياً.')}
+              </div>
+            ) : (
+              bids.map((bid) => {
+                const linkedShipment = shipments.find((s) => s.id === bid.shipmentId);
+                const actionable = bid.status === 'SUBMITTED' || bid.status === 'COUNTERED';
+                return (
+                  <article
+                    key={bid.id}
+                    className="lightable-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-mono font-bold text-amber-500" dir="ltr">
+                          {linkedShipment?.ref || bid.shipmentId}
+                        </span>
+                        <span className="theme-muted">·</span>
+                        <span className="font-mono font-bold">{bid.status}</span>
+                        <span className="theme-muted">·</span>
+                        <span className="theme-muted">
+                          {bid.transitHoursEstimate}h {t('est. transit', 'زمن العبور')}
+                        </span>
+                      </div>
+                      <div className="font-bold text-base">
+                        {t(bid.carrierNameEn, bid.carrierNameAr)}{' '}
+                        {bid.truckPlate ? (
+                          <span className="font-mono text-xs text-amber-500" dir="ltr">
+                            ({bid.truckPlate})
+                          </span>
+                        ) : null}
+                      </div>
+                      {linkedShipment && (
+                        <div className="text-xs theme-muted">
+                          {t(linkedShipment.titleEn, linkedShipment.titleAr)} ·{' '}
+                          {t(linkedShipment.route, linkedShipment.routeAr || linkedShipment.route)}
+                        </div>
+                      )}
+                      {bid.notes && <p className="text-xs theme-muted italic">{bid.notes}</p>}
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
+                      <div className="text-start sm:text-end">
+                        <div className="font-mono text-lg font-extrabold text-emerald-500 tabular-nums">
+                          {formatMoney(bid.counterRateCents || bid.offeredRateCents)}
+                        </div>
+                        {bid.counterRateCents && (
+                          <div className="text-[11px] theme-muted font-mono">
+                            {t('Initial:', 'الأولي:')} {formatMoney(bid.offeredRateCents)}
+                          </div>
+                        )}
+                      </div>
+
+                      {actionable && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            step="any"
+                            placeholder={t(`Counter (${currencySpec.symbolEn})`, `مقابل (${currencySpec.symbolAr})`)}
+                            value={counterDrafts[bid.id] || ''}
+                            onChange={(e) =>
+                              setCounterDrafts((prev) => ({ ...prev, [bid.id]: e.target.value }))
+                            }
+                            className="theme-input w-28 rounded-lg px-2.5 py-1.5 text-xs font-mono"
+                            dir="ltr"
+                          />
+                          <button
+                            type="button"
+                            disabled={busyId === bid.id}
+                            onClick={() => void handleBidDecision(bid, 'COUNTER')}
+                            className="px-3 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            {t('Counter', 'عرض مقابل')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === bid.id}
+                            onClick={() => void handleBidDecision(bid, 'AWARD')}
+                            className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
+                          >
+                            {t('Award Load', 'ترسية الشحنة')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === bid.id}
+                            onClick={() => void handleBidDecision(bid, 'DECLINE')}
+                            className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            {t('Decline', 'رفض')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </article>
+                );
+              })
+            )}
+          </section>
+        )}
+
+        {/* TAB 4: BROWSE AVAILABLE TRUCKS & DIRECT TRUCK RENTALS */}
+        {activeTab === 'RENT_TRUCK' && (
+          <section className="space-y-6">
+            {/* Direct Rental Composer Drawer (when a truck is selected) */}
+            {rentTargetTruck && (
+              <form
+                onSubmit={handleCreateRental}
+                className="lightable-card rounded-2xl p-6 border-amber-500/50 space-y-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-mono text-amber-500 font-bold">
+                      {t('DIRECT TRUCK RENTAL TENDER', 'طلب تأجير شاحنة مباشر')} · {rentTargetTruck.plate}
+                    </div>
+                    <h3 className="text-base font-extrabold">
+                      {rentTargetTruck.model} —{' '}
+                      {t(
+                        rentTargetTruck.carrier_name_en || rentTargetTruck.driver,
+                        rentTargetTruck.carrier_name_ar || rentTargetTruck.driver
+                      )}
+                    </h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRentTargetTruck(null)}
+                    className="text-xs theme-muted hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    {t('Cancel', 'إلغاء')}
+                  </button>
                 </div>
-              ))}
-            </div>
-          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--border-subtle)]">
-            <div className="text-xs theme-muted">
-              {t('Ledger Base:', 'القيمة المحاسبية:')}{' '}
-              <span className="font-mono font-bold text-amber-500">
-                {formatMoney(toUsdCents(Number(targetRateDisplay) || 1450, currency))}
-              </span>
-            </div>
-            <button
-              type="submit"
-              disabled={busyId === 'publish'}
-              className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
-            >
-              {busyId === 'publish'
-                ? t('Publishing Shipment...', 'جاري نشر الشحنة...')
-                : t('Publish Shipment to Marketplace', 'نشر الشحنة الآن')}
-            </button>
-          </div>
-        </form>
-      )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <HubSearchCombobox
+                      value={rentOrigin}
+                      onChange={(code) => {
+                        if (code) setRentOrigin(code);
+                      }}
+                      locale={locale}
+                      compact
+                      label={t('Origin Hub', 'نقطة الانطلاق')}
+                    />
+                  </div>
+                  <div>
+                    <HubSearchCombobox
+                      value={rentDest}
+                      onChange={(code) => {
+                        if (code) setRentDest(code);
+                      }}
+                      locale={locale}
+                      compact
+                      label={t('Destination Hub', 'الوجهة')}
+                    />
+                  </div>
+                  <label className="space-y-1">
+                    <span className="font-semibold block">{t('Charter Days', 'عدد الأيام')}</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={rentDays}
+                      onChange={(e) => setRentDays(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2 font-mono"
+                      dir="ltr"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="font-semibold block">
+                      {t(
+                        `Proposed Daily Rate (${currencySpec.symbolEn})`,
+                        `الأجرة اليومية (${currencySpec.symbolAr})`
+                      )}
+                    </span>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder={formatMoney(rentTargetTruck.rate)}
+                      value={rentDailyDisplay}
+                      onChange={(e) => setRentDailyDisplay(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2 font-mono"
+                      dir="ltr"
+                    />
+                  </label>
+                </div>
 
-      {/* TAB 3: CARRIER BIDS — AWARD / COUNTER / DECLINE */}
-      {activeTab === 'BIDS' && (
-        <section className="space-y-4">
-          {bids.length === 0 ? (
-            <div className="lightable-card rounded-2xl p-8 text-center text-xs theme-muted">
-              {t('No carrier bids submitted yet.', 'لا توجد عروض ناقلين حالياً.')}
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <input
+                    type="text"
+                    value={rentNotes}
+                    onChange={(e) => setRentNotes(e.target.value)}
+                    placeholder={t(
+                      'Loading gate schedule, customs documents, or cargo handling notes...',
+                      'موعد التحميل، المستندات الجمركية، أو ملاحظات المناولة...'
+                    )}
+                    className="theme-input flex-1 rounded-xl px-3.5 py-2 text-xs"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyId === rentTargetTruck.id}
+                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
+                  >
+                    {t('Send Direct Rental Tender', 'إرسال طلب التأجير المباشر')}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Available Fleet Grid */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-base font-bold">
+                {t('Verified Commercial Trucks Available for Direct Charter', 'شاحنات تجارية موثقة متاحة للتأجير المباشر')}
+              </h2>
+              <div className="w-full sm:w-64">
+                <EquipmentSelect
+                  value={truckFilterType}
+                  onChange={(code) => setTruckFilterType(code)}
+                  locale={locale}
+                  includeAllOption
+                  compact
+                />
+              </div>
             </div>
-          ) : (
-            bids.map((bid) => {
-              const linkedShipment = shipments.find((s) => s.id === bid.shipmentId);
-              const actionable = bid.status === 'SUBMITTED' || bid.status === 'COUNTERED';
-              return (
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {availableTrucks.map((tr) => (
                 <article
-                  key={bid.id}
-                  className="lightable-card rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                  key={tr.id}
+                  className="lightable-card rounded-2xl p-5 flex items-center justify-between gap-4"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-mono font-bold text-amber-500" dir="ltr">
-                        {linkedShipment?.ref || bid.shipmentId}
+                        {tr.plate}
                       </span>
                       <span className="theme-muted">·</span>
-                      <span className="font-mono font-bold">{bid.status}</span>
+                      <span className="font-mono">{tr.type}</span>
                       <span className="theme-muted">·</span>
-                      <span className="theme-muted">
-                        {bid.transitHoursEstimate}h {t('est. transit', 'زمن العبور')}
+                      <span
+                        className={`font-semibold ${tr.status === 'AVAILABLE_NOW' ? 'text-emerald-500' : 'text-amber-500'
+                          }`}
+                      >
+                        {tr.status}
                       </span>
                     </div>
-                    <div className="font-bold text-base">
-                      {t(bid.carrierNameEn, bid.carrierNameAr)}{' '}
-                      {bid.truckPlate ? (
-                        <span className="font-mono text-xs text-amber-500" dir="ltr">
-                          ({bid.truckPlate})
-                        </span>
-                      ) : null}
+                    <div className="font-bold text-base truncate">{tr.model}</div>
+                    <div className="text-xs theme-muted">
+                      {t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')} ·{' '}
+                      {t(tr.carrier_name_en || tr.driver, tr.carrier_name_ar || tr.driver)}
                     </div>
-                    {linkedShipment && (
-                      <div className="text-xs theme-muted">
-                        {t(linkedShipment.titleEn, linkedShipment.titleAr)} ·{' '}
-                        {t(linkedShipment.route, linkedShipment.routeAr || linkedShipment.route)}
-                      </div>
-                    )}
-                    {bid.notes && <p className="text-xs theme-muted italic">{bid.notes}</p>}
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3 shrink-0">
-                    <div className="text-start sm:text-end">
-                      <div className="font-mono text-lg font-extrabold text-emerald-500 tabular-nums">
-                        {formatMoney(bid.counterRateCents || bid.offeredRateCents)}
+                  <div className="text-end shrink-0 space-y-2">
+                    <div>
+                      <div className="font-mono text-base font-extrabold text-amber-500 tabular-nums">
+                        {formatMoney(tr.rate)}
                       </div>
-                      {bid.counterRateCents && (
-                        <div className="text-[11px] theme-muted font-mono">
-                          {t('Initial:', 'الأولي:')} {formatMoney(bid.offeredRateCents)}
-                        </div>
-                      )}
+                      <div className="text-[11px] theme-muted">/{t('day', 'يوم')}</div>
                     </div>
-
-                    {actionable && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <input
-                          type="number"
-                          step="any"
-                          placeholder={t(`Counter (${currencySpec.symbolEn})`, `مقابل (${currencySpec.symbolAr})`)}
-                          value={counterDrafts[bid.id] || ''}
-                          onChange={(e) =>
-                            setCounterDrafts((prev) => ({ ...prev, [bid.id]: e.target.value }))
-                          }
-                          className="theme-input w-28 rounded-lg px-2.5 py-1.5 text-xs font-mono"
-                          dir="ltr"
-                        />
-                        <button
-                          type="button"
-                          disabled={busyId === bid.id}
-                          onClick={() => void handleBidDecision(bid, 'COUNTER')}
-                          className="px-3 py-1.5 rounded-lg border theme-surface hover:border-amber-500/60 text-xs font-bold whitespace-nowrap cursor-pointer"
-                        >
-                          {t('Counter', 'عرض مقابل')}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === bid.id}
-                          onClick={() => void handleBidDecision(bid, 'AWARD')}
-                          className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
-                        >
-                          {t('Award Load', 'ترسية الشحنة')}
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyId === bid.id}
-                          onClick={() => void handleBidDecision(bid, 'DECLINE')}
-                          className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          {t('Decline', 'رفض')}
-                        </button>
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRentTargetTruck(tr);
+                        setRentDailyDisplay('');
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
+                    >
+                      {t('Rent / Tender', 'استئجار مباشر')}
+                    </button>
                   </div>
                 </article>
-              );
-            })
-          )}
-        </section>
-      )}
+              ))}
+            </div>
 
-      {/* TAB 4: BROWSE AVAILABLE TRUCKS & DIRECT TRUCK RENTALS */}
-      {activeTab === 'RENT_TRUCK' && (
-        <section className="space-y-6">
-          {/* Direct Rental Composer Drawer (when a truck is selected) */}
-          {rentTargetTruck && (
-            <form
-              onSubmit={handleCreateRental}
-              className="lightable-card rounded-2xl p-6 border-amber-500/50 space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <div className="text-xs font-mono text-amber-500 font-bold">
-                    {t('DIRECT TRUCK RENTAL TENDER', 'طلب تأجير شاحنة مباشر')} · {rentTargetTruck.plate}
-                  </div>
-                  <h3 className="text-base font-extrabold">
-                    {rentTargetTruck.model} —{' '}
-                    {t(
-                      rentTargetTruck.carrier_name_en || rentTargetTruck.driver,
-                      rentTargetTruck.carrier_name_ar || rentTargetTruck.driver
-                    )}
-                  </h3>
+            {/* Active Direct Rentals Status Table */}
+            {rentals.length > 0 && (
+              <div className="lightable-card rounded-2xl p-6 space-y-3">
+                <h3 className="text-base font-bold">
+                  {t('Direct Truck Rental Tenders', 'طلبات تأجير الشاحنات المباشرة')} ({rentals.length})
+                </h3>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {rentals.map((r) => (
+                    <div
+                      key={r.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="font-bold">
+                          <span className="font-mono text-amber-500 me-2" dir="ltr">
+                            {r.referenceCode}
+                          </span>
+                          {r.truckPlate} ({r.truckModel}) · {r.originHubCode} → {r.destinationHubCode}
+                        </div>
+                        <div className="theme-muted">
+                          {t(r.carrierNameEn, r.carrierNameAr)} · {r.days} {t('days', 'أيام')} ·{' '}
+                          <span className="font-mono font-bold text-[var(--text-primary)]">
+                            {r.status}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono font-extrabold text-amber-500 tabular-nums">
+                          {formatMoney(r.totalRateCents)}
+                        </span>
+                        {r.linkedShipmentId && (
+                          <Link
+                            href={`/shipments/${r.linkedShipmentId}`}
+                            className="text-emerald-500 font-bold hover:underline inline-flex items-center gap-1"
+                          >
+                            <span>{t('Open Live Trip', 'فتح الرحلة الحية')}</span>
+                            <ArrowUpRight className="w-3.5 h-3.5" />
+                          </Link>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setRentTargetTruck(null)}
-                  className="text-xs theme-muted hover:text-[var(--text-primary)] cursor-pointer"
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Phase 6: Integrated Per-Operation Chat, Live Camera Capture & Attachments Vault */}
+        {shipments.length > 0 && (() => {
+          const activeChatShipment =
+            shipments.find((s) => s.id === chatShipmentId) || shipments[0];
+          if (!activeChatShipment) return null;
+          return (
+            <section className="space-y-3 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="text-sm font-extrabold">
+                  {t('Direct Carrier Dispatch Chat & Document Vault', 'المحادثة المباشرة مع الناقلين وخزنة المستندات')}
+                </div>
+                <select
+                  aria-label={t('Select Operation Thread', 'اختر العملية للمحادثة')}
+                  value={activeChatShipment.id}
+                  onChange={(e) => setChatShipmentId(e.target.value)}
+                  className="theme-input rounded-xl px-3 py-1.5 text-xs font-semibold"
                 >
-                  {t('Cancel', 'إلغاء')}
-                </button>
+                  {shipments.slice(0, 12).map((sh) => (
+                    <option key={sh.id} value={sh.id}>
+                      {sh.ref} — {locale === 'ar' ? sh.titleAr : sh.titleEn}
+                    </option>
+                  ))}
+                </select>
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <HubSearchCombobox
-                    value={rentOrigin}
-                    onChange={(code) => {
-                      if (code) setRentOrigin(code);
-                    }}
-                    locale={locale}
-                    compact
-                    label={t('Origin Hub', 'نقطة الانطلاق')}
-                  />
-                </div>
-                <div>
-                  <HubSearchCombobox
-                    value={rentDest}
-                    onChange={(code) => {
-                      if (code) setRentDest(code);
-                    }}
-                    locale={locale}
-                    compact
-                    label={t('Destination Hub', 'الوجهة')}
-                  />
-                </div>
-                <label className="space-y-1">
-                  <span className="font-semibold block">{t('Charter Days', 'عدد الأيام')}</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={60}
-                    value={rentDays}
-                    onChange={(e) => setRentDays(e.target.value)}
-                    className="theme-input w-full rounded-xl px-3 py-2 font-mono"
-                    dir="ltr"
-                  />
-                </label>
-                <label className="space-y-1">
-                  <span className="font-semibold block">
-                    {t(
-                      `Proposed Daily Rate (${currencySpec.symbolEn})`,
-                      `الأجرة اليومية (${currencySpec.symbolAr})`
-                    )}
-                  </span>
-                  <input
-                    type="number"
-                    step="any"
-                    placeholder={formatMoney(rentTargetTruck.rate)}
-                    value={rentDailyDisplay}
-                    onChange={(e) => setRentDailyDisplay(e.target.value)}
-                    className="theme-input w-full rounded-xl px-3 py-2 font-mono"
-                    dir="ltr"
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-3">
-                <input
-                  type="text"
-                  value={rentNotes}
-                  onChange={(e) => setRentNotes(e.target.value)}
-                  placeholder={t(
-                    'Loading gate schedule, customs documents, or cargo handling notes...',
-                    'موعد التحميل، المستندات الجمركية، أو ملاحظات المناولة...'
-                  )}
-                  className="theme-input flex-1 rounded-xl px-3.5 py-2 text-xs"
-                />
-                <button
-                  type="submit"
-                  disabled={busyId === rentTargetTruck.id}
-                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
-                >
-                  {t('Send Direct Rental Tender', 'إرسال طلب التأجير المباشر')}
-                </button>
-              </div>
-            </form>
-          )}
-
-          {/* Available Fleet Grid */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-bold">
-              {t('Verified Commercial Trucks Available for Direct Charter', 'شاحنات تجارية موثقة متاحة للتأجير المباشر')}
-            </h2>
-            <div className="w-full sm:w-64">
-              <EquipmentSelect
-                value={truckFilterType}
-                onChange={(code) => setTruckFilterType(code)}
-                locale={locale}
-                includeAllOption
+              <OperationCommunicationHub
+                operationId={activeChatShipment.id}
+                operationType="SHIPMENT"
+                operationRef={activeChatShipment.ref}
+                routeLabel={t(activeChatShipment.route, activeChatShipment.routeAr || activeChatShipment.route)}
+                partnerPhone={activeChatShipment.contactPhone || '+967771234567'}
+                trackingToken={activeChatShipment.trackingToken}
                 compact
               />
-            </div>
-          </div>
+            </section>
+          );
+        })()}
+        {activeTab === 'CONTROL_TOWER' && (
+          <LiveControlTowerPanel
+            mode="SHIPPER"
+            onOpenShipmentChat={(id) => {
+              setChatShipmentId(id);
+              setActiveTab('SHIPMENTS');
+            }}
+          />
+        )}
+        {activeTab === 'AI_OPS' && (
+          <AiWorkflowsStudioPanel portalRole="SHIPPER" defaultAgent="NOVA" />
+        )}
+        {activeTab === 'WMS_LOAD' && (
+          <WmsLoadBuilderPanel defaultView="LOAD_3D" />
+        )}
+        {activeTab === 'ESCROW_LEDGER' && (
+          <AccountingEscrowLedgerPanel mode="SHIPPER" />
+        )}
+        {activeTab === 'RECORDS' && (
+          <UsersAndItemsGovernancePanel
+            mode="SHIPPER"
+            initialTab="ITEMS"
+            onRefreshParent={() => void loadWorkspace()}
+          />
+        )}
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {availableTrucks.map((tr) => (
-              <article
-                key={tr.id}
-                className="lightable-card rounded-2xl p-5 flex items-center justify-between gap-4"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-mono font-bold text-amber-500" dir="ltr">
-                      {tr.plate}
-                    </span>
-                    <span className="theme-muted">·</span>
-                    <span className="font-mono">{tr.type}</span>
-                    <span className="theme-muted">·</span>
-                    <span
-                      className={`font-semibold ${
-                        tr.status === 'AVAILABLE_NOW' ? 'text-emerald-500' : 'text-amber-500'
-                      }`}
-                    >
-                      {tr.status}
-                    </span>
-                  </div>
-                  <div className="font-bold text-base truncate">{tr.model}</div>
-                  <div className="text-xs theme-muted">
-                    {t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')} ·{' '}
-                    {t(tr.carrier_name_en || tr.driver, tr.carrier_name_ar || tr.driver)}
-                  </div>
-                </div>
+        {docModalOpId && (
+          <BrandedDocumentStudioModal
+            open={Boolean(docModalOpId)}
+            operationId={docModalOpId}
+            onClose={() => setDocModalOpId(null)}
+          />
+        )}
 
-                <div className="text-end shrink-0 space-y-2">
-                  <div>
-                    <div className="font-mono text-base font-extrabold text-amber-500 tabular-nums">
-                      {formatMoney(tr.rate)}
-                    </div>
-                    <div className="text-[11px] theme-muted">/{t('day', 'يوم')}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRentTargetTruck(tr);
-                      setRentDailyDisplay('');
-                    }}
-                    className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
-                  >
-                    {t('Rent / Tender', 'استئجار مباشر')}
-                  </button>
-                </div>
-              </article>
-            ))}
-          </div>
+        {paymentModalOp && (
+          <PaymentLifecycleModal
+            open={Boolean(paymentModalOp)}
+            operationId={paymentModalOp.id}
+            operationRef={paymentModalOp.ref}
+            onClose={() => setPaymentModalOp(null)}
+            onUpdated={() => void loadWorkspace()}
+            onOpenDocuments={(opId) => {
+              setPaymentModalOp(null);
+              setDocModalOpId(opId);
+            }}
+          />
+        )}
 
-          {/* Active Direct Rentals Status Table */}
-          {rentals.length > 0 && (
-            <div className="lightable-card rounded-2xl p-6 space-y-3">
-              <h3 className="text-base font-bold">
-                {t('Direct Truck Rental Tenders', 'طلبات تأجير الشاحنات المباشرة')} ({rentals.length})
-              </h3>
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {rentals.map((r) => (
-                  <div
-                    key={r.id}
-                    className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="font-bold">
-                        <span className="font-mono text-amber-500 me-2" dir="ltr">
-                          {r.referenceCode}
-                        </span>
-                        {r.truckPlate} ({r.truckModel}) · {r.originHubCode} → {r.destinationHubCode}
-                      </div>
-                      <div className="theme-muted">
-                        {t(r.carrierNameEn, r.carrierNameAr)} · {r.days} {t('days', 'أيام')} ·{' '}
-                        <span className="font-mono font-bold text-[var(--text-primary)]">
-                          {r.status}
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono font-extrabold text-amber-500 tabular-nums">
-                        {formatMoney(r.totalRateCents)}
-                      </span>
-                      {r.linkedShipmentId && (
-                        <Link
-                          href={`/shipments/${r.linkedShipmentId}`}
-                          className="text-emerald-500 font-bold hover:underline inline-flex items-center gap-1"
-                        >
-                          <span>{t('Open Live Trip', 'فتح الرحلة الحية')}</span>
-                          <ArrowUpRight className="w-3.5 h-3.5" />
-                        </Link>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Phase 6: Integrated Per-Operation Chat, Live Camera Capture & Attachments Vault */}
-      {shipments.length > 0 && (() => {
-        const activeChatShipment =
-          shipments.find((s) => s.id === chatShipmentId) || shipments[0];
-        if (!activeChatShipment) return null;
-        return (
-          <section className="space-y-3 pt-2">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="text-sm font-extrabold">
-                {t('Direct Carrier Dispatch Chat & Document Vault', 'المحادثة المباشرة مع الناقلين وخزنة المستندات')}
-              </div>
-              <select
-                aria-label={t('Select Operation Thread', 'اختر العملية للمحادثة')}
-                value={activeChatShipment.id}
-                onChange={(e) => setChatShipmentId(e.target.value)}
-                className="theme-input rounded-xl px-3 py-1.5 text-xs font-semibold"
-              >
-                {shipments.slice(0, 12).map((sh) => (
-                  <option key={sh.id} value={sh.id}>
-                    {sh.ref} — {locale === 'ar' ? sh.titleAr : sh.titleEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <OperationCommunicationHub
-              operationId={activeChatShipment.id}
-              operationType="SHIPMENT"
-              operationRef={activeChatShipment.ref}
-              routeLabel={t(activeChatShipment.route, activeChatShipment.routeAr || activeChatShipment.route)}
-              partnerPhone={activeChatShipment.contactPhone || '+967771234567'}
-              trackingToken={activeChatShipment.trackingToken}
-              compact
-            />
-          </section>
-        );
-      })()}
-      {activeTab === 'CONTROL_TOWER' && (
-        <LiveControlTowerPanel
-          mode="SHIPPER"
-          onOpenShipmentChat={(id) => {
-            setChatShipmentId(id);
-            setActiveTab('SHIPMENTS');
-          }}
+        <ExcelImportModal
+          open={importModalOpen}
+          defaultEntity="SHIPMENTS"
+          onClose={() => setImportModalOpen(false)}
+          onCommitted={() => void loadWorkspace()}
         />
-      )}
-      {activeTab === 'AI_OPS' && (
-        <AiWorkflowsStudioPanel portalRole="SHIPPER" defaultAgent="NOVA" />
-      )}
-      {activeTab === 'WMS_LOAD' && (
-        <WmsLoadBuilderPanel defaultView="LOAD_3D" />
-      )}
-      {activeTab === 'RECORDS' && (
-        <UsersAndItemsGovernancePanel
-          mode="SHIPPER"
-          initialTab="ITEMS"
-          onRefreshParent={() => void loadWorkspace()}
-        />
-      )}
-
-      {docModalOpId && (
-        <BrandedDocumentStudioModal
-          open={Boolean(docModalOpId)}
-          operationId={docModalOpId}
-          onClose={() => setDocModalOpId(null)}
-        />
-      )}
-
-      {paymentModalOp && (
-        <PaymentLifecycleModal
-          open={Boolean(paymentModalOp)}
-          operationId={paymentModalOp.id}
-          operationRef={paymentModalOp.ref}
-          onClose={() => setPaymentModalOp(null)}
-          onUpdated={() => void loadWorkspace()}
-          onOpenDocuments={(opId) => {
-            setPaymentModalOp(null);
-            setDocModalOpId(opId);
-          }}
-        />
-      )}
-
-      <ExcelImportModal
-        open={importModalOpen}
-        defaultEntity="SHIPMENTS"
-        onClose={() => setImportModalOpen(false)}
-        onCommitted={() => void loadWorkspace()}
-      />
       </div>
     </PortalSidebarShell>
   );

@@ -618,6 +618,156 @@ async def get_income_statement(
     )
 
 
+CANONICAL_GAAP_CHART: list[dict[str, str]] = [
+    {"code": "1010", "category": "ASSET", "name_en": "Operating Cash", "name_ar": "النقد التشغيلي"},
+    {"code": "1020", "category": "ASSET", "name_en": "Marketplace Escrow / Clearing", "name_ar": "حساب الضمان والتقاص"},
+    {"code": "1100", "category": "ASSET", "name_en": "AR Shippers", "name_ar": "ذمم الشاحنين المدينة"},
+    {"code": "1150", "category": "ASSET", "name_en": "Fuel Advances Receivable (40% Cap)", "name_ar": "سلف وقود الناقلين المدينة"},
+    {"code": "2010", "category": "LIABILITY", "name_en": "AP Carriers", "name_ar": "ذمم الناقلين الدائنة"},
+    {"code": "4010", "category": "REVENUE", "name_en": "Brokerage Revenue", "name_ar": "إيرادات الوساطة المدارة"},
+    {"code": "4020", "category": "REVENUE", "name_en": "Marketplace SaaS Take-Rate Revenue", "name_ar": "إيرادات عمولة السوق SaaS"},
+    {"code": "4030", "category": "REVENUE", "name_en": "QuickPay Fee Revenue (2.5%)", "name_ar": "إيرادات رسوم السداد السريع"},
+    {"code": "5010", "category": "EXPENSE", "name_en": "Purchased Transportation Cost", "name_ar": "تكلفة النقل المشتراة"},
+]
+
+
+class JournalLineValidateInput(BaseModel):
+    account_code: str = Field(..., min_length=4, max_length=16)
+    debit_cents: int = Field(default=0, ge=0)
+    credit_cents: int = Field(default=0, ge=0)
+    memo: str | None = Field(default=None, max_length=240)
+
+
+class JournalValidateRequest(BaseModel):
+    lines: list[JournalLineValidateInput] = Field(..., min_length=2)
+
+
+class AccountingActionSimulateRequest(BaseModel):
+    action_type: str = Field(
+        ...,
+        pattern="^(ESCROW_HOLD|ESCROW_RELEASE|BROKERAGE_ACCRUAL|FUEL_ADVANCE|QUICKPAY_PAYOUT)$",
+    )
+    shipment_ref: str = Field(..., min_length=2, max_length=64)
+    gross_amount_cents: int = Field(..., gt=0)
+    carrier_cost_cents: int | None = Field(default=None, gt=0)
+    commission_bps: int = Field(default=350, ge=0, le=3500)
+    fuel_advance_pct: float = Field(default=40.0, gt=0.0, le=100.0)
+    fuel_advance_deduction_cents: int = Field(default=0, ge=0)
+    quickpay_fee_bps: int = Field(default=250, ge=0, le=1000)
+
+
+@app.get("/v2/accounting/chart-of-accounts", tags=["US GAAP Accounting"])
+@app.get("/api/v2/accounting/chart-of-accounts", tags=["US GAAP Accounting"])
+async def get_canonical_chart_of_accounts() -> dict[str, Any]:
+    """Return canonical double-entry Chart of Accounts (1010..5010)."""
+    return {"accounts": CANONICAL_GAAP_CHART, "count": len(CANONICAL_GAAP_CHART)}
+
+
+@app.post("/v2/accounting/journals/validate", tags=["US GAAP Accounting"])
+@app.post("/api/v2/accounting/journals/validate", tags=["US GAAP Accounting"])
+async def validate_double_entry_journal(body: JournalValidateRequest) -> dict[str, Any]:
+    """Enforce single-sided positive integer-cent lines and SUM(debit_cents) == SUM(credit_cents)."""
+    total_debit = 0
+    total_credit = 0
+    for idx, line in enumerate(body.lines):
+        if (line.debit_cents > 0 and line.credit_cents > 0) or (
+            line.debit_cents == 0 and line.credit_cents == 0
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Line {idx + 1} ({line.account_code}) must have either debit_cents > 0 OR credit_cents > 0.",
+            )
+        total_debit += line.debit_cents
+        total_credit += line.credit_cents
+
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Unbalanced double-entry journal rejected: SUM(debit_cents)={total_debit} "
+                f"!= SUM(credit_cents)={total_credit}."
+            ),
+        )
+    return {
+        "is_balanced": True,
+        "total_debit_cents": total_debit,
+        "total_credit_cents": total_credit,
+        "line_count": len(body.lines),
+    }
+
+
+@app.post("/v2/accounting/actions/simulate", tags=["US GAAP Accounting"])
+@app.post("/api/v2/accounting/actions/simulate", tags=["US GAAP Accounting"])
+async def simulate_accounting_action(body: AccountingActionSimulateRequest) -> dict[str, Any]:
+    """Construct and validate balanced integer-cent GL entries for escrow, brokerage, fuel advance & QuickPay."""
+    gross = body.gross_amount_cents
+    lines: list[dict[str, Any]] = []
+
+    if body.action_type == "ESCROW_HOLD":
+        lines = [
+            {"account_code": "1020", "debit_cents": gross, "credit_cents": 0, "memo": f"Escrow hold for {body.shipment_ref}"},
+            {"account_code": "1010", "debit_cents": 0, "credit_cents": gross, "memo": f"Shipper cash funded to escrow for {body.shipment_ref}"},
+        ]
+    elif body.action_type == "ESCROW_RELEASE":
+        take_rate = (gross * body.commission_bps) // 10_000
+        fuel_ded = min(body.fuel_advance_deduction_cents, gross - take_rate)
+        carrier_ap = gross - take_rate - fuel_ded
+        lines = [
+            {"account_code": "1020", "debit_cents": gross, "credit_cents": 0, "memo": f"Release escrow for {body.shipment_ref}"},
+            {"account_code": "4020", "debit_cents": 0, "credit_cents": take_rate, "memo": f"Marketplace take-rate ({body.commission_bps / 100:.2f}%)"},
+            {"account_code": "2010", "debit_cents": 0, "credit_cents": carrier_ap, "memo": f"Net AP payable to carrier for {body.shipment_ref}"},
+        ]
+        if fuel_ded > 0:
+            lines.append({"account_code": "1150", "debit_cents": 0, "credit_cents": fuel_ded, "memo": "Net fuel advance recovery"})
+    elif body.action_type == "BROKERAGE_ACCRUAL":
+        carrier_cost = body.carrier_cost_cents if body.carrier_cost_cents is not None else (gross * 8500) // 10_000
+        if carrier_cost >= gross:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Carrier cost must be below gross shipper revenue.")
+        lines = [
+            {"account_code": "1100", "debit_cents": gross, "credit_cents": 0, "memo": f"AR Shipper invoice for {body.shipment_ref}"},
+            {"account_code": "4010", "debit_cents": 0, "credit_cents": gross, "memo": f"Managed brokerage revenue for {body.shipment_ref}"},
+            {"account_code": "5010", "debit_cents": carrier_cost, "credit_cents": 0, "memo": f"Purchased transportation cost for {body.shipment_ref}"},
+            {"account_code": "2010", "debit_cents": 0, "credit_cents": carrier_cost, "memo": f"AP Carrier accrual for {body.shipment_ref}"},
+        ]
+    elif body.action_type == "FUEL_ADVANCE":
+        if body.fuel_advance_pct > 40.0:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Fuel advance cannot exceed strict 40% cap of gross shipment rate.",
+            )
+        adv_cents = int((Decimal(gross) * Decimal(str(body.fuel_advance_pct))) / Decimal("100"))
+        if adv_cents <= 0:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Fuel advance must be positive.")
+        lines = [
+            {"account_code": "1150", "debit_cents": adv_cents, "credit_cents": 0, "memo": f"Fuel advance receivable ({body.fuel_advance_pct:.1f}%)"},
+            {"account_code": "1010", "debit_cents": 0, "credit_cents": adv_cents, "memo": f"Fuel advance cash disbursement for {body.shipment_ref}"},
+        ]
+    else:  # QUICKPAY_PAYOUT
+        qp_fee = (gross * body.quickpay_fee_bps) // 10_000
+        cash_out = gross - qp_fee
+        lines = [
+            {"account_code": "2010", "debit_cents": gross, "credit_cents": 0, "memo": f"Settle carrier AP via 48h QuickPay ({body.shipment_ref})"},
+            {"account_code": "4030", "debit_cents": 0, "credit_cents": qp_fee, "memo": f"QuickPay fintech fee ({body.quickpay_fee_bps / 100:.2f}%)"},
+            {"account_code": "1010", "debit_cents": 0, "credit_cents": cash_out, "memo": f"48h QuickPay cash disbursement for {body.shipment_ref}"},
+        ]
+
+    total_debit = sum(l["debit_cents"] for l in lines)
+    total_credit = sum(l["credit_cents"] for l in lines)
+    if total_debit <= 0 or total_debit != total_credit:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Double-entry invariant violated: {total_debit} != {total_credit}",
+        )
+    return {
+        "action_type": body.action_type,
+        "shipment_ref": body.shipment_ref,
+        "is_balanced": True,
+        "total_debit_cents": total_debit,
+        "total_credit_cents": total_credit,
+        "lines": lines,
+    }
+
+
 # ==============================================================================
 # Live 10-Second GPS Telemetry (HTTP + WebSocket Control Tower)
 # ==============================================================================

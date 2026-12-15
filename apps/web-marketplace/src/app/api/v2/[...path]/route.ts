@@ -88,6 +88,7 @@ import { dispatchPlatformNotification, sendOperationalEmail } from '@/lib/commsE
 import { handleAiGet, handleAiPost } from '@/lib/aiApiHandlers';
 import { handleGovernanceGet, handleGovernancePost } from '@/lib/governanceApiHandlers';
 import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
+import { handleAccountingGet, handleAccountingPost } from '@/lib/accountingApiHandlers';
 import {
   handlePlatformGet,
   handlePlatformJsonPost,
@@ -662,6 +663,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
+  if (route === 'accounting/overview' || route === 'accounting/chart-of-accounts') {
+    return handleAccountingGet(req, path);
+  }
+
   if (route === 'accounting/journals') {
     const totalDebitCents = store.journalEntries.reduce((acc, je) => acc + je.totalDebitCents, 0);
     const totalCreditCents = store.journalEntries.reduce((acc, je) => acc + je.totalCreditCents, 0);
@@ -1050,6 +1055,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // ==========================================================================
   if (path[0] === 'wms') {
     return withIdempotency(handleWmsPost(req, path, body));
+  }
+
+  if (
+    route === 'accounting/journals/validate' ||
+    route === 'accounting/journals/post' ||
+    route === 'accounting/actions'
+  ) {
+    return withIdempotency(handleAccountingPost(req, path, body));
   }
 
   // ==========================================================================

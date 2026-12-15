@@ -47,6 +47,7 @@ import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
+import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionTiersAdminPanel } from './SubscriptionTiersAdminPanel';
 import { HomeMediaCmsPanel } from './HomeMediaCmsPanel';
@@ -1297,6 +1298,7 @@ export function SuperAdminControlTower() {
       {/* TAB 4: US GAAP GENERAL LEDGER & TRIAL BALANCE */}
       {tab === 'ledger' && (
         <div className="space-y-6">
+          <AccountingEscrowLedgerPanel mode="SUPER_ADMIN" />
           {/* Live 4-Stream Hybrid Revenue Separation Strip */}
           {data.hybridRevenue && (
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
