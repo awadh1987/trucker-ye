@@ -103,7 +103,7 @@ export function AppDownloadSection() {
               </span>
               <span className="rounded-md bg-slate-800 px-2.5 py-0.5 text-xs font-mono text-slate-300">
                 {fullApkStatus.available
-                  ? fullApkStatus.sizeLabel || '152.1 MB'
+                  ? fullApkStatus.sizeLabel || '91.1 MB'
                   : t('Pending Upload', 'بانتظار الرفع')}
               </span>
             </div>
@@ -149,7 +149,7 @@ export function AppDownloadSection() {
               </span>
               <span className="rounded-md bg-slate-800 px-2.5 py-0.5 text-xs font-mono text-slate-300">
                 {driverApkStatus.available
-                  ? driverApkStatus.sizeLabel || '152.1 MB'
+                  ? driverApkStatus.sizeLabel || '91.1 MB'
                   : t('Pending Upload', 'بانتظار الرفع')}
               </span>
             </div>
@@ -158,8 +158,8 @@ export function AppDownloadSection() {
             </h3>
             <p className="text-xs theme-muted leading-relaxed">
               {t(
-                'Compiled v4.0.1 Android package (online.truckerye.mobile) with aligned offline SQLite telemetry, driver status queue, WMS ASN barcode sync, and seal/BOL capture.',
-                'حزمة أندرويد المحدثة v4.0.1 (online.truckerye.mobile) مع مزامنة أوفلاين للـ GPS وحالة السائق ومسح باركود ASN وتصوير الأختام وبوالص الشحن.'
+                'Signed standalone release v4.0.1 Android package (online.truckerye.mobile) with embedded JS bundle, aligned offline SQLite telemetry, driver status queue, WMS ASN barcode sync, and seal/BOL capture.',
+                'حزمة أندرويد مستقلة وموقّعة v4.0.1 (online.truckerye.mobile) جاهزة للتثبيت المباشر مع مزامنة أوفلاين للـ GPS وحالة السائق ومسح باركود ASN وتصوير الأختام وبوالص الشحن.'
               )}
             </p>
           </div>
