@@ -1,8 +1,8 @@
 {
   "expo": {
-    "name": "Trucker Driver & WMS",
+    "name": "Trucker OS",
     "slug": "trucker-driver-wms",
-    "version": "4.0.0",
+    "version": "4.0.1",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "scheme": "trucker",
@@ -24,7 +24,7 @@
     },
     "android": {
       "package": "online.truckerye.mobile",
-      "versionCode": 2,
+      "versionCode": 3,
       "adaptiveIcon": {
         "foregroundImage": "./assets/brand/adaptive-foreground.png",
         "backgroundColor": "#0F172A"
