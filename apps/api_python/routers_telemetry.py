@@ -19,13 +19,14 @@ import os
 import re
 import uuid
 from collections import OrderedDict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Final
+from weakref import WeakKeyDictionary
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
-from sqlalchemy import asc, desc, func, select
+from sqlalchemy import asc, desc, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,6 +57,34 @@ HEX64_SIG_RE: Final[re.Pattern[str]] = re.compile(r"^(?:sha256=)?([a-f0-9]{64})$
 DEFAULT_REPLAY_WINDOW_SECONDS: Final[int] = 300
 MAX_SEEN_EVENT_KEYS: Final[int] = 5_000
 _SEEN_EVENT_KEYS: OrderedDict[str, float] = OrderedDict()
+_POSTGIS_ENGINE_CACHE: WeakKeyDictionary[Any, bool] = WeakKeyDictionary()
+
+
+async def _session_supports_postgis(session: AsyncSession) -> bool:
+    """Return True when the session targets a PostgreSQL engine with PostGIS enabled."""
+    try:
+        bind = session.get_bind()
+    except Exception:
+        return False
+    dialect = getattr(bind, "dialect", None)
+    if getattr(dialect, "name", None) != "postgresql":
+        return False
+    cached = _POSTGIS_ENGINE_CACHE.get(bind)
+    if cached is not None:
+        return cached
+    try:
+        enabled = bool(
+            (
+                await session.execute(
+                    text("SELECT 1 FROM pg_extension WHERE extname = 'postgis';")
+                )
+            ).scalar()
+        )
+    except Exception:
+        enabled = False
+    with contextlib.suppress(TypeError):
+        _POSTGIS_ENGINE_CACHE[bind] = enabled
+    return enabled
 
 
 # ==============================================================================
@@ -521,38 +550,110 @@ async def _ingest_telemetry_core(
     if body.shipment_id is not None:
         shipment = await session.scalar(select(Shipment).where(Shipment.id == body.shipment_id))
         if shipment is not None:
-            origin_hub = await session.scalar(
-                select(LogisticsHub).where(LogisticsHub.id == shipment.origin_hub_id)
-            )
-            dest_hub = await session.scalar(
-                select(LogisticsHub).where(LogisticsHub.id == shipment.destination_hub_id)
-            )
+            use_postgis = await _session_supports_postgis(session)
+            in_pickup_zone = False
+            in_delivery_zone = False
 
-            if origin_hub is not None:
-                dist_pickup_m = round(
-                    haversine_km(
-                        float(body.latitude),
-                        float(body.longitude),
-                        float(origin_hub.latitude),
-                        float(origin_hub.longitude),
+            if use_postgis:
+                try:
+                    await session.flush()
+                except IntegrityError:
+                    await session.rollback()
+                    return {
+                        "event": "TELEMETRY_PING_V2",
+                        "provider": provider,
+                        "auth_mode": auth_mode,
+                        "event_id": event_id,
+                        "deduplicated": True,
+                        "idempotent_replay": True,
+                        "truck_id": str(body.truck_id),
+                        "shipment_id": str(body.shipment_id) if body.shipment_id else None,
+                        "recorded_at": recorded_at.isoformat(),
+                    }
+
+                zone_row = (
+                    await session.execute(
+                        text(
+                            """
+                            SELECT
+                                CASE WHEN o.id IS NOT NULL THEN
+                                    ROUND(CAST(ST_Distance(
+                                        o.location,
+                                        ST_SetSRID(ST_MakePoint(CAST(:lng AS double precision), CAST(:lat AS double precision)), 4326)::geography
+                                    ) AS numeric), 2)
+                                END AS dist_pickup_m,
+                                CASE WHEN o.id IS NOT NULL THEN
+                                    ST_DWithin(
+                                        o.location,
+                                        ST_SetSRID(ST_MakePoint(CAST(:lng AS double precision), CAST(:lat AS double precision)), 4326)::geography,
+                                        CAST(:radius_m AS double precision)
+                                    )
+                                ELSE FALSE END AS in_pickup_zone,
+                                CASE WHEN d.id IS NOT NULL THEN
+                                    ROUND(CAST(ST_Distance(
+                                        d.location,
+                                        ST_SetSRID(ST_MakePoint(CAST(:lng AS double precision), CAST(:lat AS double precision)), 4326)::geography
+                                    ) AS numeric), 2)
+                                END AS dist_delivery_m,
+                                CASE WHEN d.id IS NOT NULL THEN
+                                    ST_DWithin(
+                                        d.location,
+                                        ST_SetSRID(ST_MakePoint(CAST(:lng AS double precision), CAST(:lat AS double precision)), 4326)::geography,
+                                        CAST(:radius_m AS double precision)
+                                    )
+                                ELSE FALSE END AS in_delivery_zone
+                            FROM shipments s
+                            LEFT JOIN logistics_hubs o ON o.id = s.origin_hub_id
+                            LEFT JOIN logistics_hubs d ON d.id = s.destination_hub_id
+                            WHERE s.id = :shipment_id
+                            """
+                        ),
+                        {
+                            "lng": float(body.longitude),
+                            "lat": float(body.latitude),
+                            "radius_m": HALF_MILE_METERS,
+                            "shipment_id": shipment.id,
+                        },
                     )
-                    * 1000.0,
-                    2,
+                ).first()
+                if zone_row is not None:
+                    dist_pickup_m = float(zone_row.dist_pickup_m) if zone_row.dist_pickup_m is not None else None
+                    dist_delivery_m = float(zone_row.dist_delivery_m) if zone_row.dist_delivery_m is not None else None
+                    in_pickup_zone = bool(zone_row.in_pickup_zone)
+                    in_delivery_zone = bool(zone_row.in_delivery_zone)
+            else:
+                origin_hub = await session.scalar(
+                    select(LogisticsHub).where(LogisticsHub.id == shipment.origin_hub_id)
                 )
-            if dest_hub is not None:
-                dist_delivery_m = round(
-                    haversine_km(
-                        float(body.latitude),
-                        float(body.longitude),
-                        float(dest_hub.latitude),
-                        float(dest_hub.longitude),
-                    )
-                    * 1000.0,
-                    2,
+                dest_hub = await session.scalar(
+                    select(LogisticsHub).where(LogisticsHub.id == shipment.destination_hub_id)
                 )
 
-            in_pickup_zone = dist_pickup_m is not None and dist_pickup_m <= HALF_MILE_METERS
-            in_delivery_zone = dist_delivery_m is not None and dist_delivery_m <= HALF_MILE_METERS
+                if origin_hub is not None:
+                    dist_pickup_m = round(
+                        haversine_km(
+                            float(body.latitude),
+                            float(body.longitude),
+                            float(origin_hub.latitude),
+                            float(origin_hub.longitude),
+                        )
+                        * 1000.0,
+                        2,
+                    )
+                if dest_hub is not None:
+                    dist_delivery_m = round(
+                        haversine_km(
+                            float(body.latitude),
+                            float(body.longitude),
+                            float(dest_hub.latitude),
+                            float(dest_hub.longitude),
+                        )
+                        * 1000.0,
+                        2,
+                    )
+
+                in_pickup_zone = dist_pickup_m is not None and dist_pickup_m <= HALF_MILE_METERS
+                in_delivery_zone = dist_delivery_m is not None and dist_delivery_m <= HALF_MILE_METERS
 
             if in_pickup_zone:
                 geofence_state = "ARRIVED_PICKUP"
@@ -573,31 +674,78 @@ async def _ingest_telemetry_core(
                 geofence_state = "DEPARTED_DELIVERY"
 
             if in_pickup_zone or in_delivery_zone:
-                anchor_lat = float(origin_hub.latitude) if (in_pickup_zone and origin_hub) else float(dest_hub.latitude)  # type: ignore[union-attr]
-                anchor_lng = float(origin_hub.longitude) if (in_pickup_zone and origin_hub) else float(dest_hub.longitude)  # type: ignore[union-attr]
-
-                recent_pings = (
-                    await session.scalars(
-                        select(GpsTelemetryPing)
-                        .where(
-                            GpsTelemetryPing.truck_id == body.truck_id,
-                            GpsTelemetryPing.shipment_id == body.shipment_id,
+                if use_postgis:
+                    anchor_hub_id = shipment.origin_hub_id if in_pickup_zone else shipment.destination_hub_id
+                    lookback_since = recorded_at - timedelta(hours=24)
+                    earliest_in_zone = (
+                        await session.execute(
+                            text(
+                                """
+                                WITH anchor AS (
+                                    SELECT location AS geog FROM logistics_hubs WHERE id = :anchor_hub_id
+                                ),
+                                last_outside AS (
+                                    SELECT MAX(p.recorded_at) AS ts
+                                    FROM gps_telemetry_pings p, anchor a
+                                    WHERE p.truck_id = :truck_id
+                                      AND p.shipment_id = :shipment_id
+                                      AND p.recorded_at < :recorded_at
+                                      AND p.recorded_at >= :lookback_since
+                                      AND NOT ST_DWithin(p.location, a.geog, CAST(:radius_m AS double precision))
+                                )
+                                SELECT COALESCE(MIN(p.recorded_at), :recorded_at) AS earliest_in_zone
+                                FROM gps_telemetry_pings p, anchor a, last_outside lo
+                                WHERE p.truck_id = :truck_id
+                                  AND p.shipment_id = :shipment_id
+                                  AND p.recorded_at <= :recorded_at
+                                  AND p.recorded_at >= :lookback_since
+                                  AND (lo.ts IS NULL OR p.recorded_at > lo.ts)
+                                  AND ST_DWithin(p.location, a.geog, CAST(:radius_m AS double precision))
+                                """
+                            ),
+                            {
+                                "anchor_hub_id": anchor_hub_id,
+                                "truck_id": body.truck_id,
+                                "shipment_id": body.shipment_id,
+                                "recorded_at": recorded_at,
+                                "lookback_since": lookback_since,
+                                "radius_m": HALF_MILE_METERS,
+                            },
                         )
-                        .order_by(desc(GpsTelemetryPing.recorded_at))
-                        .limit(720)
-                    )
-                ).all()
+                    ).scalar_one()
+                    if earliest_in_zone.tzinfo is None:
+                        earliest_in_zone = earliest_in_zone.replace(tzinfo=timezone.utc)
+                else:
+                    anchor_lat = float(origin_hub.latitude) if (in_pickup_zone and origin_hub) else float(dest_hub.latitude)  # type: ignore[union-attr]
+                    anchor_lng = float(origin_hub.longitude) if (in_pickup_zone and origin_hub) else float(dest_hub.longitude)  # type: ignore[union-attr]
 
-                earliest_in_zone = recorded_at
-                for past in recent_pings:
-                    d_km = haversine_km(
-                        float(past.latitude), float(past.longitude), anchor_lat, anchor_lng
-                    )
-                    if d_km <= HALF_MILE_KM:
-                        if past.recorded_at < earliest_in_zone:
-                            earliest_in_zone = past.recorded_at
-                    else:
-                        break
+                    recent_pings = (
+                        await session.scalars(
+                            select(GpsTelemetryPing)
+                            .where(
+                                GpsTelemetryPing.truck_id == body.truck_id,
+                                GpsTelemetryPing.shipment_id == body.shipment_id,
+                            )
+                            .order_by(desc(GpsTelemetryPing.recorded_at))
+                            .limit(720)
+                        )
+                    ).all()
+
+                    earliest_in_zone = recorded_at
+                    for past in recent_pings:
+                        d_km = haversine_km(
+                            float(past.latitude), float(past.longitude), anchor_lat, anchor_lng
+                        )
+                        if d_km <= HALF_MILE_KM:
+                            past_ts = (
+                                past.recorded_at.replace(tzinfo=timezone.utc)
+                                if past.recorded_at.tzinfo is None
+                                else past.recorded_at
+                            )
+                            if past_ts < earliest_in_zone:
+                                earliest_in_zone = past_ts
+                        else:
+                            break
 
                 dwell_seconds = int((recorded_at - earliest_in_zone).total_seconds())
                 detention = compute_detention_from_dwell(dwell_seconds, geofence_state)
@@ -759,17 +907,45 @@ async def public_zero_login_tracking(
     remaining_km: float | None = None
     eta_hours: float | None = None
     if latest_ping is not None and dest_hub is not None:
-        remaining_km = round(
-            haversine_km(
-                float(latest_ping.latitude),
-                float(latest_ping.longitude),
-                float(dest_hub.latitude),
-                float(dest_hub.longitude),
-            ),
-            2,
-        )
-        avg_speed = max(float(latest_ping.speed_kmh), 55.0)
-        eta_hours = round(remaining_km / avg_speed, 2)
+        if await _session_supports_postgis(session):
+            pg_km = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT ROUND(
+                            CAST(
+                                ST_Distance(
+                                    ST_SetSRID(ST_MakePoint(CAST(:p_lng AS double precision), CAST(:p_lat AS double precision)), 4326)::geography,
+                                    location
+                                ) / 1000.0 AS numeric
+                            ),
+                            2
+                        )
+                        FROM logistics_hubs
+                        WHERE id = :dest_id
+                        """
+                    ),
+                    {
+                        "p_lng": float(latest_ping.longitude),
+                        "p_lat": float(latest_ping.latitude),
+                        "dest_id": dest_hub.id,
+                    },
+                )
+            ).scalar_one_or_none()
+            remaining_km = float(pg_km) if pg_km is not None else None
+        else:
+            remaining_km = round(
+                haversine_km(
+                    float(latest_ping.latitude),
+                    float(latest_ping.longitude),
+                    float(dest_hub.latitude),
+                    float(dest_hub.longitude),
+                ),
+                2,
+            )
+        if remaining_km is not None:
+            avg_speed = max(float(latest_ping.speed_kmh), 55.0)
+            eta_hours = round(remaining_km / avg_speed, 2)
 
     breadcrumb_coords = [[float(p.longitude), float(p.latitude)] for p in pings]
     features: list[dict[str, Any]] = []
@@ -876,9 +1052,36 @@ ACTIVE_SHIPMENT_STATUSES = {
 async def get_telemetry_control_tower(
     carrier_slug: str | None = Query(default=None),
     status_filter: str | None = Query(default=None, alias="status"),
+    near_lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    near_lng: float | None = Query(default=None, ge=-180.0, le=180.0),
+    radius_meters: float = Query(default=50_000.0, gt=0.0, le=500_000.0),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
-    """Read-only Live GPS & Geofence Control Tower snapshot with city-level privacy for available trucks."""
+    """Read-only Live GPS & Geofence Control Tower snapshot with city-level privacy and optional PostGIS radius filter."""
+    spatial_filter_active = near_lat is not None and near_lng is not None
+    postgis_active = await _session_supports_postgis(session)
+    postgis_matched_ids: set[uuid.UUID] | None = None
+    if spatial_filter_active and postgis_active:
+        rows = (
+            await session.execute(
+                text(
+                    """
+                    SELECT t.id
+                    FROM trucks t
+                    LEFT JOIN logistics_hubs h ON h.id = t.home_hub_id
+                    WHERE COALESCE(t.current_location, h.location) IS NOT NULL
+                      AND ST_DWithin(
+                          COALESCE(t.current_location, h.location),
+                          ST_SetSRID(ST_MakePoint(CAST(:lng AS double precision), CAST(:lat AS double precision)), 4326)::geography,
+                          CAST(:radius_m AS double precision)
+                      )
+                    """
+                ),
+                {"lng": float(near_lng), "lat": float(near_lat), "radius_m": float(radius_meters)},  # type: ignore[arg-type]
+            )
+        ).scalars().all()
+        postgis_matched_ids = set(rows)
+
     trucks = (await session.scalars(select(Truck).order_by(asc(Truck.plate_number)))).all()
     tenants = (await session.scalars(select(Tenant))).all()
     hubs = (await session.scalars(select(LogisticsHub))).all()
@@ -921,23 +1124,11 @@ async def get_telemetry_control_tower(
         if status_filter and tr_status.upper() != status_filter.strip().upper():
             continue
 
-        if tr.availability_status == TruckAvailabilityStatus.AVAILABLE_NOW:
-            available_now += 1
-        elif tr.availability_status == TruckAvailabilityStatus.AVAILABLE_SOON:
-            available_soon += 1
-        elif tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED:
-            en_route_loaded += 1
-
         active_sh = active_shipment_by_truck.get(tr.id)
         latest_ping = latest_ping_by_truck.get(tr.id)
         home_hub = hub_by_id.get(tr.home_hub_id) if tr.home_hub_id else None
         driver = user_by_id.get(tr.assigned_driver_id) if tr.assigned_driver_id else None
 
-        is_live_shipment = (
-            active_sh is not None or tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
-        )
-        if is_live_shipment:
-            live_truck_ids.add(tr.id)
         raw_lat = (
             float(latest_ping.latitude)
             if latest_ping is not None
@@ -956,6 +1147,28 @@ async def get_telemetry_control_tower(
             if home_hub is not None
             else 44.1910
         )
+
+        if spatial_filter_active:
+            if postgis_matched_ids is not None:
+                if tr.id not in postgis_matched_ids:
+                    continue
+            else:
+                dist_m = haversine_km(raw_lat, raw_lng, float(near_lat), float(near_lng)) * 1000.0  # type: ignore[arg-type]
+                if dist_m > float(radius_meters):
+                    continue
+
+        if tr.availability_status == TruckAvailabilityStatus.AVAILABLE_NOW:
+            available_now += 1
+        elif tr.availability_status == TruckAvailabilityStatus.AVAILABLE_SOON:
+            available_soon += 1
+        elif tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED:
+            en_route_loaded += 1
+
+        is_live_shipment = (
+            active_sh is not None or tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
+        )
+        if is_live_shipment:
+            live_truck_ids.add(tr.id)
 
         # City-level privacy for public available trucks; full precision only for live shipment tracking
         privacy_mode = "LIVE_SHIPMENT" if is_live_shipment else "CITY_LEVEL"

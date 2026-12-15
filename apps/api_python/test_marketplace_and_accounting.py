@@ -724,3 +724,332 @@ async def test_dialect_agnostic_sqlite_metadata_create_all() -> None:
             assert truck.id is not None
     finally:
         await sqlite_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_live_postgres_postgis_st_dwithin_geofence_detention_and_control_tower() -> None:
+    """Verify PostGIS ST_DWithin/ST_Distance geofence arrival, 2.5h detention, departure & radius filter."""
+    test_db_url = os.getenv("TEST_DATABASE_URL")
+    if not test_db_url:
+        pytest.skip("Set TEST_DATABASE_URL to run live PostgreSQL/PostGIS geofence integration test.")
+
+    from apps.api_python.routers_telemetry import _session_supports_postgis
+
+    test_engine = create_async_engine(test_db_url)
+    await bootstrap_database(test_engine)
+    session_factory = async_sessionmaker(test_engine, expire_on_commit=False)
+
+    created_ids: dict[str, uuid.UUID] = {}
+    async with session_factory() as session:
+        assert await _session_supports_postgis(session) is True
+
+        shipper = Tenant(
+            slug=f"pg-shipper-{uuid.uuid4().hex[:6]}",
+            name_en="PostGIS Shipper",
+            name_ar="شاحن بوستجيس",
+            tenant_type=TenantType.SHIPPER_ENTERPRISE,
+        )
+        carrier = Tenant(
+            slug=f"pg-carrier-{uuid.uuid4().hex[:6]}",
+            name_en="PostGIS Carrier",
+            name_ar="ناقل بوستجيس",
+            tenant_type=TenantType.CARRIER_FLEET,
+        )
+        session.add_all([shipper, carrier])
+        await session.flush()
+
+        origin_hub = await session.scalar(select(LogisticsHub).where(LogisticsHub.hub_code == "YE-ADE"))
+        dest_hub = await session.scalar(select(LogisticsHub).where(LogisticsHub.hub_code == "YE-SAH"))
+        assert origin_hub is not None and dest_hub is not None
+
+        truck = Truck(
+            carrier_tenant_id=carrier.id,
+            home_hub_id=origin_hub.id,
+            plate_number=f"YE-PG-{uuid.uuid4().hex[:5].upper()}",
+            truck_type=TruckType.FLATBED_12M,
+            make_model="Mercedes Actros",
+            manufacture_year=2024,
+            payload_capacity_kg=25_000,
+            cargo_volume_cbm=Decimal("60.00"),
+            availability_status=TruckAvailabilityStatus.EN_ROUTE_LOADED,
+        )
+        session.add(truck)
+        await session.flush()
+
+        now = datetime.now(timezone.utc)
+        shipment = Shipment(
+            reference_code=f"SHP-PG-{uuid.uuid4().hex[:6].upper()}",
+            shipper_tenant_id=shipper.id,
+            assigned_carrier_tenant_id=carrier.id,
+            assigned_truck_id=truck.id,
+            origin_hub_id=origin_hub.id,
+            destination_hub_id=dest_hub.id,
+            origin_location="SRID=4326;POINT(45.018654 12.785497)",
+            destination_location="SRID=4326;POINT(44.191006 15.369445)",
+            origin_address_en="Aden Port",
+            origin_address_ar="ميناء عدن",
+            destination_address_en="Sanaa Hub",
+            destination_address_ar="مركز صنعاء",
+            title_en="PostGIS Freight",
+            title_ar="شحنة بوستجيس",
+            commodity_category="GENERAL",
+            required_truck_type=TruckType.FLATBED_12M,
+            cargo_weight_kg=18_000,
+            cargo_volume_cbm=Decimal("35.00"),
+            estimated_distance_km=Decimal("365.00"),
+            pickup_window_start=now - timedelta(hours=3),
+            pickup_window_end=now + timedelta(hours=1),
+            delivery_deadline_at=now + timedelta(days=2),
+            status=ShipmentStatus.DISPATCHED,
+            shipper_contact_phone="+967777000111",
+            consignee_contact_phone="+967777000222",
+            target_rate_cents=150_000,
+            agreed_rate_cents=150_000,
+        )
+        session.add(shipment)
+        await session.commit()
+        created_ids = {
+            "shipper_id": shipper.id,
+            "carrier_id": carrier.id,
+            "truck_id": truck.id,
+            "shipment_id": shipment.id,
+        }
+
+    async def override_session():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_async_session] = override_session
+    app.state.redis = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            t_start = now - timedelta(seconds=9_000)  # 2h 30m ago inside Aden Port geofence
+            p1 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(created_ids["truck_id"]),
+                    "shipment_id": str(created_ids["shipment_id"]),
+                    "latitude": 12.7856,
+                    "longitude": 45.0187,
+                    "speed_kmh": 0.0,
+                    "recorded_at": t_start.isoformat(),
+                },
+            )
+            assert p1.status_code == 202
+            assert p1.json()["geofence_state"] == "ARRIVED_PICKUP"
+
+            p2 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(created_ids["truck_id"]),
+                    "shipment_id": str(created_ids["shipment_id"]),
+                    "latitude": 12.7856,
+                    "longitude": 45.0187,
+                    "speed_kmh": 0.0,
+                    "recorded_at": now.isoformat(),
+                },
+            )
+            assert p2.status_code == 202
+            d2 = p2.json()
+            assert d2["geofence_state"] == "ARRIVED_PICKUP"
+            assert d2["detention"]["is_detention_active"] is True
+            assert d2["detention"]["billable_detention_minutes"] == 30
+            assert d2["detention"]["billable_detention_cents"] == 3_750
+            assert d2["detention"]["distance_to_pickup_meters"] < 804.672
+
+            p3 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(created_ids["truck_id"]),
+                    "shipment_id": str(created_ids["shipment_id"]),
+                    "latitude": 12.8300,
+                    "longitude": 45.0500,
+                    "speed_kmh": 65.0,
+                    "recorded_at": (now + timedelta(seconds=30)).isoformat(),
+                },
+            )
+            assert p3.status_code == 202
+            d3 = p3.json()
+            assert d3["geofence_state"] == "DEPARTED_PICKUP"
+            assert d3["detention"]["distance_to_pickup_meters"] > 804.672
+
+            ct = await client.get(
+                "/v2/telemetry/control-tower",
+                params={"near_lat": 12.8300, "near_lng": 45.0500, "radius_meters": 2000},
+            )
+            assert ct.status_code == 200
+            matched_units = [u for u in ct.json()["units"] if u["id"] == str(created_ids["truck_id"])]
+            assert len(matched_units) == 1
+            assert matched_units[0]["privacy_mode"] == "LIVE_SHIPMENT"
+    finally:
+        app.dependency_overrides.clear()
+        async with session_factory() as cleanup:
+            sh_row = await cleanup.get(Shipment, created_ids["shipment_id"])
+            if sh_row is not None:
+                await cleanup.delete(sh_row)
+            tr_row = await cleanup.get(Truck, created_ids["truck_id"])
+            if tr_row is not None:
+                await cleanup.delete(tr_row)
+            for tid in (created_ids["shipper_id"], created_ids["carrier_id"]):
+                t_row = await cleanup.get(Tenant, tid)
+                if t_row is not None:
+                    await cleanup.delete(t_row)
+            await cleanup.commit()
+        await test_engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_fallback_geofence_and_detention() -> None:
+    """Verify haversine_km SQLite fallback produces identical geofence & 2.5h detention outcomes."""
+    from apps.api_python.routers_telemetry import _session_supports_postgis
+
+    sqlite_engine = create_async_engine("sqlite+aiosqlite:///:memory:")
+    await bootstrap_database(sqlite_engine)
+    session_factory = async_sessionmaker(sqlite_engine, expire_on_commit=False)
+
+    async with session_factory() as session:
+        assert await _session_supports_postgis(session) is False
+
+        shipper = Tenant(
+            slug="sq-shipper",
+            name_en="SQLite Shipper",
+            name_ar="شاحن SQLite",
+            tenant_type=TenantType.SHIPPER_ENTERPRISE,
+        )
+        carrier = Tenant(
+            slug="sq-carrier",
+            name_en="SQLite Carrier",
+            name_ar="ناقل SQLite",
+            tenant_type=TenantType.CARRIER_FLEET,
+        )
+        origin_hub = LogisticsHub(
+            hub_code="YE-ADE-TST",
+            name_en="Aden Port Test",
+            name_ar="ميناء عدن تجريبي",
+            country_iso2="YE",
+            region_zone="SOUTH_YEMEN",
+            latitude=Decimal("12.785497"),
+            longitude=Decimal("45.018654"),
+            location="SRID=4326;POINT(45.018654 12.785497)",
+        )
+        dest_hub = LogisticsHub(
+            hub_code="YE-SAH-TST",
+            name_en="Sanaa Test",
+            name_ar="صنعاء تجريبي",
+            country_iso2="YE",
+            region_zone="NORTH_YEMEN",
+            latitude=Decimal("15.369445"),
+            longitude=Decimal("44.191006"),
+            location="SRID=4326;POINT(44.191006 15.369445)",
+        )
+        session.add_all([shipper, carrier, origin_hub, dest_hub])
+        await session.flush()
+
+        truck = Truck(
+            carrier_tenant_id=carrier.id,
+            home_hub_id=origin_hub.id,
+            plate_number="YE-SQ-10001",
+            truck_type=TruckType.FLATBED_12M,
+            make_model="Volvo FH",
+            manufacture_year=2024,
+            payload_capacity_kg=25_000,
+            cargo_volume_cbm=Decimal("60.00"),
+            availability_status=TruckAvailabilityStatus.EN_ROUTE_LOADED,
+        )
+        session.add(truck)
+        await session.flush()
+
+        now = datetime.now(timezone.utc)
+        shipment = Shipment(
+            reference_code="SHP-SQ-10001",
+            shipper_tenant_id=shipper.id,
+            assigned_carrier_tenant_id=carrier.id,
+            assigned_truck_id=truck.id,
+            origin_hub_id=origin_hub.id,
+            destination_hub_id=dest_hub.id,
+            origin_location="SRID=4326;POINT(45.018654 12.785497)",
+            destination_location="SRID=4326;POINT(44.191006 15.369445)",
+            origin_address_en="Aden",
+            origin_address_ar="عدن",
+            destination_address_en="Sanaa",
+            destination_address_ar="صنعاء",
+            title_en="SQLite Fallback Freight",
+            title_ar="شحنة SQLite",
+            commodity_category="GENERAL",
+            required_truck_type=TruckType.FLATBED_12M,
+            cargo_weight_kg=18_000,
+            cargo_volume_cbm=Decimal("35.00"),
+            estimated_distance_km=Decimal("365.00"),
+            pickup_window_start=now - timedelta(hours=3),
+            pickup_window_end=now + timedelta(hours=1),
+            delivery_deadline_at=now + timedelta(days=2),
+            status=ShipmentStatus.DISPATCHED,
+            shipper_contact_phone="+967777000111",
+            consignee_contact_phone="+967777000222",
+            target_rate_cents=150_000,
+            agreed_rate_cents=150_000,
+        )
+        session.add(shipment)
+        await session.commit()
+        truck_id, shipment_id = truck.id, shipment.id
+
+    async def override_session():
+        async with session_factory() as s:
+            yield s
+
+    app.dependency_overrides[get_async_session] = override_session
+    app.state.redis = None
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            t_start = now - timedelta(seconds=9_000)
+            p1 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(truck_id),
+                    "shipment_id": str(shipment_id),
+                    "latitude": 12.7856,
+                    "longitude": 45.0187,
+                    "speed_kmh": 0.0,
+                    "recorded_at": t_start.isoformat(),
+                },
+            )
+            assert p1.status_code == 202
+            assert p1.json()["geofence_state"] == "ARRIVED_PICKUP"
+
+            p2 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(truck_id),
+                    "shipment_id": str(shipment_id),
+                    "latitude": 12.7856,
+                    "longitude": 45.0187,
+                    "speed_kmh": 0.0,
+                    "recorded_at": now.isoformat(),
+                },
+            )
+            assert p2.status_code == 202
+            d2 = p2.json()
+            assert d2["detention"]["is_detention_active"] is True
+            assert d2["detention"]["billable_detention_minutes"] == 30
+            assert d2["detention"]["billable_detention_cents"] == 3_750
+
+            p3 = await client.post(
+                "/v2/telemetry/pings",
+                json={
+                    "truck_id": str(truck_id),
+                    "shipment_id": str(shipment_id),
+                    "latitude": 12.8300,
+                    "longitude": 45.0500,
+                    "speed_kmh": 65.0,
+                    "recorded_at": (now + timedelta(seconds=30)).isoformat(),
+                },
+            )
+            assert p3.status_code == 202
+            assert p3.json()["geofence_state"] == "DEPARTED_PICKUP"
+    finally:
+        app.dependency_overrides.clear()
+        await sqlite_engine.dispose()

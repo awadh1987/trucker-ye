@@ -1259,6 +1259,7 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("1000", "Operating Cash — USD Treasury", "النقد التشغيلي - الخزينة بالدولار", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1010", "Escrow Trust Cash Account", "حساب أمانة الضمان المالي", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1100", "Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1200", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("2000", "Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2100", "Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين", AccountCategory.LIABILITY, NormalBalance.CREDIT),
@@ -1268,7 +1269,9 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("4010", "QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4020", "Direct Truck Rental Platform Revenue", "إيرادات منصة تأجير الشاحنات المباشر", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4030", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4040", "SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("5000", "Carrier Linehaul Settlement Expense", "تكلفة نقل الناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("5010", "Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5100", "FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل", AccountCategory.EXPENSE, NormalBalance.DEBIT),
 ]
 
@@ -1317,16 +1320,25 @@ async def get_async_session() -> AsyncGenerator[AsyncSession, None]:
 
 
 async def bootstrap_database(target_engine: AsyncEngine | None = None) -> None:
-    """Enable PostGIS + TimescaleDB (on PostgreSQL), create tables, and seed reference data."""
+    """Enable PostGIS + optional TimescaleDB (on PostgreSQL), create tables, and seed reference data."""
     active_engine = target_engine or engine
     is_sqlite = active_engine.dialect.name == "sqlite"
 
     async with active_engine.begin() as conn:
+        has_timescaledb = False
         if not is_sqlite:
             await conn.execute(text("CREATE EXTENSION IF NOT EXISTS postgis;"))
-            await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"))
+            has_timescaledb = bool(
+                (
+                    await conn.execute(
+                        text("SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb';")
+                    )
+                ).scalar()
+            )
+            if has_timescaledb:
+                await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"))
         await conn.run_sync(Base.metadata.create_all)
-        if not is_sqlite:
+        if not is_sqlite and has_timescaledb:
             await conn.execute(
                 text(
                     "SELECT create_hypertable("

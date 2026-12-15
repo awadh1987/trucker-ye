@@ -23,14 +23,21 @@ depends_on: str | Sequence[str] | None = None
 def upgrade() -> None:
     bind = op.get_bind()
     is_postgres = bind.dialect.name == "postgresql"
+    has_timescaledb = False
 
     if is_postgres:
         op.execute(sa.text("CREATE EXTENSION IF NOT EXISTS postgis;"))
-        op.execute(sa.text("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"))
+        has_timescaledb = bool(
+            bind.execute(
+                sa.text("SELECT 1 FROM pg_available_extensions WHERE name = 'timescaledb';")
+            ).scalar()
+        )
+        if has_timescaledb:
+            op.execute(sa.text("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"))
 
     Base.metadata.create_all(bind=bind, checkfirst=True)
 
-    if is_postgres:
+    if is_postgres and has_timescaledb:
         op.execute(
             sa.text(
                 "SELECT create_hypertable("
