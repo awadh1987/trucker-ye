@@ -7,6 +7,8 @@ import {
   AlertCircle,
   ArrowLeftRight,
   ArrowUpRight,
+  Bot,
+  Boxes,
   CheckCircle2,
   ClipboardCheck,
   Copy,
@@ -16,6 +18,7 @@ import {
   Lock,
   Navigation,
   Package,
+  Radar,
   RefreshCw,
   Scale,
   ShieldCheck,
@@ -45,8 +48,11 @@ import { BrandedDocumentStudioModal } from './BrandedDocumentStudioModal';
 import { PaymentLifecycleModal } from './PaymentLifecycleModal';
 import { ExcelImportModal } from './ExcelImportExportPanel';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
+import { LiveControlTowerPanel } from './LiveControlTowerPanel';
+import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
+import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 
-type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'EARNINGS' | 'RECORDS';
+type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'EARNINGS' | 'RECORDS';
 
 interface PendingPayoutAction {
   kind: 'FUEL_ADVANCE' | 'SETTLEMENT';
@@ -560,6 +566,22 @@ export function CarrierOperationsConsole() {
           label: t('Active Trips', 'الرحلات النشطة'),
           icon: <Navigation className="w-4 h-4" />,
           badge: activeTrips.length,
+        },
+        {
+          id: 'CONTROL_TOWER',
+          label: t('GPS Control Tower', 'برج المراقبة GPS'),
+          icon: <Radar className="w-4 h-4" />,
+          badge: activeTrips.length,
+        },
+        {
+          id: 'WMS_LOAD',
+          label: t('3D Load & Axle Plan', 'تخطيط التحميل 3D'),
+          icon: <Boxes className="w-4 h-4" />,
+        },
+        {
+          id: 'AI_OPS',
+          label: t('AI Ops (Atlas/Mercury)', 'العمليات الذكية'),
+          icon: <Bot className="w-4 h-4" />,
         },
         {
           id: 'EARNINGS',
@@ -1598,6 +1620,21 @@ export function CarrierOperationsConsole() {
           void executeVerifiedPayout(res.actionToken);
         }}
       />
+      {activeTab === 'CONTROL_TOWER' && (
+        <LiveControlTowerPanel
+          mode="CARRIER"
+          onOpenShipmentChat={(id) => {
+            setChatShipmentId(id);
+            setActiveTab('TRIPS');
+          }}
+        />
+      )}
+      {activeTab === 'AI_OPS' && (
+        <AiWorkflowsStudioPanel portalRole="CARRIER" defaultAgent="ATLAS" />
+      )}
+      {activeTab === 'WMS_LOAD' && (
+        <WmsLoadBuilderPanel defaultView="LOAD_3D" />
+      )}
       {activeTab === 'RECORDS' && (
         <UsersAndItemsGovernancePanel
           mode="FLEET"

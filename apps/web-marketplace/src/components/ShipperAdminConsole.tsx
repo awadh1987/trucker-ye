@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
+  Boxes,
   Building2,
   CheckCircle2,
   Crown,
@@ -37,6 +38,7 @@ import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 
 interface ShipperOverviewPayload {
   tenantSlug: string;
@@ -76,7 +78,7 @@ interface ShipperOverviewPayload {
   auditLogs: AdminAuditLogEntry[];
 }
 
-type ShipperTab = 'warehouses' | 'procurement' | 'rbac' | 'finance' | 'billing' | 'governance' | 'email';
+type ShipperTab = 'warehouses' | 'wms' | 'procurement' | 'rbac' | 'finance' | 'billing' | 'governance' | 'email';
 
 const ACCESS_LEVELS: PermissionAccessLevel[] = ['NONE', 'READ', 'WRITE', 'APPROVE'];
 const BOOKING_MODES: { value: BookingMode; labelEn: string; labelAr: string }[] = [
@@ -458,6 +460,7 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
 
   const tabs: { id: ShipperTab; labelEn: string; labelAr: string; icon: React.ReactNode }[] = [
     { id: 'warehouses', labelEn: 'Warehouses & White-Label', labelAr: 'المستودعات والهوية التجارية', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'wms', labelEn: 'WMS & 3D Load-Builder', labelAr: 'المستودعات والتحميل 3D', icon: <Boxes className="w-4 h-4" /> },
     { id: 'procurement', labelEn: 'Procurement & Lanes', labelAr: 'المشتريات والمسارات', icon: <Sliders className="w-4 h-4" /> },
     { id: 'rbac', labelEn: 'Team RBAC & Scopes', labelAr: 'صلاحيات الفريق', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'finance', labelEn: 'Escrow Wallet & Analytics', labelAr: 'المحفظة وتحليلات المسارات', icon: <Wallet className="w-4 h-4" /> },
@@ -1276,6 +1279,8 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
           onRefreshParent={() => void loadOverview()}
         />
       )}
+
+      {tab === 'wms' && <WmsLoadBuilderPanel defaultView="INVENTORY" />}
 
       {tab === 'email' && (
         <EmailTemplatesConfigPanel defaultTenantSlug={data.tenantSlug} allowTenantSelector={false} />

@@ -19,7 +19,7 @@ from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api_python.models import (
@@ -41,44 +41,73 @@ router = APIRouter(tags=["WMS & 3D Load Builder"])
 
 
 class WmsUomCode(str, enum.Enum):
-    """Standard warehouse handling hierarchy codes."""
+    """Universal warehouse handling, weight, and volume UoM codes."""
 
     EA = "EA"
+    PACK = "PACK"
     BOX = "BOX"
     CASE = "CASE"
     PALLET = "PALLET"
+    KG = "KG"
+    METRIC_TON = "METRIC_TON"
+    CBM = "CBM"
+    L = "L"
 
 
 DEFAULT_UOM_TO_EA: Final[dict[WmsUomCode, Decimal]] = {
     WmsUomCode.EA: Decimal("1"),
+    WmsUomCode.PACK: Decimal("6"),
     WmsUomCode.BOX: Decimal("12"),
     WmsUomCode.CASE: Decimal("48"),
     WmsUomCode.PALLET: Decimal("1920"),
+    WmsUomCode.KG: Decimal("2"),
+    WmsUomCode.METRIC_TON: Decimal("2000"),
+    WmsUomCode.CBM: Decimal("500"),
+    WmsUomCode.L: Decimal("0.5"),
 }
 
 WMS_TO_DB_UOM: Final[dict[WmsUomCode, UomType]] = {
     WmsUomCode.EA: UomType.UNIT,
+    WmsUomCode.PACK: UomType.UNIT,
     WmsUomCode.BOX: UomType.CARTON,
     WmsUomCode.CASE: UomType.CARTON,
     WmsUomCode.PALLET: UomType.PALLET,
+    WmsUomCode.KG: UomType.KILOGRAM,
+    WmsUomCode.METRIC_TON: UomType.METRIC_TON,
+    WmsUomCode.CBM: UomType.CBM,
+    WmsUomCode.L: UomType.CBM,
 }
 
 
 class UomLadderConfig(BaseModel):
     """Customizable per-SKU UoM ratios anchored at EA (each = 1)."""
 
+    ea_per_pack: Decimal = Field(default=Decimal("6"), gt=Decimal("0"))
     ea_per_box: Decimal = Field(default=Decimal("12"), gt=Decimal("0"))
     boxes_per_case: Decimal = Field(default=Decimal("4"), gt=Decimal("0"))
     cases_per_pallet: Decimal = Field(default=Decimal("40"), gt=Decimal("0"))
+    unit_weight_kg: Decimal = Field(default=Decimal("0.5"), gt=Decimal("0"))
+    unit_volume_cbm: Decimal = Field(default=Decimal("0.002"), gt=Decimal("0"))
 
     def factor_to_ea(self, uom: WmsUomCode) -> Decimal:
         if uom == WmsUomCode.EA:
             return Decimal("1")
+        if uom == WmsUomCode.PACK:
+            return self.ea_per_pack
         if uom == WmsUomCode.BOX:
             return self.ea_per_box
         if uom == WmsUomCode.CASE:
             return self.ea_per_box * self.boxes_per_case
-        return self.ea_per_box * self.boxes_per_case * self.cases_per_pallet
+        if uom == WmsUomCode.PALLET:
+            return self.ea_per_box * self.boxes_per_case * self.cases_per_pallet
+        if uom == WmsUomCode.KG:
+            return Decimal("1") / self.unit_weight_kg
+        if uom == WmsUomCode.METRIC_TON:
+            return Decimal("1000") / self.unit_weight_kg
+        if uom == WmsUomCode.CBM:
+            return Decimal("1") / self.unit_volume_cbm
+        # L (Liter): 1000 L = 1 CBM
+        return Decimal("0.001") / self.unit_volume_cbm
 
 
 def convert_uom_quantity(
@@ -87,23 +116,25 @@ def convert_uom_quantity(
     to_uom: WmsUomCode,
     ladder: UomLadderConfig | None = None,
 ) -> dict[str, Any]:
-    """Deterministically convert quantities across EA, BOX, CASE, and PALLET."""
+    """Deterministically convert quantities across EA, PACK, BOX, CASE, PALLET, KG, METRIC_TON, CBM, and L."""
     cfg = ladder or UomLadderConfig()
     ea_qty = quantity * cfg.factor_to_ea(from_uom)
     converted = (ea_qty / cfg.factor_to_ea(to_uom)).quantize(
         Decimal("0.0001"), rounding=ROUND_HALF_UP
     )
+    est_weight_kg = (ea_qty * cfg.unit_weight_kg).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    est_vol_cbm = (ea_qty * cfg.unit_volume_cbm).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
     return {
         "input_quantity": float(quantity),
         "from_uom": from_uom.value,
         "to_uom": to_uom.value,
         "base_ea_quantity": float(ea_qty.quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)),
         "converted_quantity": float(converted),
+        "estimated_weight_kg": float(est_weight_kg),
+        "estimated_volume_cbm": float(est_vol_cbm),
         "ladder": {
-            "EA": 1.0,
-            "BOX": float(cfg.factor_to_ea(WmsUomCode.BOX)),
-            "CASE": float(cfg.factor_to_ea(WmsUomCode.CASE)),
-            "PALLET": float(cfg.factor_to_ea(WmsUomCode.PALLET)),
+            code.value: float(cfg.factor_to_ea(code).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP))
+            for code in WmsUomCode
         },
     }
 
@@ -119,6 +150,8 @@ class TrailerProfileCode(str, enum.Enum):
     SPRINTER_VAN = "SPRINTER_VAN"
     BOX_TRUCK_26 = "BOX_TRUCK_26"
     DRY_VAN_53 = "DRY_VAN_53"
+    FLATBED_12M = "FLATBED_12M"
+    REEFER_40FT = "REEFER_40FT"
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +202,26 @@ TRAILER_SPECS: Final[dict[TrailerProfileCode, TrailerSpec]] = {
         height_cm=274,
         max_payload_kg=20_412,
         max_payload_lbs=45_000,
+    ),
+    TrailerProfileCode.FLATBED_12M: TrailerSpec(
+        code=TrailerProfileCode.FLATBED_12M,
+        name_en="12m Heavy Flatbed Trailer (GCC/Yemen)",
+        name_ar="سطحة ثقيلة 12 متر (اليمن والخليج)",
+        length_cm=1_220,
+        width_cm=244,
+        height_cm=260,
+        max_payload_kg=28_000,
+        max_payload_lbs=61_729,
+    ),
+    TrailerProfileCode.REEFER_40FT: TrailerSpec(
+        code=TrailerProfileCode.REEFER_40FT,
+        name_en="40ft Chilled Reefer Trailer",
+        name_ar="براد مبرد 40 قدم",
+        length_cm=1_156,
+        width_cm=229,
+        height_cm=250,
+        max_payload_kg=24_000,
+        max_payload_lbs=52_911,
     ),
 }
 
@@ -480,9 +533,39 @@ async def list_wms_skus(
     }
 
 
+@router.get("/v2/wms/overview")
+@router.get("/api/v2/wms/overview")
+async def get_wms_overview(
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Read-only WMS overview returning supported UoM codes, trailer specs, and live SKU count."""
+    sku_count = await session.scalar(select(func.count()).select_from(InventoryItem))
+    return {
+        "uom_codes": [code.value for code in WmsUomCode],
+        "trailers": [
+            {
+                "profile": spec.code.value,
+                "name_en": spec.name_en,
+                "name_ar": spec.name_ar,
+                "interior_cm": {
+                    "length": spec.length_cm,
+                    "width": spec.width_cm,
+                    "height": spec.height_cm,
+                },
+                "interior_volume_cbm": spec.interior_volume_cbm,
+                "max_payload_kg": spec.max_payload_kg,
+                "max_payload_lbs": spec.max_payload_lbs,
+            }
+            for spec in TRAILER_SPECS.values()
+        ],
+        "sku_count": int(sku_count or 0),
+    }
+
+
 @router.post("/v2/wms/uom/convert")
+@router.post("/api/v2/wms/uom/convert")
 async def api_convert_uom(body: UomConvertRequest) -> dict[str, Any]:
-    """Universal UoM converter across EA, BOX, CASE, and PALLET."""
+    """Universal UoM converter across EA, PACK, BOX, CASE, PALLET, KG, METRIC_TON, CBM, and L."""
     return convert_uom_quantity(
         quantity=body.quantity,
         from_uom=body.from_uom,
@@ -572,6 +655,7 @@ async def receive_asn_barcode(
 
 
 @router.post("/v2/wms/load-builder/plan")
+@router.post("/api/v2/wms/load-builder/plan")
 async def build_3d_trailer_load_plan(body: LoadBuilderPlanRequest) -> dict[str, Any]:
     """Generate a 3D coordinate packing plan & DOT axle/weight check for commercial trailers."""
     return plan_3d_trailer_load(body)

@@ -87,6 +87,7 @@ import {
 import { dispatchPlatformNotification, sendOperationalEmail } from '@/lib/commsEngine';
 import { handleAiGet, handleAiPost } from '@/lib/aiApiHandlers';
 import { handleGovernanceGet, handleGovernancePost } from '@/lib/governanceApiHandlers';
+import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
 import {
   handlePlatformGet,
   handlePlatformJsonPost,
@@ -215,6 +216,11 @@ export async function GET(req: NextRequest, context: RouteContext) {
   // Humanized AI Assistant, Bilingual Voice Concierge & Domain Context
   if (path[0] === 'ai' || path[0] === 'ai-agents') {
     return handleAiGet(req, path);
+  }
+
+  // WMS Zones/Bins, Universal UoM & 3D Load-Builder
+  if (path[0] === 'wms') {
+    return handleWmsGet(req, path);
   }
 
   // Operations Governance: Payments, Holds/Refunds, Documents, Email/Auto-Replies, Users/Items, Import
@@ -433,6 +439,227 @@ export async function GET(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ detail: `Tracking token "${path[2]}" not found.` }, { status: 404 });
     }
     return NextResponse.json(detail);
+  }
+
+  if (route === 'telemetry/control-tower') {
+    const authUser = getAuthenticatedUser(req);
+    const isAuthenticated = Boolean(authUser);
+    const carrierFilter = req.nextUrl.searchParams.get('carrier_slug')?.trim().toLowerCase() || '';
+    const shipperFilter = req.nextUrl.searchParams.get('shipper_slug')?.trim().toLowerCase() || '';
+    const statusFilter = req.nextUrl.searchParams.get('status')?.trim().toUpperCase() || '';
+    const healthFilter = req.nextUrl.searchParams.get('health')?.trim().toUpperCase() || '';
+
+    const activeTerminalStatuses = new Set(['DELIVERED', 'SETTLED', 'CANCELLED']);
+    const pingByTruck = new Map<string, TelemetryPingRecord[]>();
+    for (const p of store.telemetryPings) {
+      const list = pingByTruck.get(p.truckId) || [];
+      list.push(p);
+      pingByTruck.set(p.truckId, list);
+    }
+
+    const maskDriverForGuest = (rawDriver: string) =>
+      isAuthenticated ? rawDriver : rawDriver.replace(/\(\+[\d\s-]+\)/g, '(Verified Driver)');
+
+    const units = store.trucks
+      .filter((tr) => !tr.deleted && !tr.archived)
+      .map((tr) => {
+        const linkedShipment = store.shipments.find(
+          (sh) =>
+            !activeTerminalStatuses.has(sh.status) &&
+            (sh.assignedTruckId === tr.id ||
+              (tr.assignedShipmentRef && sh.ref === tr.assignedShipmentRef))
+        );
+        const truckPings = (pingByTruck.get(tr.id) || []).sort(
+          (a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime()
+        );
+        const opDetail = linkedShipment
+          ? buildShipmentOperationDetail(linkedShipment.id, { publicMask: !isAuthenticated })
+          : null;
+        const latestPing =
+          opDetail?.latestPing ||
+          (truckPings.length > 0 ? truckPings[truckPings.length - 1] : undefined) ||
+          null;
+
+        const isLiveShipment = Boolean(linkedShipment) || tr.status === 'EN_ROUTE_LOADED';
+        const privacyMode: 'LIVE_SHIPMENT' | 'CITY_LEVEL' = isLiveShipment
+          ? 'LIVE_SHIPMENT'
+          : 'CITY_LEVEL';
+
+        const rawLat = latestPing?.latitude ?? tr.latitude;
+        const rawLng = latestPing?.longitude ?? tr.longitude;
+        const latitude = isLiveShipment ? Number(rawLat.toFixed(5)) : Number(rawLat.toFixed(2));
+        const longitude = isLiveShipment ? Number(rawLng.toFixed(5)) : Number(rawLng.toFixed(2));
+
+        const healthStatus: TelemetryHealthStatus = isLiveShipment
+          ? latestPing?.healthStatus || linkedShipment?.telemetryHealth || 'ON_TIME'
+          : 'ON_TIME';
+
+        const geofenceState = isLiveShipment
+          ? opDetail?.detention.geofenceState ||
+            latestPing?.geofenceState ||
+            'IN_TRANSIT'
+          : 'CITY_HUB_STANDBY';
+
+        const originHub =
+          opDetail?.originHub ||
+          (linkedShipment?.originHubCode
+            ? REGIONAL_HUBS.find((h) => h.hub_code === linkedShipment.originHubCode) || null
+            : null);
+        const destinationHub =
+          opDetail?.destinationHub ||
+          (linkedShipment?.destinationHubCode
+            ? REGIONAL_HUBS.find((h) => h.hub_code === linkedShipment.destinationHubCode) || null
+            : null);
+
+        const trackingToken = linkedShipment ? linkedShipment.trackingToken || linkedShipment.ref : null;
+
+        return {
+          id: tr.id,
+          slug: tr.slug,
+          plate: tr.plate,
+          model: tr.model,
+          type: tr.type,
+          driver: maskDriverForGuest(tr.driver),
+          license: tr.license,
+          status: tr.status,
+          privacyMode,
+          carrierSlug: tr.carrier_slug || null,
+          carrierNameEn: tr.carrier_name_en || null,
+          carrierNameAr: tr.carrier_name_ar || null,
+          cityEn: tr.city_en || null,
+          cityAr: tr.city_ar || null,
+          corridorLabelEn: tr.corridorLabelEn || null,
+          corridorLabelAr: tr.corridorLabelAr || null,
+          hasReeferUnit: Boolean(tr.has_reefer_unit),
+          gccCrossBorderApproved: Boolean(tr.gcc_cross_border_approved),
+          latitude,
+          longitude,
+          speedKmh: isLiveShipment ? (latestPing?.speedKmh ?? 0) : 0,
+          headingDeg: isLiveShipment ? (latestPing?.headingDeg ?? 0) : 0,
+          reeferTempCelsius: isLiveShipment ? (latestPing?.reeferTempCelsius ?? null) : null,
+          hosRemainingHours: isLiveShipment ? (latestPing?.hosRemainingHours ?? 8.5) : null,
+          healthStatus,
+          geofenceState,
+          detention: isLiveShipment ? opDetail?.detention || null : null,
+          estimatedEtaHours: isLiveShipment ? opDetail?.estimatedEtaHours ?? null : null,
+          remainingDistanceKm: isLiveShipment ? opDetail?.remainingDistanceKm ?? null : null,
+          shipmentId: linkedShipment?.id || null,
+          shipmentRef: linkedShipment?.ref || null,
+          shipmentTitleEn: linkedShipment?.titleEn || null,
+          shipmentTitleAr: linkedShipment?.titleAr || null,
+          shipmentStatus: linkedShipment?.status || null,
+          shipperSlug: linkedShipment?.shipperSlug || null,
+          shipperNameEn: linkedShipment?.shipperNameEn || null,
+          shipperNameAr: linkedShipment?.shipperNameAr || null,
+          trackingToken,
+          shareableTrackPath: trackingToken ? `/track/${trackingToken}` : null,
+          rateUsdCents: linkedShipment ? linkedShipment.rate : tr.rate,
+          lastPingAt: latestPing?.recordedAt || tr.lastPingAt || null,
+          originHub,
+          destinationHub,
+          latestPing: isLiveShipment ? latestPing : null,
+          pings: isLiveShipment ? opDetail?.pings || truckPings : [],
+        };
+      })
+      .filter((u) => {
+        if (carrierFilter && (u.carrierSlug || '').toLowerCase() !== carrierFilter) return false;
+        if (shipperFilter && (u.shipperSlug || '').toLowerCase() !== shipperFilter) return false;
+        if (statusFilter && statusFilter !== 'ALL' && u.status.toUpperCase() !== statusFilter) {
+          return false;
+        }
+        if (healthFilter && healthFilter !== 'ALL' && u.healthStatus.toUpperCase() !== healthFilter) {
+          return false;
+        }
+        return true;
+      });
+
+    const truckById = new Map(store.trucks.map((tr) => [tr.id, tr]));
+    const shipmentById = new Map(store.shipments.map((sh) => [sh.id, sh]));
+
+    const pingEvents = store.telemetryPings
+      .filter(
+        (p) =>
+          p.geofenceState !== 'IN_TRANSIT' ||
+          p.healthStatus !== 'ON_TIME' ||
+          Boolean(p.checkpointNoteEn || p.checkpointNoteAr)
+      )
+      .map((p) => {
+        const tr = truckById.get(p.truckId);
+        const sh = p.shipmentId ? shipmentById.get(p.shipmentId) : undefined;
+        return {
+          id: p.id,
+          source: 'PING' as const,
+          shipmentId: p.shipmentId || null,
+          shipmentRef: sh?.ref || null,
+          truckId: p.truckId,
+          plate: tr?.plate || p.truckId,
+          geofenceState: p.geofenceState,
+          healthStatus: p.healthStatus,
+          titleEn:
+            p.checkpointNoteEn ||
+            `0.5-Mile Geofence: ${p.geofenceState.replace(/_/g, ' ')}`,
+          titleAr:
+            p.checkpointNoteAr ||
+            `نطاق السياج 0.5 ميل: ${p.geofenceState.replace(/_/g, ' ')}`,
+          latitude: Number(p.latitude.toFixed(4)),
+          longitude: Number(p.longitude.toFixed(4)),
+          speedKmh: p.speedKmh,
+          recordedAt: p.recordedAt,
+        };
+      });
+
+    const checkpointEvents = store.auditEvents
+      .filter((e) => e.eventType === 'CHECKPOINT')
+      .map((e) => {
+        const sh = shipmentById.get(e.shipmentId);
+        const tr = sh?.assignedTruckId ? truckById.get(sh.assignedTruckId) : undefined;
+        return {
+          id: e.id,
+          source: 'AUDIT' as const,
+          shipmentId: e.shipmentId,
+          shipmentRef: sh?.ref || null,
+          truckId: tr?.id || null,
+          plate: tr?.plate || sh?.assignedTruckPlate || null,
+          geofenceState: sh?.status || 'CHECKPOINT',
+          healthStatus: sh?.telemetryHealth || ('ON_TIME' as TelemetryHealthStatus),
+          titleEn: e.titleEn,
+          titleAr: e.titleAr,
+          latitude: typeof e.latitude === 'number' ? Number(e.latitude.toFixed(4)) : null,
+          longitude: typeof e.longitude === 'number' ? Number(e.longitude.toFixed(4)) : null,
+          speedKmh: null,
+          recordedAt: e.createdAt,
+        };
+      });
+
+    const geofenceEvents = [...pingEvents, ...checkpointEvents]
+      .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime())
+      .slice(0, 40);
+
+    const summary = {
+      totalTrucks: units.length,
+      availableNow: units.filter((u) => u.status === 'AVAILABLE_NOW').length,
+      availableSoon: units.filter((u) => u.status === 'AVAILABLE_SOON').length,
+      enRouteLoaded: units.filter((u) => u.status === 'EN_ROUTE_LOADED').length,
+      onTimeCount: units.filter((u) => u.healthStatus === 'ON_TIME').length,
+      weatherTrafficRiskCount: units.filter((u) => u.healthStatus === 'WEATHER_TRAFFIC_RISK').length,
+      delayedExceptionCount: units.filter((u) => u.healthStatus === 'DELAYED_EXCEPTION').length,
+      activeGeofenceAlerts: geofenceEvents.filter(
+        (ev) =>
+          ev.geofenceState !== 'IN_TRANSIT' || ev.healthStatus === 'DELAYED_EXCEPTION'
+      ).length,
+      activeFreightValueUsdCents: units
+        .filter((u) => u.privacyMode === 'LIVE_SHIPMENT')
+        .reduce((sum, u) => sum + (u.rateUsdCents || 0), 0),
+      halfMileMeters: HALF_MILE_METERS,
+      generatedAt: new Date().toISOString(),
+    };
+
+    return NextResponse.json({
+      summary,
+      units,
+      geofenceEvents,
+      hubsCount: REGIONAL_HUBS.length,
+    });
   }
 
   if (route === 'accounting/journals') {
@@ -816,6 +1043,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // ==========================================================================
   if (path[0] === 'ai' || path[0] === 'ai-agents') {
     return withIdempotency(handleAiPost(req, path, body));
+  }
+
+  // ==========================================================================
+  // WMS Zones/Bins, Universal UoM & 3D Load-Builder
+  // ==========================================================================
+  if (path[0] === 'wms') {
+    return withIdempotency(handleWmsPost(req, path, body));
   }
 
   // ==========================================================================
@@ -2633,6 +2867,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     let geofenceState: TelemetryPingRecord['geofenceState'] = 'IN_TRANSIT';
     if (shipment) {
+      const prevPing = store.telemetryPings
+        .filter((p) => p.shipmentId === shipment.id)
+        .sort((a, b) => new Date(b.recordedAt).getTime() - new Date(a.recordedAt).getTime())[0];
+
       const originHub = REGIONAL_HUBS.find((h) => h.hub_code === shipment.originHubCode);
       const destHub = REGIONAL_HUBS.find((h) => h.hub_code === shipment.destinationHubCode);
       const borderHub = REGIONAL_HUBS.find((h) => h.hub_code === 'YE-WAD');
@@ -2651,6 +2889,19 @@ export async function POST(req: NextRequest, context: RouteContext) {
         if (shipment.status === 'IN_TRANSIT' || shipment.status === 'AT_BORDER' || shipment.status === 'AT_PICKUP') {
           shipment.status = 'AT_DELIVERY';
         }
+      } else if (
+        dPickupM !== null &&
+        dPickupM > HALF_MILE_METERS &&
+        (prevPing?.geofenceState === 'ARRIVED_PICKUP' || shipment.status === 'AT_PICKUP')
+      ) {
+        geofenceState = 'DEPARTED_PICKUP';
+        shipment.status = 'IN_TRANSIT';
+      } else if (
+        dDeliveryM !== null &&
+        dDeliveryM > HALF_MILE_METERS &&
+        (prevPing?.geofenceState === 'ARRIVED_DELIVERY' || shipment.status === 'AT_DELIVERY')
+      ) {
+        geofenceState = 'DEPARTED_DELIVERY';
       } else if (dBorderM !== null && dBorderM <= 5000) {
         geofenceState = 'AT_BORDER';
       } else {

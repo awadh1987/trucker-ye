@@ -7,6 +7,8 @@ import {
   AlertCircle,
   ArrowLeftRight,
   ArrowUpRight,
+  Bot,
+  Boxes,
   CheckCircle2,
   Copy,
   FileCheck2,
@@ -15,6 +17,7 @@ import {
   Package,
   Plus,
   PlusCircle,
+  Radar,
   RefreshCw,
   ShieldCheck,
   Thermometer,
@@ -43,8 +46,11 @@ import { BrandedDocumentStudioModal } from './BrandedDocumentStudioModal';
 import { PaymentLifecycleModal } from './PaymentLifecycleModal';
 import { ExcelImportModal } from './ExcelImportExportPanel';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
+import { LiveControlTowerPanel } from './LiveControlTowerPanel';
+import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
+import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 
-type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'RECORDS';
+type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'RECORDS';
 
 const UOM_OPTIONS: ShipmentSkuItem['uom'][] = [
   'PALLET',
@@ -494,6 +500,22 @@ export function ShipperOperationsConsole() {
           label: t('Rent Available Trucks', 'تأجير شاحنة مباشرة'),
           icon: <Truck className="w-4 h-4" />,
           badge: trucks.length,
+        },
+        {
+          id: 'CONTROL_TOWER',
+          label: t('GPS Control Tower', 'برج المراقبة GPS'),
+          icon: <Radar className="w-4 h-4" />,
+          badge: shipments.length,
+        },
+        {
+          id: 'WMS_LOAD',
+          label: t('WMS & 3D Load', 'المستودعات والتحميل 3D'),
+          icon: <Boxes className="w-4 h-4" />,
+        },
+        {
+          id: 'AI_OPS',
+          label: t('AI Concierge (Nova/Sentinel)', 'المساعد الذكي نوفا'),
+          icon: <Bot className="w-4 h-4" />,
         },
         {
           id: 'RECORDS',
@@ -1518,6 +1540,21 @@ export function ShipperOperationsConsole() {
           </section>
         );
       })()}
+      {activeTab === 'CONTROL_TOWER' && (
+        <LiveControlTowerPanel
+          mode="SHIPPER"
+          onOpenShipmentChat={(id) => {
+            setChatShipmentId(id);
+            setActiveTab('SHIPMENTS');
+          }}
+        />
+      )}
+      {activeTab === 'AI_OPS' && (
+        <AiWorkflowsStudioPanel portalRole="SHIPPER" defaultAgent="NOVA" />
+      )}
+      {activeTab === 'WMS_LOAD' && (
+        <WmsLoadBuilderPanel defaultView="LOAD_3D" />
+      )}
       {activeTab === 'RECORDS' && (
         <UsersAndItemsGovernancePanel
           mode="SHIPPER"

@@ -5,6 +5,8 @@ import Link from 'next/link';
 import {
   AlertTriangle,
   BookOpenCheck,
+  Bot,
+  Boxes,
   Building2,
   CheckCircle2,
   Coins,
@@ -43,6 +45,8 @@ import { useTrucker } from '../context/TruckerContext';
 import { WhatsApp2FAModal } from './WhatsApp2FAModal';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
+import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
+import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionTiersAdminPanel } from './SubscriptionTiersAdminPanel';
 import { HomeMediaCmsPanel } from './HomeMediaCmsPanel';
@@ -89,6 +93,8 @@ type SuperTab =
   | 'ledger'
   | 'gateways'
   | 'governance'
+  | 'wms'
+  | 'ai_agents'
   | 'email'
   | 'audit';
 
@@ -527,6 +533,8 @@ export function SuperAdminControlTower() {
     { id: 'ledger', labelEn: 'US GAAP Trial Balance', labelAr: 'ميزان المراجعة GAAP', icon: <BookOpenCheck className="w-4 h-4" /> },
     { id: 'gateways', labelEn: 'Gateways & RBAC', labelAr: 'البوابات ومصفوفة RBAC', icon: <Settings2 className="w-4 h-4" /> },
     { id: 'governance', labelEn: 'Users, Items & Payments', labelAr: 'المستخدمون والأصناف والمدفوعات', icon: <Users className="w-4 h-4" /> },
+    { id: 'wms', labelEn: 'WMS & 3D Load-Builder', labelAr: 'المستودعات والتحميل 3D', icon: <Boxes className="w-4 h-4" /> },
+    { id: 'ai_agents', labelEn: 'AI Agents (Atlas/Nova/Mercury/Sentinel)', labelAr: 'وكلاء الذكاء الاصطناعي', icon: <Bot className="w-4 h-4" /> },
     { id: 'email', labelEn: 'Email & Auto-Replies', labelAr: 'البريد والردود التلقائية', icon: <Mail className="w-4 h-4" /> },
     { id: 'audit', labelEn: 'Audit & Security Log', labelAr: 'سجل التدقيق والأمان', icon: <ScrollText className="w-4 h-4" /> },
   ];
@@ -1834,6 +1842,14 @@ export function SuperAdminControlTower() {
           initialTab="USERS"
           onRefreshParent={() => void loadOverview()}
         />
+      )}
+
+      {tab === 'ai_agents' && (
+        <AiWorkflowsStudioPanel portalRole="SUPER_ADMIN" defaultAgent="ATLAS" />
+      )}
+
+      {tab === 'wms' && (
+        <WmsLoadBuilderPanel defaultView="LOAD_3D" />
       )}
 
       {tab === 'email' && (

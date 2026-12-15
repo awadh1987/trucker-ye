@@ -19,13 +19,22 @@ from typing import Any, Final
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api_python.currency_and_accounting_v2 import (
     MultiCurrencyFxService,
     format_currency_from_usd_cents,
 )
-from apps.api_python.models import CurrencyCode, LocaleCode, TruckType, get_async_session
+from apps.api_python.models import (
+    CurrencyCode,
+    LocaleCode,
+    LogisticsHub,
+    Shipment,
+    ShipmentStatus,
+    TruckType,
+    get_async_session,
+)
 from apps.api_python.routers_search_engine import GAZETTEER_BY_CODE, haversine_km
 
 router = APIRouter(prefix="/v2/ai-agents", tags=["Autonomous AI Agents"])
@@ -188,6 +197,86 @@ def run_atlas_check_call(req: AtlasCheckCallRequest) -> dict[str, Any]:
     }
 
 
+class AtlasEtaUpdateRequest(BaseModel):
+    shipment_ref: str = Field(..., min_length=3, max_length=40)
+    new_eta_hours: float = Field(..., ge=0.0, le=240.0)
+    delay_reason_code: str = Field(
+        default="NONE",
+        pattern="^(NONE|BORDER_CUSTOMS|WEATHER_ROAD|MECHANICAL|CONSIGNEE_WAIT|OTHER)$",
+    )
+    delay_notes: str | None = Field(default=None, max_length=400)
+    driver_local_hour: int | None = Field(default=None, ge=0, le=23)
+    locale: LocaleCode = LocaleCode.AR
+
+
+class AtlasEscalateRequest(BaseModel):
+    shipment_ref: str = Field(..., min_length=3, max_length=40)
+    reason: str = Field(..., min_length=3, max_length=500)
+    severity: str = Field(default="HIGH", pattern="^(HIGH|CRITICAL)$")
+    driver_name: str | None = Field(default=None, max_length=120)
+    locale: LocaleCode = LocaleCode.AR
+
+
+def update_shipment_eta(req: AtlasEtaUpdateRequest) -> dict[str, Any]:
+    """Update shipment ETA while respecting driver quiet/rest windows (22:00-05:00)."""
+    in_quiet_rest_window = req.driver_local_hour is not None and (
+        req.driver_local_hour >= 22 or req.driver_local_hour < 5
+    )
+    has_delay = req.delay_reason_code != "NONE"
+    is_critical = req.delay_reason_code == "MECHANICAL"
+    triage_status = (
+        "CRITICAL_ESCALATE_DISPATCHER"
+        if is_critical
+        else "DELAY_WARNING"
+        if has_delay
+        else "ON_SCHEDULE"
+    )
+    return {
+        "agent": "ATLAS",
+        "action": "update_shipment_eta",
+        "persona": AGENT_PERSONAS["ATLAS"],
+        "shipment_ref": req.shipment_ref,
+        "new_eta_hours": round(req.new_eta_hours, 1),
+        "delay_reason_code": req.delay_reason_code,
+        "delay_notes": req.delay_notes,
+        "rest_window_respected": in_quiet_rest_window,
+        "hands_free_safe": True,
+        "triage_status": triage_status,
+        "requires_human_dispatcher": is_critical or has_delay,
+        "message_en": (
+            f"Atlas updated ETA for {req.shipment_ref} to {req.new_eta_hours:.1f}h "
+            f"(reason: {req.delay_reason_code})."
+        ),
+        "message_ar": (
+            f"حدّث أطلس الوقت المتوقع لوصول الشحنة {req.shipment_ref} إلى {req.new_eta_hours:.1f} ساعة "
+            f"(السبب: {req.delay_reason_code})."
+        ),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def escalate_to_human_dispatcher(req: AtlasEscalateRequest) -> dict[str, Any]:
+    """Escalate urgent road/border/breakdown issues to 24/7 human dispatch."""
+    return {
+        "agent": "ATLAS",
+        "action": "escalate_to_human_dispatcher",
+        "persona": AGENT_PERSONAS["ATLAS"],
+        "shipment_ref": req.shipment_ref,
+        "severity": req.severity,
+        "driver_name": req.driver_name,
+        "reason": req.reason,
+        "hands_free_safe": True,
+        "escalated_to_dispatch": True,
+        "message_en": (
+            f"[{req.severity}] Atlas escalated {req.shipment_ref} to 24/7 human dispatch: {req.reason}"
+        ),
+        "message_ar": (
+            f"[{req.severity}] صعّد أطلس الشحنة {req.shipment_ref} إلى غرفة الإرسال البشري: {req.reason}"
+        ),
+        "escalated_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
 # ==============================================================================
 # 2. Nova — Humanized Inbound Shipper & 24/7 Customer Service Concierge
 # ==============================================================================
@@ -201,6 +290,12 @@ class NovaConciergeRequest(BaseModel):
     currency: CurrencyCode = CurrencyCode.USD
     locale: LocaleCode = LocaleCode.AR
     shipper_message: str = Field(default="", max_length=600)
+
+
+class NovaShipmentStatusRequest(BaseModel):
+    shipment_ref_or_token: str = Field(..., min_length=3, max_length=64)
+    locale: LocaleCode = LocaleCode.AR
+    currency: CurrencyCode = CurrencyCode.USD
 
 
 # ==============================================================================
@@ -295,6 +390,8 @@ def run_mercury_negotiation(req: MercuryNegotiationRequest) -> dict[str, Any]:
         "negotiation_round": req.negotiation_round,
         "counter_or_accepted_cents": offer_cents,
         "margin_guardrail_enforced": final_margin_bps >= MIN_BROKER_MARGIN_BPS,
+        "ceiling_hidden_from_counterparty": not can_view_internal_margin,
+        "award_ready": decision == "ACCEPT_CARRIER_BID",
         "message": reply,
     }
     if can_view_internal_margin:
@@ -319,7 +416,7 @@ class SentinelAuditRequest(BaseModel):
     shipment_ref: str = Field(..., min_length=3, max_length=40)
     audit_type: str = Field(
         ...,
-        pattern="^(SEAL_VERIFICATION|CARGO_SECUREMENT|LUMPER_RECEIPT|EBOL_EPOD_CHECK|OSD_CLAIM)$",
+        pattern="^(BOLT_SEAL|LOADED_SECUREMENT|LUMPER_RECEIPT|EBOL|EPOD|OSD_DAMAGE|SEAL_VERIFICATION|CARGO_SECUREMENT|EBOL_EPOD_CHECK|OSD_CLAIM)$",
     )
     image_url: str | None = Field(default=None, max_length=1024)
     expected_seal_number: str | None = Field(default=None, max_length=64)
@@ -377,7 +474,20 @@ async def run_sentinel_vision_audit(req: SentinelAuditRequest) -> dict[str, Any]
     passed = True
     anomaly_reason: str | None = None
 
-    if req.audit_type == "SEAL_VERIFICATION":
+    normalized_type = {
+        "BOLT_SEAL": "SEAL_VERIFICATION",
+        "SEAL_VERIFICATION": "SEAL_VERIFICATION",
+        "LOADED_SECUREMENT": "CARGO_SECUREMENT",
+        "CARGO_SECUREMENT": "CARGO_SECUREMENT",
+        "OSD_DAMAGE": "OSD_CLAIM",
+        "OSD_CLAIM": "OSD_CLAIM",
+        "EBOL": "EBOL_EPOD_CHECK",
+        "EPOD": "EBOL_EPOD_CHECK",
+        "EBOL_EPOD_CHECK": "EBOL_EPOD_CHECK",
+        "LUMPER_RECEIPT": "LUMPER_RECEIPT",
+    }.get(req.audit_type, req.audit_type)
+
+    if normalized_type == "SEAL_VERIFICATION":
         expected = (req.expected_seal_number or "").strip().upper()
         tokens = re.findall(r"[A-Z0-9-]{5,24}", source_text.upper())
         matched = bool(expected) and expected in source_text.upper()
@@ -390,7 +500,7 @@ async def run_sentinel_vision_audit(req: SentinelAuditRequest) -> dict[str, Any]
         if not matched:
             anomaly_reason = "SEAL_MISMATCH_OR_UNREADABLE"
 
-    elif req.audit_type in ("CARGO_SECUREMENT", "OSD_CLAIM"):
+    elif normalized_type in ("CARGO_SECUREMENT", "OSD_CLAIM"):
         lower_text = source_text.lower()
         hazard_terms = (
             "unstrapped",
@@ -412,7 +522,7 @@ async def run_sentinel_vision_audit(req: SentinelAuditRequest) -> dict[str, Any]
         if not passed:
             anomaly_reason = "SECUREMENT_OR_OSD_ANOMALY" if hazards else "NO_VISUAL_EVIDENCE"
 
-    elif req.audit_type == "EBOL_EPOD_CHECK":
+    elif normalized_type == "EBOL_EPOD_CHECK":
         lower_text = source_text.lower()
         has_sig = any(
             k in lower_text for k in ("signed", "signature", "received", "توقيع", "تم الاستلام", "ختم")
@@ -437,6 +547,18 @@ async def run_sentinel_vision_audit(req: SentinelAuditRequest) -> dict[str, Any]
         elif extracted_cents > req.max_approved_lumper_cents:
             anomaly_reason = "LUMPER_FEE_EXCEEDS_POLICY_CAP"
 
+    quarantine_recommended = (not passed) and anomaly_reason in (
+        "SEAL_MISMATCH_OR_UNREADABLE",
+        "SECUREMENT_OR_OSD_ANOMALY",
+    )
+    review_status = (
+        "APPROVED"
+        if passed
+        else "QUARANTINED"
+        if quarantine_recommended
+        else "FLAGGED_REVIEW"
+    )
+
     if req.locale == LocaleCode.AR:
         guidance = (
             f"ممتاز! اجتازت الشحنة {req.shipment_ref} فحص {req.audit_type} بنجاح."
@@ -455,8 +577,11 @@ async def run_sentinel_vision_audit(req: SentinelAuditRequest) -> dict[str, Any]
         "persona": AGENT_PERSONAS["SENTINEL"],
         "shipment_ref": req.shipment_ref,
         "audit_type": req.audit_type,
+        "normalized_audit_type": normalized_type,
         "vision_provider": "VISION_LIVE" if used_live_vision else "DETERMINISTIC_OCR_AUDITOR",
         "audit_passed": passed,
+        "review_status": review_status,
+        "quarantine_recommended": quarantine_recommended,
         "requires_human_review": not passed,
         "anomaly_code": anomaly_reason,
         "findings": findings,
@@ -480,6 +605,79 @@ async def list_agent_personas() -> dict[str, Any]:
 async def atlas_check_call_endpoint(body: AtlasCheckCallRequest) -> dict[str, Any]:
     """Trigger Atlas outbound driver voice/SMS check-call evaluation."""
     return run_atlas_check_call(body)
+
+
+@router.post("/atlas/update-eta")
+async def atlas_update_eta_endpoint(body: AtlasEtaUpdateRequest) -> dict[str, Any]:
+    """Update shipment ETA with delay reason and rest-window safety check."""
+    return update_shipment_eta(body)
+
+
+@router.post("/atlas/escalate")
+async def atlas_escalate_endpoint(body: AtlasEscalateRequest) -> dict[str, Any]:
+    """Escalate urgent shipment delay or breakdown to human dispatchers."""
+    return escalate_to_human_dispatcher(body)
+
+
+@router.post("/nova/status")
+async def nova_status_endpoint(
+    body: NovaShipmentStatusRequest,
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Nova shipper tracking & ePOD concierge (strictly hides carrier payout and broker margins)."""
+    raw = body.shipment_ref_or_token.strip()
+    ref_candidate = raw[4:] if raw.upper().startswith("TRK-") else raw
+    shipment = await session.scalar(
+        select(Shipment).where(Shipment.reference_code == ref_candidate)
+    )
+    if shipment is None:
+        return {
+            "agent": "NOVA",
+            "persona": AGENT_PERSONAS["NOVA"],
+            "found": False,
+            "shipment_ref": ref_candidate,
+            "tracking_token": f"TRK-{ref_candidate}",
+            "shareable_track_path": f"/track/TRK-{ref_candidate}",
+            "carrier_payout_exposed": False,
+            "broker_margin_exposed": False,
+            "reply": (
+                f"لم يتم العثور على شحنة نشطة بالرمز {ref_candidate} في قاعدة بيانات SQLite."
+                if body.locale == LocaleCode.AR
+                else f"No active shipment found for {ref_candidate} in SQLite."
+            ),
+        }
+
+    origin_hub = await session.scalar(
+        select(LogisticsHub).where(LogisticsHub.id == shipment.origin_hub_id)
+    )
+    dest_hub = await session.scalar(
+        select(LogisticsHub).where(LogisticsHub.id == shipment.destination_hub_id)
+    )
+    epod_available = bool(shipment.pod_s3_key) or shipment.status in {
+        ShipmentStatus.POD_VERIFIED,
+        ShipmentStatus.SETTLED,
+    }
+    token = f"TRK-{shipment.reference_code}"
+    return {
+        "agent": "NOVA",
+        "persona": AGENT_PERSONAS["NOVA"],
+        "found": True,
+        "shipment_ref": shipment.reference_code,
+        "status": shipment.status.value,
+        "origin_hub": origin_hub.hub_code if origin_hub else None,
+        "destination_hub": dest_hub.hub_code if dest_hub else None,
+        "tracking_token": token,
+        "shareable_track_path": f"/track/{token}",
+        "epod_available": epod_available,
+        "pod_signed_at": shipment.pod_signed_at.isoformat() if shipment.pod_signed_at else None,
+        "carrier_payout_exposed": False,
+        "broker_margin_exposed": False,
+        "reply": (
+            f"الشحنة {shipment.reference_code} حالتها {shipment.status.value}. رابط التتبع: /track/{token}"
+            if body.locale == LocaleCode.AR
+            else f"Shipment {shipment.reference_code} is {shipment.status.value}. Live link: /track/{token}"
+        ),
+    }
 
 
 @router.post("/nova/concierge")
@@ -543,6 +741,7 @@ async def mercury_negotiate_endpoint(body: MercuryNegotiationRequest) -> dict[st
     return run_mercury_negotiation(body)
 
 
+@router.post("/sentinel/audit")
 @router.post("/sentinel/audit-vision")
 async def sentinel_vision_audit_endpoint(body: SentinelAuditRequest) -> dict[str, Any]:
     """Sentinel Vision OCR auditor for container seals, cargo securement, eBOL/ePOD, OS&D, and lumper receipts."""

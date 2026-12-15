@@ -29,7 +29,10 @@ from apps.api_python.models import (
     LogisticsHub,
     Shipment,
     ShipmentStatus,
+    Tenant,
     Truck,
+    TruckAvailabilityStatus,
+    User,
     get_async_session,
 )
 from apps.api_python.routers_search_engine import haversine_km
@@ -443,4 +446,181 @@ async def public_zero_login_tracking(
             else None
         ),
         "geojson": {"type": "FeatureCollection", "features": features},
+    }
+
+
+ACTIVE_SHIPMENT_STATUSES = {
+    ShipmentStatus.ESCROW_FUNDED,
+    ShipmentStatus.DISPATCHED,
+    ShipmentStatus.AT_PICKUP,
+    ShipmentStatus.IN_TRANSIT,
+    ShipmentStatus.AT_BORDER_CUSTOMS,
+    ShipmentStatus.AT_DELIVERY,
+}
+
+
+@router.get("/v2/telemetry/control-tower")
+@router.get("/api/v2/telemetry/control-tower")
+async def get_telemetry_control_tower(
+    carrier_slug: str | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Read-only Live GPS & Geofence Control Tower snapshot with city-level privacy for available trucks."""
+    trucks = (await session.scalars(select(Truck).order_by(asc(Truck.plate_number)))).all()
+    tenants = (await session.scalars(select(Tenant))).all()
+    hubs = (await session.scalars(select(LogisticsHub))).all()
+    shipments = (await session.scalars(select(Shipment))).all()
+    users = (await session.scalars(select(User))).all()
+    recent_pings = (
+        await session.scalars(
+            select(GpsTelemetryPing).order_by(desc(GpsTelemetryPing.recorded_at)).limit(40)
+        )
+    ).all()
+
+    tenant_by_id = {t.id: t for t in tenants}
+    hub_by_id = {h.id: h for h in hubs}
+    user_by_id = {u.id: u for u in users}
+    truck_by_id = {tr.id: tr for tr in trucks}
+
+    active_shipment_by_truck: dict[uuid.UUID, Shipment] = {}
+    for sh in shipments:
+        if sh.assigned_truck_id and sh.status in ACTIVE_SHIPMENT_STATUSES:
+            active_shipment_by_truck[sh.assigned_truck_id] = sh
+
+    latest_ping_by_truck: dict[uuid.UUID, GpsTelemetryPing] = {}
+    for ping in recent_pings:
+        if ping.truck_id not in latest_ping_by_truck:
+            latest_ping_by_truck[ping.truck_id] = ping
+
+    units: list[dict[str, Any]] = []
+    available_now = 0
+    available_soon = 0
+    en_route_loaded = 0
+
+    for tr in trucks:
+        carrier = tenant_by_id.get(tr.carrier_tenant_id)
+        c_slug = carrier.slug if carrier else None
+        if carrier_slug and (not c_slug or c_slug.lower() != carrier_slug.strip().lower()):
+            continue
+
+        tr_status = tr.availability_status.value
+        if status_filter and tr_status.upper() != status_filter.strip().upper():
+            continue
+
+        if tr.availability_status == TruckAvailabilityStatus.AVAILABLE_NOW:
+            available_now += 1
+        elif tr.availability_status == TruckAvailabilityStatus.AVAILABLE_SOON:
+            available_soon += 1
+        elif tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED:
+            en_route_loaded += 1
+
+        active_sh = active_shipment_by_truck.get(tr.id)
+        latest_ping = latest_ping_by_truck.get(tr.id)
+        home_hub = hub_by_id.get(tr.home_hub_id) if tr.home_hub_id else None
+        driver = user_by_id.get(tr.assigned_driver_id) if tr.assigned_driver_id else None
+
+        is_live_shipment = (
+            active_sh is not None or tr.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
+        )
+        raw_lat = (
+            float(latest_ping.latitude)
+            if latest_ping is not None
+            else float(tr.current_latitude)
+            if tr.current_latitude is not None
+            else float(home_hub.latitude)
+            if home_hub is not None
+            else 15.3694
+        )
+        raw_lng = (
+            float(latest_ping.longitude)
+            if latest_ping is not None
+            else float(tr.current_longitude)
+            if tr.current_longitude is not None
+            else float(home_hub.longitude)
+            if home_hub is not None
+            else 44.1910
+        )
+
+        # City-level privacy for public available trucks; full precision only for live shipment tracking
+        privacy_mode = "LIVE_SHIPMENT" if is_live_shipment else "CITY_LEVEL"
+        lat = round(raw_lat, 5) if is_live_shipment else round(raw_lat, 2)
+        lng = round(raw_lng, 5) if is_live_shipment else round(raw_lng, 2)
+
+        units.append(
+            {
+                "id": str(tr.id),
+                "plate": tr.plate_number,
+                "make_model": tr.make_model,
+                "truck_type": tr.truck_type.value,
+                "status": tr_status,
+                "privacy_mode": privacy_mode,
+                "carrier_slug": c_slug,
+                "carrier_name_en": carrier.name_en if carrier else None,
+                "carrier_name_ar": carrier.name_ar if carrier else None,
+                "driver_name_en": driver.full_name_en if driver else None,
+                "driver_name_ar": driver.full_name_ar if driver else None,
+                "home_hub_code": home_hub.hub_code if home_hub else None,
+                "home_city_en": home_hub.name_en if home_hub else None,
+                "home_city_ar": home_hub.name_ar if home_hub else None,
+                "latitude": lat,
+                "longitude": lng,
+                "speed_kmh": (
+                    float(latest_ping.speed_kmh)
+                    if is_live_shipment and latest_ping is not None
+                    else float(tr.current_speed_kmh)
+                    if is_live_shipment and tr.current_speed_kmh is not None
+                    else 0.0
+                ),
+                "heading_deg": (
+                    float(latest_ping.heading_deg)
+                    if is_live_shipment and latest_ping is not None
+                    else float(tr.current_heading_deg)
+                    if is_live_shipment and tr.current_heading_deg is not None
+                    else 0.0
+                ),
+                "last_gps_ping_at": (
+                    latest_ping.recorded_at.isoformat()
+                    if latest_ping is not None
+                    else tr.last_gps_ping_at.isoformat()
+                    if tr.last_gps_ping_at is not None
+                    else None
+                ),
+                "shipment_ref": active_sh.reference_code if active_sh else None,
+                "tracking_token": f"TRK-{active_sh.reference_code}" if active_sh else None,
+                "geofence_state": (
+                    active_sh.status.value if active_sh else "CITY_HUB_STANDBY"
+                ),
+            }
+        )
+
+    geofence_events = [
+        {
+            "truck_id": str(p.truck_id),
+            "plate": truck_by_id[p.truck_id].plate_number if p.truck_id in truck_by_id else None,
+            "shipment_id": str(p.shipment_id) if p.shipment_id else None,
+            "latitude": float(p.latitude),
+            "longitude": float(p.longitude),
+            "speed_kmh": float(p.speed_kmh),
+            "reefer_temp_celsius": (
+                float(p.reefer_temp_celsius) if p.reefer_temp_celsius is not None else None
+            ),
+            "recorded_at": p.recorded_at.isoformat(),
+        }
+        for p in recent_pings
+    ]
+
+    return {
+        "summary": {
+            "total_trucks": len(units),
+            "available_now": available_now,
+            "available_soon": available_soon,
+            "en_route_loaded": en_route_loaded,
+            "active_shipments": len(active_shipment_by_truck),
+            "geofence_events_count": len(geofence_events),
+            "half_mile_meters": HALF_MILE_METERS,
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+        },
+        "units": units,
+        "geofence_events": geofence_events,
     }
