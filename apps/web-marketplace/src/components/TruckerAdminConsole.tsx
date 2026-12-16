@@ -43,6 +43,7 @@ import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { PortalRoleGuidanceView } from './PortalRoleGuidanceView';
 import { TruckControlPanelModal } from './TruckControlPanelModal';
 
 interface FleetOverviewPayload {
@@ -440,36 +441,14 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
 
   if (errorCode || !data) {
     return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14">
-        <div className="theme-card rounded-2xl p-8 space-y-5 border border-rose-500/30">
-          <div className="flex items-start gap-3">
-            <Lock className="w-6 h-6 text-rose-500 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-xs font-mono font-bold text-rose-500 uppercase">
-                HTTP {errorCode || 403} · {t('TENANT RBAC PROTECTION', 'حماية صلاحيات الأسطول')}
-              </p>
-              <h1 className="text-xl font-extrabold">
-                {t('Fleet Admin Access Required', 'مطلوب صلاحية مسؤول أسطول / ناقل')}
-              </h1>
-              <p className="text-sm theme-muted">{errorMessage}</p>
-            </div>
-          </div>
-          <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="theme-muted">
-              {t(
-                'Sign in with an authorized Carrier, Fleet, or Hybrid 3PL administrator account.',
-                'سجّل الدخول باستخدام حساب مسؤول أسطول أو ناقل معتمد.'
-              )}
-            </div>
-            <Link
-              href={tenantSlug ? `/${tenantSlug}/login` : '/login'}
-              className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold whitespace-nowrap shrink-0"
-            >
-              {t('Sign In', 'تسجيل الدخول')}
-            </Link>
-          </div>
-        </div>
-      </div>
+      <PortalRoleGuidanceView
+        section="truck-admin"
+        reason="role_mismatch"
+        activeRole={user?.role}
+        tenantSlug={user?.tenant_slug}
+        requestedPath={tenantSlug ? `/${tenantSlug}/truck-admin` : '/truck-admin'}
+        detailMessage={errorMessage || null}
+      />
     );
   }
 

@@ -40,6 +40,7 @@ import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
+import { PortalRoleGuidanceView } from './PortalRoleGuidanceView';
 
 interface ShipperOverviewPayload {
   tenantSlug: string;
@@ -426,36 +427,14 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
 
   if (errorCode || !data) {
     return (
-      <div className="max-w-3xl mx-auto px-4 sm:px-6 py-14">
-        <div className="theme-card rounded-2xl p-8 space-y-5 border border-rose-500/30">
-          <div className="flex items-start gap-3">
-            <Lock className="w-6 h-6 text-rose-500 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-xs font-mono font-bold text-rose-500 uppercase">
-                HTTP {errorCode || 403} · {t('ENTERPRISE TENANT ISOLATION', 'عزل بيانات الشاحنين')}
-              </p>
-              <h1 className="text-xl font-extrabold">
-                {t('Shipper / Enterprise Admin Access Required', 'مطلوب صلاحية مسؤول شاحن أو مؤسسة')}
-              </h1>
-              <p className="text-sm theme-muted">{errorMessage}</p>
-            </div>
-          </div>
-          <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="theme-muted">
-              {t(
-                'Sign in with an authorized Shipper or Enterprise organization administrator account.',
-                'سجّل الدخول باستخدام حساب مسؤول شاحن أو مؤسسة معتمد.'
-              )}
-            </div>
-            <Link
-              href={tenantSlug ? `/${tenantSlug}/login` : '/login'}
-              className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold whitespace-nowrap shrink-0"
-            >
-              {t('Sign In', 'تسجيل الدخول')}
-            </Link>
-          </div>
-        </div>
-      </div>
+      <PortalRoleGuidanceView
+        section="shipper-admin"
+        reason="role_mismatch"
+        activeRole={user?.role}
+        tenantSlug={user?.tenant_slug}
+        requestedPath={tenantSlug ? `/${tenantSlug}/shipper-admin` : '/shipper-admin'}
+        detailMessage={errorMessage || null}
+      />
     );
   }
 

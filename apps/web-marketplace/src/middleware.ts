@@ -70,6 +70,7 @@ const PUBLIC_TOP_LEVEL_ROOTS = new Set([
   'register',
   'forgot-password',
   'reset-password',
+  'portal-access',
   'enterprise',
   'for-truckers',
   'for-shippers',
@@ -275,6 +276,64 @@ function buildPublicOrigin(req: NextRequest): string {
   return 'https://trucker-ye.online';
 }
 
+function rewriteToPortalAccess(
+  req: NextRequest,
+  hostContext: ReturnType<typeof resolveHostContext>,
+  opts: {
+    reason: 'role_mismatch' | 'cross_tenant';
+    section: string;
+    session: SessionCookiePayload;
+    effectiveTenantSlug?: string | null;
+    pathname: string;
+  },
+): NextResponse {
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set('x-trucker-host-mode', hostContext.kind);
+  requestHeaders.set('x-trucker-rewritten', '1');
+  if (hostContext.tenantSlug) {
+    requestHeaders.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+    requestHeaders.set('x-tenant-slug', hostContext.tenantSlug);
+  }
+  if (hostContext.kind === 'CUSTOM_DOMAIN' && hostContext.customDomain) {
+    requestHeaders.set('x-trucker-custom-domain', hostContext.customDomain);
+  }
+
+  const deniedUrl = req.nextUrl.clone();
+  deniedUrl.pathname = '/portal-access';
+  deniedUrl.search = '';
+  deniedUrl.searchParams.set('reason', opts.reason);
+  deniedUrl.searchParams.set('section', opts.section);
+  if (opts.session.role) {
+    deniedUrl.searchParams.set('role', opts.session.role);
+  }
+  if (opts.session.tslug) {
+    deniedUrl.searchParams.set('tenant', opts.session.tslug);
+  }
+  if (opts.effectiveTenantSlug) {
+    deniedUrl.searchParams.set('targetTenant', opts.effectiveTenantSlug);
+  }
+  deniedUrl.searchParams.set('from', `${opts.pathname}${req.nextUrl.search || ''}`);
+
+  if (
+    deniedUrl.protocol === 'https:' &&
+    (deniedUrl.hostname === 'localhost' || deniedUrl.hostname === '127.0.0.1')
+  ) {
+    deniedUrl.protocol = 'http:';
+  }
+
+  const response = NextResponse.rewrite(deniedUrl, {
+    status: 403,
+    request: { headers: requestHeaders },
+  });
+  response.headers.set('Cache-Control', 'no-store');
+  response.headers.set('x-trucker-host-mode', hostContext.kind);
+  if (hostContext.tenantSlug) {
+    response.headers.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+    response.headers.set('x-tenant-slug', hostContext.tenantSlug);
+  }
+  return response;
+}
+
 /**
  * Trucker OS (trucker-ye.online) — Subdomain, Dynamic <slug> Hierarchy & Auth/RBAC Middleware.
  */
@@ -373,12 +432,11 @@ export async function middleware(req: NextRequest) {
     }
 
     if (!isRoleAllowedForSection(session, protectedMatch.section)) {
-      return new NextResponse('403 Forbidden: Insufficient role permissions for this portal.', {
-        status: 403,
-        headers: {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
+      return rewriteToPortalAccess(req, hostContext, {
+        reason: 'role_mismatch',
+        section: protectedMatch.section,
+        session,
+        pathname,
       });
     }
 
@@ -389,12 +447,12 @@ export async function middleware(req: NextRequest) {
       session.role !== 'PLATFORM_OPS' &&
       session.tslug.toLowerCase() !== effectiveTenantSlug.toLowerCase()
     ) {
-      return new NextResponse('403 Forbidden: Cross-tenant portal access is blocked.', {
-        status: 403,
-        headers: {
-          'Content-Type': 'text/plain; charset=utf-8',
-          'Cache-Control': 'no-store',
-        },
+      return rewriteToPortalAccess(req, hostContext, {
+        reason: 'cross_tenant',
+        section: protectedMatch.section,
+        session,
+        effectiveTenantSlug,
+        pathname,
       });
     }
   }
