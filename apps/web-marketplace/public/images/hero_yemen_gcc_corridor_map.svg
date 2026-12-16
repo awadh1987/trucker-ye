@@ -1,0 +1,102 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" width="960" height="600" role="img" aria-label="Yemen and GCC Logistics Corridor Network Map">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070d19"/>
+      <stop offset="52%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#1e1b18"/>
+    </linearGradient>
+    <radialGradient id="amberGlow" cx="42%" cy="56%" r="48%">
+      <stop offset="0%" stop-color="#f59e0b" stop-opacity="0.24"/>
+      <stop offset="65%" stop-color="#d97706" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#070d19" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="emeraldGlow" cx="76%" cy="34%" r="36%">
+      <stop offset="0%" stop-color="#10b981" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#070d19" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="arcAmber" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#f97316"/>
+    </linearGradient>
+    <linearGradient id="arcEmerald" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#94a3b8" stroke-opacity="0.08" stroke-width="1"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="600" fill="url(#bgGrad)"/>
+  <rect width="960" height="600" fill="url(#grid)"/>
+  <rect width="960" height="600" fill="url(#amberGlow)"/>
+  <rect width="960" height="600" fill="url(#emeraldGlow)"/>
+
+  <!-- Stylized Arabian Peninsula / Yemen & GCC Topographic Silhouette -->
+  <path d="M 150 115 L 295 82 L 495 95 L 655 152 L 778 212 L 845 278 L 818 355 L 705 422 L 545 458 L 368 486 L 238 456 L 195 362 L 168 242 Z"
+        fill="#111c33" fill-opacity="0.72" stroke="#f59e0b" stroke-opacity="0.22" stroke-width="1.5"/>
+
+  <!-- Subtle Coastline Contour Lines -->
+  <path d="M 122 145 Q 160 325 220 482 Q 465 522 738 442 Q 860 368 872 265"
+        fill="none" stroke="#38bdf8" stroke-opacity="0.16" stroke-width="1.5" stroke-dasharray="6 6"/>
+
+  <!-- Radar Rings around Aden & Al-Wadeeah -->
+  <circle cx="332" cy="442" r="34" fill="none" stroke="#f59e0b" stroke-opacity="0.26" stroke-width="1.2"/>
+  <circle cx="332" cy="442" r="64" fill="none" stroke="#f59e0b" stroke-opacity="0.12" stroke-width="1"/>
+  <circle cx="426" cy="312" r="28" fill="none" stroke="#10b981" stroke-opacity="0.28" stroke-width="1.2"/>
+
+  <!-- Active Freight Corridor Arcs -->
+  <!-- Aden -> Sana'a -->
+  <path d="M 332 442 Q 282 396 290 342" fill="none" stroke="url(#arcAmber)" stroke-width="3" stroke-linecap="round"/>
+  <!-- Aden -> Hudaydah -->
+  <path d="M 332 442 Q 252 430 232 368" fill="none" stroke="url(#arcAmber)" stroke-width="2.2" stroke-dasharray="6 5"/>
+  <!-- Aden -> Mukalla -> Shahn -> Salalah -->
+  <path d="M 332 442 Q 430 448 492 418 Q 575 396 668 372" fill="none" stroke="url(#arcEmerald)" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Sana'a -> Al-Wadeeah -> Jeddah -->
+  <path d="M 290 342 Q 355 316 426 312 Q 318 242 232 198" fill="none" stroke="url(#arcAmber)" stroke-width="3" stroke-linecap="round"/>
+  <!-- Al-Wadeeah -> Riyadh -> Dammam -->
+  <path d="M 426 312 Q 515 242 612 184" fill="none" stroke="url(#arcAmber)" stroke-width="2.6" stroke-dasharray="8 5"/>
+  <!-- Salalah -> Jebel Ali -->
+  <path d="M 668 372 Q 748 310 762 224" fill="none" stroke="url(#arcEmerald)" stroke-width="2.8" stroke-linecap="round"/>
+  <!-- Dammam -> Jebel Ali -->
+  <path d="M 612 184 Q 692 194 762 224" fill="none" stroke="url(#arcEmerald)" stroke-width="2.2" stroke-dasharray="6 5"/>
+
+  <!-- Corridor Hub Nodes & Crisp Labels -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="700" letter-spacing="0.06em">
+    <!-- Aden -->
+    <circle cx="332" cy="442" r="6" fill="#f59e0b" stroke="#070d19" stroke-width="2"/>
+    <text x="344" y="446" fill="#fde68a">ADEN PORT</text>
+
+    <!-- Sana'a -->
+    <circle cx="290" cy="342" r="5.5" fill="#fbbf24" stroke="#070d19" stroke-width="2"/>
+    <text x="208" y="336" fill="#f8fafc">SANA'A</text>
+
+    <!-- Hudaydah -->
+    <circle cx="232" cy="368" r="4.5" fill="#38bdf8" stroke="#070d19" stroke-width="2"/>
+    <text x="142" y="376" fill="#bae6fd">HUDAYDAH</text>
+
+    <!-- Mukalla -->
+    <circle cx="492" cy="418" r="5" fill="#34d399" stroke="#070d19" stroke-width="2"/>
+    <text x="478" y="438" fill="#a7f3d0">MUKALLA</text>
+
+    <!-- Al-Wadeeah Border -->
+    <circle cx="426" cy="312" r="6" fill="#10b981" stroke="#070d19" stroke-width="2"/>
+    <text x="440" y="316" fill="#6ee7b7">AL-WADEEAH</text>
+
+    <!-- Jeddah -->
+    <circle cx="232" cy="198" r="5.5" fill="#f59e0b" stroke="#070d19" stroke-width="2"/>
+    <text x="164" y="190" fill="#fde68a">JEDDAH</text>
+
+    <!-- Dammam -->
+    <circle cx="612" cy="184" r="5.5" fill="#fbbf24" stroke="#070d19" stroke-width="2"/>
+    <text x="580" y="168" fill="#f8fafc">DAMMAM</text>
+
+    <!-- Salalah -->
+    <circle cx="668" cy="372" r="5.5" fill="#34d399" stroke="#070d19" stroke-width="2"/>
+    <text x="680" y="376" fill="#a7f3d0">SALALAH</text>
+
+    <!-- Jebel Ali -->
+    <circle cx="762" cy="224" r="6" fill="#38bdf8" stroke="#070d19" stroke-width="2"/>
+    <text x="774" y="228" fill="#bae6fd">JEBEL ALI</text>
+  </g>
+</svg>

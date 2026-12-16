@@ -136,6 +136,7 @@ export function PlatformHomeView() {
   const [trucks, setTrucks] = useState<TruckUnitSummary[]>([]);
   const [shipments, setShipments] = useState<ShipmentSummary[]>([]);
   const [cms, setCms] = useState<HomeCmsConfig | null>(null);
+  const [heroImgFallback, setHeroImgFallback] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -240,31 +241,83 @@ export function PlatformHomeView() {
           </div>
 
           <div className="lg:col-span-6 group">
-            <MediaFrame
-              src={cms?.hero?.backgroundImageUrl || '/images/hero_yemen_gcc_corridor.jpg'}
-              alt={
-                cms?.hero
-                  ? t(cms.hero.heroAltEn, cms.hero.heroAltAr)
-                  : t(
-                      'Heavy commercial flatbed truck crossing Yemen and GCC highway corridor at golden hour',
-                      'شاحنة نقل ثقيل تعبر ممرات اليمن والخليج التجارية وقت الغروب'
-                    )
-              }
-              aspectClassName="aspect-[16/10] lg:h-full lg:aspect-auto min-h-[300px]"
-              className="rounded-3xl border border-[var(--border-subtle)]"
-            >
-              <div className="space-y-1">
-                <div className="text-xs font-mono text-amber-300" dir="ltr">
-                  22 YE Governorates · 8+ Seaports · 5 Land Borders · 6 GCC States
+            <div className="relative min-h-[340px] lg:h-full lg:min-h-[420px] rounded-3xl overflow-hidden border border-[var(--border-subtle)] bg-slate-950 flex flex-col justify-between shadow-xl">
+              {/* Primary Editorial Photo with Instant Crisp Corridor Map SVG Fallback (Zero Plain Icon Box) */}
+              <img
+                src={
+                  heroImgFallback
+                    ? '/images/hero_yemen_gcc_corridor_map.svg'
+                    : cms?.hero?.backgroundImageUrl || '/images/hero_yemen_gcc_corridor.jpg'
+                }
+                alt={
+                  cms?.hero
+                    ? t(cms.hero.heroAltEn, cms.hero.heroAltAr)
+                    : t(
+                        'Yemen and GCC commercial freight corridor network connecting seaports and land borders',
+                        'شبكة ممرات الشحن التجاري في اليمن والخليج التي تربط الموانئ البحرية والمنافذ البرية'
+                      )
+                }
+                referrerPolicy="no-referrer"
+                onError={() => setHeroImgFallback(true)}
+                className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-[1.03]"
+              />
+              {/* Subtle Vector Corridor Network Overlay */}
+              {!heroImgFallback && (
+                <img
+                  src="/images/hero_yemen_gcc_corridor_map.svg"
+                  alt=""
+                  aria-hidden="true"
+                  className="absolute inset-0 w-full h-full object-cover opacity-35 mix-blend-screen pointer-events-none"
+                />
+              )}
+              {/* Measured Contrast Scrim for Crisp Readability Across Dark, Light & Desert Themes */}
+              <div
+                aria-hidden="true"
+                className="absolute inset-0 bg-gradient-to-t from-slate-950/95 via-slate-950/55 to-slate-950/25 pointer-events-none"
+              />
+
+              {/* Top Telemetry & Multi-Currency Strip */}
+              <div className="relative z-10 p-5 sm:p-6 flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-950/75 border border-amber-400/40 text-amber-300 text-[11px] font-mono font-bold backdrop-blur-xs">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span>{t('LIVE YEMEN & GCC CORRIDOR NETWORK', 'شبكة ممرات اليمن والخليج الحية')}</span>
+                </span>
+                <span
+                  className="px-2.5 py-1 rounded-full bg-slate-950/75 border border-white/15 text-slate-200 text-[11px] font-mono font-semibold backdrop-blur-xs"
+                  dir="ltr"
+                >
+                  USD · SAR · YER
+                </span>
+              </div>
+
+              {/* Bottom Corridor Hierarchy & Hub Pills (Balanced Padding, Zero Clipping) */}
+              <div className="relative z-10 p-5 sm:p-7 pt-12 space-y-3 text-white">
+                <div className="text-xs font-mono font-bold text-amber-300 tracking-wide" dir="ltr">
+                  22 YE Governorates • 8+ Seaports • 5 Land Borders • 6 GCC States
                 </div>
-                <div className="text-base sm:text-lg font-bold">
+                <div className="text-base sm:text-xl font-extrabold leading-snug">
                   {t(
                     'All Yemen & GCC Ports, Borders, Customs, Tenders & Dual-Zone Settlement',
                     'جميع موانئ ومنافذ اليمن والخليج، التخليص الجمركي، المناقصات، والتسوية متعددة العملات'
                   )}
                 </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                  {[
+                    { en: 'Aden ↔ Sana’a', ar: 'عدن ↔ صنعاء' },
+                    { en: 'Jeddah ↔ Al-Wadeeah', ar: 'جدة ↔ الوديعة' },
+                    { en: 'Salalah ↔ Shahn', ar: 'صلالة ↔ شحن' },
+                    { en: 'Jebel Ali ↔ Dammam', ar: 'جبل علي ↔ الدمام' },
+                  ].map((lane) => (
+                    <span
+                      key={lane.en}
+                      className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-slate-100 backdrop-blur-xs"
+                    >
+                      {t(lane.en, lane.ar)}
+                    </span>
+                  ))}
+                </div>
               </div>
-            </MediaFrame>
+            </div>
           </div>
         </div>
 
