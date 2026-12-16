@@ -289,7 +289,7 @@ app = FastAPI(
     title="Trucker OS API â€” trucker-ye.online",
     version="3.0.0",
     description=(
-        "Bilingual (Arabic RTL / English LTR), Multi-Currency (USD, SAR, YER Aden & Sana'a) "
+        "Bilingual (Arabic RTL / English LTR), Multi-Currency (USD, SAR, YER Aden, YER Sana'a, AED, QAR, KWD, BHD, OMR, EUR, GBP, CNY, TRY, EGP, JOD, INR) "
         "Freight Marketplace, Omni-Search, TMS, WMS 3D Load Builder, Live GPS Control Tower, "
         "Autonomous AI Agents, and US GAAP Accounting Engine."
     ),

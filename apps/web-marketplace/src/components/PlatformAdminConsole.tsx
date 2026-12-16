@@ -31,6 +31,7 @@ import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { HomeMediaCmsPanel } from './HomeMediaCmsPanel';
+import { AdminTenantKybQueuePanel } from './AdminTenantKybQueuePanel';
 
 interface PlatformOverviewPayload {
   actor: {
@@ -397,7 +398,9 @@ export function PlatformAdminConsole() {
 
       {/* TAB 1: KYB / KYC VERIFICATION QUEUE */}
       {tab === 'kyb' && (
-        <div className="space-y-4">
+        <div className="space-y-6">
+          <AdminTenantKybQueuePanel />
+          <div className="space-y-4">
           {data.kybQueue.map((item) => (
             <div key={item.id} className="theme-card rounded-2xl p-5 space-y-4">
               <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
@@ -468,6 +471,7 @@ export function PlatformAdminConsole() {
               </div>
             </div>
           ))}
+          </div>
         </div>
       )}
 

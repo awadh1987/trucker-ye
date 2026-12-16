@@ -127,6 +127,10 @@ def test_connectivity_probe_sqlite_and_redacted_postgres_error(tmp_path: Path) -
 
 def test_pg_tenant_db_name_derivation() -> None:
     assert get_pg_tenant_db_name("acme-freight") == "trucker_tenant_acme_freight"
+    assert get_pg_tenant_db_name("nayif-alziadi-fleet") == "trucker_tenant_nayif_alziadi_fleet"
+    sub_nayif = parse_host_routing("nayif-alziadi-fleet.trucker-ye.online")
+    assert sub_nayif["kind"] == "SUBDOMAIN"
+    assert sub_nayif["subdomain"] == "nayif-alziadi-fleet"
     long_slug = "a" * 60
     derived = get_pg_tenant_db_name(long_slug)
     assert derived.startswith("trucker_tenant_")

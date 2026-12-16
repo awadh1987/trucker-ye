@@ -15,6 +15,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Truck,
   UserPlus,
   Users,
@@ -42,6 +43,7 @@ import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { TruckControlPanelModal } from './TruckControlPanelModal';
 
 interface FleetOverviewPayload {
   tenantSlug: string;
@@ -82,6 +84,7 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
   const [errorMessage, setErrorMessage] = useState('');
   const [statusBanner, setStatusBanner] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [controlPanelTruck, setControlPanelTruck] = useState<TruckUnitSummary | null>(null);
 
   // Add equipment form
   const [newPlate, setNewPlate] = useState('');
@@ -711,9 +714,34 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                   return (
                     <tr key={tr.id} className="hover:bg-[var(--bg-surface)]/40">
                       <td className="py-3.5 px-4">
-                        <div className="font-mono font-bold">{tr.plate}</div>
-                        <div className="theme-muted">
-                          {tr.model} · <span className="font-mono">{tr.vin}</span>
+                        <div className="flex items-center gap-2.5">
+                          {(tr.richProfile?.primary_photo_url || tr.imageUrl) && (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={tr.richProfile?.primary_photo_url || tr.imageUrl}
+                              alt={tr.model}
+                              className="w-11 h-9 rounded-lg object-cover border border-[var(--border-subtle)] shrink-0"
+                            />
+                          )}
+                          <div>
+                            <div className="font-mono font-bold flex items-center gap-1.5">
+                              <span>{tr.plate}</span>
+                              {tr.archived && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-500/20 text-slate-400 text-[10px]">
+                                  {t('ARCHIVED', 'مؤرشفة')}
+                                </span>
+                              )}
+                            </div>
+                            <div className="theme-muted">
+                              {tr.model}
+                              {(tr.richProfile?.vin_or_chassis || tr.vin) && (
+                                <>
+                                  {' · '}
+                                  <span className="font-mono">{tr.richProfile?.vin_or_chassis || tr.vin}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
                         </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono">
@@ -741,19 +769,29 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                         {formatMoney(tr.rate)}
                       </td>
                       <td className="py-3.5 px-4 text-end">
-                        <button
-                          type="button"
-                          disabled={busyKey === `vis-${tr.id}`}
-                          onClick={() => void handleToggleTruckVisibility(tr)}
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
-                            visible
-                              ? 'border-emerald-500/40 text-emerald-500'
-                              : 'border-[var(--border-subtle)] theme-muted'
-                          }`}
-                        >
-                          {visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                          <span>{visible ? t('Public', 'منشورة') : t('Private', 'مخفية')}</span>
-                        </button>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setControlPanelTruck(tr)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer whitespace-nowrap"
+                          >
+                            <SlidersHorizontal className="w-3.5 h-3.5" />
+                            <span>{t('Control Panel', 'لوحة التحكم')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyKey === `vis-${tr.id}`}
+                            onClick={() => void handleToggleTruckVisibility(tr)}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold cursor-pointer whitespace-nowrap ${
+                              visible
+                                ? 'border-emerald-500/40 text-emerald-500'
+                                : 'border-[var(--border-subtle)] theme-muted'
+                            }`}
+                          >
+                            {visible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                            <span>{visible ? t('Public', 'منشورة') : t('Private', 'مخفية')}</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1181,6 +1219,20 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
 
       {tab === 'email' && (
         <EmailTemplatesConfigPanel defaultTenantSlug={data.tenantSlug} allowTenantSelector={false} />
+      )}
+
+      {controlPanelTruck && (
+        <TruckControlPanelModal
+          truck={controlPanelTruck}
+          onClose={() => setControlPanelTruck(null)}
+          onUpdated={() => {
+            void loadOverview();
+          }}
+          onDeleted={() => {
+            setControlPanelTruck(null);
+            void loadOverview();
+          }}
+        />
       )}
       </div>
     </PortalSidebarShell>

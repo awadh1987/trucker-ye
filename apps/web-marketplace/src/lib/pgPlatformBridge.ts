@@ -7,11 +7,19 @@
  * Legacy SQLite (`trucker_prod.db`) is only used as a fallback if PostgreSQL/API is unreachable.
  */
 
+import crypto from 'crypto';
 import type {
+  ProcurementOrder,
+  ProcurementQuote,
+  ProcurementRequisition,
+  TenderBidRecord,
+  TenderRecord,
   TenantDbEngine,
   TenantDbHealthStatus,
   TenantDbIsolationMode,
   TenantHomeConfig,
+  TenantKybDossier,
+  TenantKybStatus,
 } from '@trucker-os/shared-contracts';
 import type {
   SqliteDriverRow,
@@ -39,23 +47,132 @@ export interface PgTenantDbConfigSummary {
   is_test_data: boolean;
 }
 
+export interface PgShipmentRow {
+  id: string;
+  reference_code: string;
+  title_en: string;
+  title_ar: string;
+  commodity_category: string;
+  required_truck_type: string;
+  cargo_weight_kg: number;
+  cargo_volume_cbm: number;
+  weight_mt: number | null;
+  pallet_count: number | null;
+  estimated_distance_km: number;
+  status: string;
+  target_rate_cents: number;
+  pricing_mode: string;
+  unit_rate_cents: number;
+  pricing_quantity: number;
+  pricing_profile?: Record<string, unknown> | null;
+  official_vouchers?: Record<string, unknown>[] | null;
+  standby_logs?: Record<string, unknown>[] | null;
+  proof_bundle?: Record<string, unknown> | null;
+  customs_clearance?: Record<string, unknown> | null;
+  origin_hub_code: string | null;
+  destination_hub_code: string | null;
+  origin_address_en: string;
+  origin_address_ar: string;
+  destination_address_en: string;
+  destination_address_ar: string;
+  requires_temperature_control: boolean;
+  target_temp_celsius: number | null;
+  shipper_slug: string;
+  shipper_name_en: string;
+  shipper_name_ar: string;
+  is_test_data?: boolean;
+}
+
 export interface PgPlatformSnapshot {
   loadedAt: number;
   engine: string;
-  tenants: (SqliteTenantRow & { is_test_data?: boolean })[];
+  tenants: (SqliteTenantRow & {
+    is_test_data?: boolean;
+    kyb_status?: TenantKybStatus;
+    kyb_dossier?: TenantKybDossier | null;
+  })[];
   users: (SqliteUserRow & { is_test_data?: boolean })[];
   drivers: SqliteDriverRow[];
-  trucks: (SqliteTruckRow & { is_test_data?: boolean })[];
+  trucks: (SqliteTruckRow & {
+    is_test_data?: boolean;
+    carrier_kyb_status?: TenantKybStatus;
+    carrier_kyc_verified?: boolean;
+  })[];
+  shipments?: PgShipmentRow[];
   partnerInquiries: SqlitePartnerInquiryRow[];
   tenantDbConfigs: PgTenantDbConfigSummary[];
+  procurementRequisitions?: ProcurementRequisition[];
+  procurementQuotes?: ProcurementQuote[];
+  procurementOrders?: ProcurementOrder[];
+  tenders?: TenderRecord[];
+  tenderBids?: TenderBidRecord[];
+}
+
+export interface PgTenantClientRequestRow {
+  id: string;
+  reference_code: string;
+  client_company: string;
+  client_name: string;
+  email: string;
+  phone: string;
+  volume: string;
+  notes: string;
+  status: string;
+  created_at: string | null;
+}
+
+export interface PgTenantIsolatedShipmentRow {
+  id: string;
+  reference_code: string;
+  title_en: string;
+  title_ar: string;
+  status: string;
+  origin_address_en: string;
+  origin_address_ar: string;
+  destination_address_en: string;
+  destination_address_ar: string;
+  cargo_weight_kg: number;
+  target_rate_cents: number;
+  proof_bundle?: Record<string, unknown> | null;
+  official_vouchers?: Record<string, unknown>[] | null;
+}
+
+export interface PgTenantUserRow {
+  id: string;
+  email: string;
+  phone: string;
+  full_name_en: string;
+  full_name_ar: string;
+  role: string;
+  is_active: boolean;
+  license_number?: string | null;
+  assigned_truck_plate?: string | null;
 }
 
 export interface PgTenantIsolatedDataResult {
   source: string;
   db_engine: string;
+  db_name?: string | null;
   health_status: string;
-  trucks: SqliteTruckRow[];
+  kyc_verified?: boolean;
+  kyb_status?: TenantKybStatus;
+  kyb_dossier?: TenantKybDossier | null;
+  trucks: (SqliteTruckRow & { is_public_listed?: boolean })[];
+  shipments?: PgTenantIsolatedShipmentRow[];
+  client_requests?: PgTenantClientRequestRow[];
+  users?: PgTenantUserRow[];
   users_count: number;
+}
+
+export interface PgKybQueueEntry {
+  tenant_id: string;
+  tenant_slug: string;
+  name_en: string;
+  name_ar: string;
+  tenant_type: string;
+  kyc_verified: boolean;
+  kyb_status: TenantKybStatus;
+  kyb_dossier: TenantKybDossier;
 }
 
 const PG_SNAPSHOT_TTL_MS = 4_000;
@@ -69,6 +186,25 @@ function getInternalApiBase(): string {
     process.env.TRUCKER_API_INTERNAL_URL?.trim() ||
     'http://127.0.0.1:18040'
   ).replace(/\/+$/, '');
+}
+
+function getInternalBridgeKey(): string {
+  const raw =
+    process.env.TRUCKER_INTERNAL_API_KEY?.trim() ||
+    process.env.JWT_SECRET_KEY?.trim() ||
+    process.env.DATABASE_URL?.trim() ||
+    'trucker-os-local-internal-v1';
+  return crypto
+    .createHash('sha256')
+    .update(`trucker-os:internal-pg-bridge:v1:${raw}`, 'utf8')
+    .digest('hex');
+}
+
+function internalHeaders(extra?: Record<string, string>): Record<string, string> {
+  return {
+    'X-Trucker-Internal-Key': getInternalBridgeKey(),
+    ...(extra || {}),
+  };
 }
 
 export function invalidatePgSnapshotCache(): void {
@@ -93,6 +229,7 @@ export async function fetchPgPlatformSnapshot(
       `${getInternalApiBase()}/api/v2/internal/pg/snapshot?include_test_data=${includeTest}`,
       {
         method: 'GET',
+        headers: internalHeaders(),
         cache: 'no-store',
         signal: AbortSignal.timeout(4000),
       }
@@ -118,7 +255,7 @@ export async function pgVerifyUserPassword(
   try {
     const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/auth/verify`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         identifier,
         password,
@@ -153,7 +290,7 @@ export async function pgRegisterTenant(payload: Record<string, unknown>): Promis
   try {
     const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/register-tenant`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(12000),
     });
@@ -187,7 +324,7 @@ export async function pgUpsertTenant(payload: Record<string, unknown>): Promise<
   try {
     const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/tenants/upsert`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(12000),
     });
@@ -233,7 +370,7 @@ export async function pgUpdateTenantConfig(
       `${getInternalApiBase()}/api/v2/internal/pg/tenants/${encodeURIComponent(slug)}/config`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: internalHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(12000),
       }
@@ -265,6 +402,7 @@ export async function pgFetchTenantIsolatedData(
       `${getInternalApiBase()}/api/v2/internal/pg/tenants/${encodeURIComponent(slug)}/data`,
       {
         method: 'GET',
+        headers: internalHeaders(),
         cache: 'no-store',
         signal: AbortSignal.timeout(5000),
       }
@@ -278,7 +416,25 @@ export async function pgFetchTenantIsolatedData(
 
 export async function pgWriteTenantEntity(
   slug: string,
-  kind: 'user' | 'truck',
+  kind:
+    | 'user'
+    | 'truck'
+    | 'shipment'
+    | 'procurement_requisition'
+    | 'procurement_quote'
+    | 'procurement_order'
+    | 'tender'
+    | 'tender_bid'
+    | 'client_request'
+    | 'truck_publish'
+    | 'truck_delete'
+    | 'user_delete'
+    | 'tenant_profile'
+    | 'client_request_action'
+    | 'shipment_epod'
+    | 'kyb_document'
+    | 'kyb_submit'
+    | 'kyb_review',
   payload: Record<string, unknown>
 ): Promise<boolean> {
   try {
@@ -286,7 +442,7 @@ export async function pgWriteTenantEntity(
       `${getInternalApiBase()}/api/v2/internal/pg/tenants/${encodeURIComponent(slug)}/write-entity`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: internalHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ kind, payload }),
         signal: AbortSignal.timeout(6000),
       }
@@ -298,6 +454,22 @@ export async function pgWriteTenantEntity(
   }
 }
 
+export async function pgFetchKybQueue(): Promise<PgKybQueueEntry[]> {
+  try {
+    const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/kyb/queue`, {
+      method: 'GET',
+      headers: internalHeaders(),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { items?: PgKybQueueEntry[] };
+    return Array.isArray(data.items) ? data.items : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function pgCleanupTestData(dryRun: boolean): Promise<{
   ok: boolean;
   data?: Record<string, unknown>;
@@ -306,7 +478,7 @@ export async function pgCleanupTestData(dryRun: boolean): Promise<{
   try {
     const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/cleanup-test-data`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: internalHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({ dry_run: dryRun }),
       signal: AbortSignal.timeout(10000),
     });

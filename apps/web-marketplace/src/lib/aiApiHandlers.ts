@@ -19,6 +19,7 @@ import {
 import {
   AI_AGENT_PERSONAS,
   getContextualQuickPrompts,
+  isGeminiConfigured,
   runPlatformAiAssistant,
   type AiAgentId,
   type AiConversationTurnInput,
@@ -34,7 +35,7 @@ import {
   recordAuditEvent,
 } from './operationsEngine';
 
-const SUPPORT_PHONE = '+967777100200';
+const SUPPORT_PHONE = process.env.SUPPORT_PHONE?.trim() || '+967736735733';
 const SUPPORT_EMAIL = 'support@trucker-ye.online';
 const MIN_BROKER_MARGIN_BPS = 1000;
 const SENTINEL_AUDIT_TYPES = [
@@ -68,13 +69,14 @@ export async function handleAiGet(req: NextRequest, path: string[]): Promise<Nex
         pagePath,
         role: user?.role,
         activeRole: user?.active_role,
+        tenantSlug: user?.tenant_slug,
       }),
       support: {
         phone: SUPPORT_PHONE,
         email: SUPPORT_EMAIL,
         hours: '24/7 Yemen & GCC Dispatch',
       },
-      gemini_configured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      gemini_configured: isGeminiConfigured(),
     });
   }
 
@@ -164,12 +166,23 @@ export async function handleAiPost(
         text: String(item.text || '').slice(0, 400),
       }));
 
+    const tenantSlugHeader = (
+      req.headers.get('x-tenant-slug') ||
+      req.headers.get('x-trucker-tenant-subdomain') ||
+      (typeof body.tenantSlug === 'string' ? body.tenantSlug : '') ||
+      user?.tenant_slug ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
     const turn = await runPlatformAiAssistant({
       message,
       locale,
       currency,
       preferredAgent,
       pagePath,
+      tenantSlug: tenantSlugHeader || undefined,
       voiceMode,
       history,
       user,

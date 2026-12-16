@@ -1,7 +1,8 @@
 import type { Metadata } from 'next';
-import { headers } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { SlugEntityView } from '@/components/SlugEntityView';
 import { TenantHomePageView } from '@/components/TenantHomePageView';
+import { SESSION_COOKIE_NAME, verifySessionCookie } from '@/lib/sessionCookie';
 import {
   buildEntityJsonLd,
   buildEntityMetadata,
@@ -66,6 +67,54 @@ export default async function DynamicSlugPage({ params }: PageProps) {
   });
 
   if (tenantCtx.tenant) {
+    const cookieStore = await cookies();
+    const session = await verifySessionCookie(cookieStore.get(SESSION_COOKIE_NAME)?.value);
+    const isAuthedForTenant = Boolean(
+      session &&
+        (session.role === 'SUPER_ADMIN' ||
+          session.role === 'PLATFORM_OPS' ||
+          session.tslug.toLowerCase() === tenantCtx.tenant.slug.toLowerCase())
+    );
+
+    const supportPhone =
+      tenantCtx.homeConfig?.support_phone || tenantCtx.tenant.contact_phone || '';
+
+    const safeTenant = isAuthedForTenant
+      ? tenantCtx.tenant
+      : {
+          ...tenantCtx.tenant,
+          contact_phone: supportPhone,
+          db_routing: tenantCtx.tenant.db_routing
+            ? {
+                ...tenantCtx.tenant.db_routing,
+                isolated_db_path: undefined,
+                external_dsn_masked: undefined,
+                last_health_message: undefined,
+              }
+            : undefined,
+        };
+
+    const safeDbRouting = isAuthedForTenant
+      ? tenantCtx.dbRouting
+      : tenantCtx.dbRouting
+        ? {
+            ...tenantCtx.dbRouting,
+            isolated_db_path: undefined,
+            external_dsn_masked: undefined,
+            last_health_message: undefined,
+          }
+        : null;
+
+    // Public standalone company page showcases ONLY this tenant's real fleet units from its isolated DB
+    const safeTrucks = isAuthedForTenant
+      ? tenantCtx.trucks
+      : tenantCtx.trucks.map((tr) => ({
+          ...tr,
+          driver: '',
+          license: '',
+        }));
+    const safeShipments = isAuthedForTenant ? tenantCtx.shipments : [];
+
     const jsonLd = {
       '@context': 'https://schema.org',
       '@type': 'Organization',
@@ -83,13 +132,13 @@ export default async function DynamicSlugPage({ params }: PageProps) {
           dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
         />
         <TenantHomePageView
-          tenant={tenantCtx.tenant}
-          trucks={tenantCtx.trucks}
-          shipments={tenantCtx.shipments}
+          tenant={safeTenant}
+          trucks={safeTrucks}
+          shipments={safeShipments}
           resolvedBy={tenantCtx.resolvedBy}
           dataSource={tenantCtx.dataSource}
           homeConfig={tenantCtx.homeConfig}
-          dbRouting={tenantCtx.dbRouting}
+          dbRouting={safeDbRouting}
         />
       </>
     );

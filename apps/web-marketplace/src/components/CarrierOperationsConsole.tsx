@@ -22,6 +22,7 @@ import {
   RefreshCw,
   Scale,
   ShieldCheck,
+  SlidersHorizontal,
   Truck,
   Upload,
   UserPlus,
@@ -30,14 +31,23 @@ import {
 } from 'lucide-react';
 import {
   calculateEscrowSplit,
+  formatTruckPrimaryPrice,
+  normalizeTruckPricingProfile,
   type DirectTruckRentalRecord,
   type PostedJournalEntry,
   type ShipmentSummary,
   type TruckAvailabilityStatus,
   type TruckComplianceItem,
+  type TruckPricingProfile,
   type TruckUnitSummary,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import {
+  canAccessTruckPortal,
+  canSeePortalPath,
+  getPrimaryPortalForUser,
+  isFreeTierCode,
+} from '../lib/portalVisibility';
 import { OnboardingChecklistBanner } from './OnboardingChecklistBanner';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { WhatsApp2FAModal } from './WhatsApp2FAModal';
@@ -52,6 +62,13 @@ import { LiveControlTowerPanel } from './LiveControlTowerPanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
+import {
+  TruckPricingProfileEditor,
+  createDefaultTruckPricingProfile,
+} from './TruckPricingProfileEditor';
+import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
+import { TruckControlPanelModal } from './TruckControlPanelModal';
+import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
 
 type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'EARNINGS' | 'RECORDS';
 
@@ -80,6 +97,7 @@ export function CarrierOperationsConsole() {
     toUsdCents,
     authFetch,
     user,
+    authLoading,
     switchActiveRole,
     feeSchedule,
   } = useTrucker();
@@ -96,7 +114,18 @@ export function CarrierOperationsConsole() {
   const [chatShipmentId, setChatShipmentId] = useState('');
   const [docModalOpId, setDocModalOpId] = useState<string | null>(null);
   const [paymentModalOp, setPaymentModalOp] = useState<{ id: string; ref?: string } | null>(null);
+  const [expenseModalShipment, setExpenseModalShipment] = useState<ShipmentSummary | null>(null);
+  const [controlPanelTruck, setControlPanelTruck] = useState<TruckUnitSummary | null>(null);
+  const [fleetArchiveFilter, setFleetArchiveFilter] = useState<'ACTIVE' | 'ARCHIVED' | 'ALL'>('ACTIVE');
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [truckQuota, setTruckQuota] = useState<{
+    isFreeTier: boolean;
+    maxActiveTrucks: number;
+    tierNameEn: string;
+    tierNameAr: string;
+    upgradeUrl: string;
+  } | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   // Fleet registration drawer toggle & form
@@ -116,8 +145,24 @@ export function CarrierOperationsConsole() {
     model: '',
     payload: '30000',
     daily: '450',
-    perKm: '2.20',
+    perKm: '1.85',
+    year: '',
+    vin: '',
+    dimensionsM: '',
+    palletCapacity: '',
+    cbmCapacity: '',
+    insurancePolicy: '',
+    unNgoCertified: false,
+    notes: '',
   });
+  const [initialPhotoFile, setInitialPhotoFile] = useState<File | null>(null);
+  const [newTruckPricing, setNewTruckPricing] = useState<TruckPricingProfile>(() =>
+    createDefaultTruckPricingProfile()
+  );
+  const [editingPricingTruckId, setEditingPricingTruckId] = useState<string | null>(null);
+  const [pricingDraft, setPricingDraft] = useState<TruckPricingProfile>(() =>
+    createDefaultTruckPricingProfile()
+  );
 
   // Load bidding drafts per shipment
   const [bidRateDrafts, setBidRateDrafts] = useState<Record<string, string>>({});
@@ -140,11 +185,12 @@ export function CarrierOperationsConsole() {
   const loadWorkspace = useCallback(async () => {
     setLoading(true);
     try {
-      const [fRes, sRes, rRes, jRes] = await Promise.all([
+      const [fRes, sRes, rRes, jRes, qRes] = await Promise.all([
         authFetch('/v2/fleet/registered-units'),
         authFetch('/v2/shipments/live'),
         authFetch('/v2/fleet/rentals'),
         authFetch('/v2/accounting/journals'),
+        authFetch('/v2/tenant-portal/quota'),
       ]);
       if (fRes.ok) {
         const d = await fRes.json();
@@ -162,6 +208,18 @@ export function CarrierOperationsConsole() {
         const d = await jRes.json();
         if (Array.isArray(d)) setJournals(d);
       }
+      if (qRes.ok) {
+        const qd = await qRes.json();
+        if (qd && typeof qd === 'object') {
+          setTruckQuota({
+            isFreeTier: Boolean(qd.is_free_tier),
+            maxActiveTrucks: typeof qd.max_active_trucks === 'number' ? qd.max_active_trucks : 1,
+            tierNameEn: String(qd.tier_name_en || 'Starter / Free Marketplace'),
+            tierNameAr: String(qd.tier_name_ar || 'الباقة الأساسية المجانية'),
+            upgradeUrl: String(qd.upgrade_url || 'https://trucker-ye.online/account?tab=billing&upgrade=fleet'),
+          });
+        }
+      }
     } catch {
       setFeedback({
         kind: 'err',
@@ -173,8 +231,15 @@ export function CarrierOperationsConsole() {
   }, [authFetch, t]);
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    if (!authLoading && !user) {
+      const next = typeof window !== 'undefined' ? window.location.pathname : '/truck-portal';
+      router.replace(`/login?next=${encodeURIComponent(next)}`);
+      return;
+    }
+    if (user) {
+      void loadWorkspace();
+    }
+  }, [authLoading, user, loadWorkspace, router]);
 
   const openLoads = useMemo(
     () => shipments.filter((s) => ['PUBLISHED', 'BIDDING'].includes(s.status)),
@@ -230,6 +295,7 @@ export function CarrierOperationsConsole() {
       status?: string;
       hub_code?: string;
       compliance_items?: TruckComplianceItem[];
+      pricing_profile?: TruckPricingProfile;
     }
   ) => {
     setBusyId(truck.id);
@@ -280,18 +346,75 @@ export function CarrierOperationsConsole() {
           truck_type: trk.type,
           make_model: trk.model || 'Heavy Commercial Truck',
           payload_capacity_kg: parseInt(trk.payload || '30000', 10),
-          daily_rental_rate_usd: parseFloat(trk.daily || '450'),
-          per_km_rate_usd: parseFloat(trk.perKm || '2.20'),
+          daily_rental_rate_usd: newTruckPricing.daily_charter_rate || parseFloat(trk.daily || '450'),
+          per_km_rate_usd: newTruckPricing.rate_per_km || parseFloat(trk.perKm || '1.85'),
+          pricing_profile: newTruckPricing,
+          rich_profile: {
+            year: trk.year ? Number(trk.year) : undefined,
+            vin_or_chassis: trk.vin.trim() || undefined,
+            dimensions_m: trk.dimensionsM.trim() || undefined,
+            pallet_capacity: trk.palletCapacity ? Number(trk.palletCapacity) : undefined,
+            cbm_capacity: trk.cbmCapacity ? Number(trk.cbmCapacity) : undefined,
+            insurance_policy: trk.insurancePolicy.trim() || undefined,
+            un_ngo_certified: trk.unNgoCertified,
+            notes: trk.notes.trim() || undefined,
+          },
         }),
       });
-      const data = await res.json();
+      let data = await res.json();
       if (!res.ok) {
+        if (data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) {
+          setShowRegisterForm(false);
+          setShowUpgradeModal(true);
+          setFeedback({
+            kind: 'err',
+            text:
+              locale === 'ar'
+                ? data?.detail_ar ||
+                  data?.detail ||
+                  'تسمح الباقة المجانية بشاحنة نشطة واحدة فقط. يرجى الترقية لإضافة الشاحنة رقم 2.'
+                : data?.detail ||
+                  'Your Free plan includes 1 active truck. Upgrade to a paid fleet tier to add truck #2.',
+          });
+          return;
+        }
         setFeedback({ kind: 'err', text: data?.detail || t('Registration failed.', 'فشل تسجيل الشاحنة.') });
         return;
       }
+      if (initialPhotoFile && data?.id) {
+        try {
+          const fd = new FormData();
+          fd.append('file', initialPhotoFile);
+          fd.append('category', 'PHOTO');
+          fd.append('is_primary', 'true');
+          const mRes = await authFetch(`/v2/fleet/units/${encodeURIComponent(data.id)}/media`, {
+            method: 'POST',
+            body: fd,
+          });
+          if (mRes.ok) {
+            const mJson = await mRes.json();
+            if (mJson?.truck) data = mJson.truck;
+          }
+        } catch {
+          // Non-fatal photo upload fallback
+        }
+      }
       setFleet((prev) => [data, ...prev]);
       setShowRegisterForm(false);
-      setTrk({ ...trk, plate: '', model: '' });
+      setInitialPhotoFile(null);
+      setTrk({
+        ...trk,
+        plate: '',
+        model: '',
+        year: '',
+        vin: '',
+        dimensionsM: '',
+        palletCapacity: '',
+        cbmCapacity: '',
+        insurancePolicy: '',
+        unNgoCertified: false,
+        notes: '',
+      });
       setDrv({ ...drv, nameAr: '', nameEn: '', license: '', idNo: '' });
       setFeedback({
         kind: 'ok',
@@ -541,6 +664,58 @@ export function CarrierOperationsConsole() {
     router.push('/shipper-portal');
   };
 
+  if (authLoading || !user) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-16 text-center text-sm theme-muted">
+        {t('Verifying authenticated session…', 'جاري التحقق من جلسة الدخول…')}
+      </div>
+    );
+  }
+
+  if (!canAccessTruckPortal(user)) {
+    const primary = getPrimaryPortalForUser(user);
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-16">
+        <div className="lightable-card rounded-2xl p-6 space-y-4 border-amber-500/40 text-center">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" />
+          </div>
+          <h1 className="text-lg font-extrabold">
+            {t('Carrier & Fleet Workspace Restricted', 'بوابة الناقل والأسطول مخصصة لحسابات النقل')}
+          </h1>
+          <p className="text-xs theme-muted">
+            {t(
+              `Your account (${user.role}) is configured for a different operational portal. Open your primary workspace below.`,
+              `حسابك (${user.role}) مصنف لبوابة تشغيلية أخرى. يمكنك الانتقال مباشرة إلى بوابتك الرئيسية أدناه.`
+            )}
+          </p>
+          <div className="pt-1">
+            <Link
+              href={primary.href}
+              prefetch={false}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+            >
+              <span>{t(`Go to ${primary.en}`, `الانتقال إلى ${primary.ar}`)}</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isFreeCarrierTier = truckQuota ? truckQuota.isFreeTier : isFreeTierCode(feeSchedule.tierCode);
+  const maxActiveTrucksAllowed = truckQuota
+    ? truckQuota.maxActiveTrucks
+    : isFreeCarrierTier
+      ? 1
+      : -1;
+  const activeFleetCount = fleet.filter((tr) => !tr.archived && !tr.deleted).length;
+  const isTruckQuotaReached =
+    maxActiveTrucksAllowed !== -1 && activeFleetCount >= maxActiveTrucksAllowed;
+  const certifiedFleetCount = fleet.filter(
+    (tr) => !tr.archived && !tr.deleted && tr.status !== 'MAINTENANCE' && tr.status !== 'NOT_AVAILABLE'
+  ).length;
+
   return (
     <PortalSidebarShell
       portalId="truck-portal"
@@ -597,6 +772,41 @@ export function CarrierOperationsConsole() {
       ]}
       headerActions={
         <>
+          {canSeePortalPath('/customs-portal', user) && (
+            <Link
+              href="/customs-portal"
+              className="px-3 py-2 rounded-xl border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('Assigned Customs', 'تخليص شحناتي')}</span>
+            </Link>
+          )}
+          {canSeePortalPath('/procurement-portal', user) && (
+            <Link
+              href={
+                user?.tenant_slug && user.tenant_slug !== 'platform-root'
+                  ? `https://${user.tenant_slug}.trucker-ye.online/portal?section=procurement`
+                  : '/for-shippers'
+              }
+              className="px-3 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('Procurement RFQs', 'عروض المشتريات')}</span>
+            </Link>
+          )}
+          {canSeePortalPath('/tenders-portal', user) && (
+            <Link
+              href={
+                user?.tenant_slug && user.tenant_slug !== 'platform-root'
+                  ? `https://${user.tenant_slug}.trucker-ye.online/portal?section=tenders`
+                  : '/enterprise'
+              }
+              className="px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+            >
+              <Gavel className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('Tenders & Bids', 'المناقصات والعطاءات')}</span>
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
@@ -608,13 +818,25 @@ export function CarrierOperationsConsole() {
           <button
             type="button"
             onClick={() => {
+              if (isTruckQuotaReached) {
+                setShowUpgradeModal(true);
+                return;
+              }
               setActiveTab('FLEET');
               setShowRegisterForm((v) => !v);
             }}
             className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <UserPlus className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('Add Truck', 'إضافة شاحنة')}</span>
+            {isTruckQuotaReached ? (
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+            ) : (
+              <UserPlus className="w-3.5 h-3.5 shrink-0" />
+            )}
+            <span>
+              {isTruckQuotaReached
+                ? t('Upgrade for Truck #2', 'ترقية لإضافة شاحنة 2')
+                : t('Add Truck', 'إضافة شاحنة')}
+            </span>
           </button>
           <button
             type="button"
@@ -629,6 +851,76 @@ export function CarrierOperationsConsole() {
     >
       <div className="space-y-6">
         <OnboardingChecklistBanner />
+
+        {/* Account Plan Tier & UN/NGO Fleet Readiness Strip */}
+        <div className="rounded-2xl border border-amber-500/35 bg-amber-500/8 p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-1 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-400 font-mono font-extrabold text-[11px]">
+                {t(feeSchedule.tierNameEn, feeSchedule.tierNameAr)}
+              </span>
+              <span className="font-mono text-[11px] theme-muted">
+                {t(
+                  `Commission ${(feeSchedule.effectiveMarketplaceBps / 100).toFixed(2)}% · QuickPay ${(feeSchedule.effectiveQuickpayBps / 100).toFixed(2)}%`,
+                  `عمولة السوق ${(feeSchedule.effectiveMarketplaceBps / 100).toFixed(2)}% · السداد السريع ${(feeSchedule.effectiveQuickpayBps / 100).toFixed(2)}%`
+                )}
+              </span>
+            </div>
+            {isFreeCarrierTier && (
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span
+                  className={`px-2 py-0.5 rounded-lg font-mono font-bold text-[11px] border ${
+                    isTruckQuotaReached
+                      ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                      : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                  }`}
+                >
+                  {isTruckQuotaReached
+                    ? t(
+                        `${activeFleetCount} / ${maxActiveTrucksAllowed} Free Truck Used — Upgrade required to add Truck #2`,
+                        `${activeFleetCount} / ${maxActiveTrucksAllowed} شاحنة مجانية مستخدمة — الترقية مطلوبة لإضافة الشاحنة 2`
+                      )
+                    : t(
+                        `Free Tier Quota: ${activeFleetCount} / ${maxActiveTrucksAllowed} Active Truck`,
+                        `حصة الباقة المجانية: ${activeFleetCount} / ${maxActiveTrucksAllowed} شاحنة نشطة`
+                      )}
+                </span>
+              </div>
+            )}
+            {activeFleetCount < 5 && (
+              <p className="text-[11px] theme-muted">
+                {t(
+                  `UN/NGO Humanitarian Tenders require >= 5 certified trucks (your fleet: ${certifiedFleetCount} / 5). You can bid on commercial loads & direct rentals immediately.`,
+                  `تتطلب مناقصات الأمم المتحدة والمنظمات >= 5 شاحنات معتمدة (أسطولك الحالي: ${certifiedFleetCount} / 5). يمكنك تقديم عروضك على الشحنات التجارية وطلبات التأجير المباشر فوراً.`
+                )}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link
+              href={
+                user?.tenant_slug && user.tenant_slug !== 'platform-root'
+                  ? `https://${user.tenant_slug}.trucker-ye.online/portal?section=tenders`
+                  : '/enterprise'
+              }
+              prefetch={false}
+              className="px-3 py-1.5 rounded-xl border border-amber-500/40 bg-amber-500/12 hover:bg-amber-500/20 text-amber-300 font-bold text-xs inline-flex items-center gap-1.5"
+            >
+              <Gavel className="w-3.5 h-3.5" />
+              <span>{t('View Open Tenders', 'عرض المناقصات المفتوحة')}</span>
+            </Link>
+            {isFreeCarrierTier && (
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>{t('Upgrade Paid Fleet Tier', 'ترقية باقة الأسطول')}</span>
+              </button>
+            )}
+          </div>
+        </div>
 
       {/* HYBRID Dual-Client Awareness Bar */}
       {isHybridDualClient && (
@@ -684,13 +976,25 @@ export function CarrierOperationsConsole() {
             <button
               type="button"
               onClick={() => {
+                if (isTruckQuotaReached) {
+                  setShowUpgradeModal(true);
+                  return;
+                }
                 setActiveTab('FLEET');
                 setShowRegisterForm((v) => !v);
               }}
               className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <UserPlus className="w-4 h-4 shrink-0" />
-              <span>{t('Register Driver & Truck', 'تسجيل سائق وشاحنة')}</span>
+              {isTruckQuotaReached ? (
+                <Lock className="w-4 h-4 shrink-0" />
+              ) : (
+                <UserPlus className="w-4 h-4 shrink-0" />
+              )}
+              <span>
+                {isTruckQuotaReached
+                  ? t('Upgrade to Add Truck #2', 'الترقية لإضافة الشاحنة 2')
+                  : t('Register Driver & Truck', 'تسجيل سائق وشاحنة')}
+              </span>
             </button>
             <button
               type="button"
@@ -706,11 +1010,11 @@ export function CarrierOperationsConsole() {
         {/* 4-Metric Operational Strip */}
         <div className="pt-4 border-t border-[var(--border-subtle)] grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div>
-            <div className="theme-muted">{t('Registered Fleet Units', 'الشاحنات المسجلة')}</div>
+            <div className="theme-muted">{t('Active Fleet Units', 'الشاحنات النشطة')}</div>
             <div className="text-xl font-extrabold font-mono tabular-nums mt-0.5">
-              {fleet.length}{' '}
+              {fleet.filter((u) => !u.archived).length}{' '}
               <span className="text-xs text-emerald-500">
-                ({fleet.filter((u) => u.status === 'AVAILABLE_NOW').length}{' '}
+                ({fleet.filter((u) => !u.archived && u.status === 'AVAILABLE_NOW').length}{' '}
                 {t('avail', 'متاح')})
               </span>
             </div>
@@ -828,13 +1132,81 @@ export function CarrierOperationsConsole() {
                 />
                 <input
                   type="number"
-                  placeholder="Daily USD ($)"
-                  value={trk.daily}
-                  onChange={(e) => setTrk({ ...trk, daily: e.target.value })}
+                  placeholder={t('Payload (kg)', 'الحمولة (كجم)')}
+                  value={trk.payload}
+                  onChange={(e) => setTrk({ ...trk, payload: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2 font-mono"
+                  dir="ltr"
+                />
+                <input
+                  type="number"
+                  min={1985}
+                  max={2035}
+                  placeholder={t('Year (e.g. 2022)', 'سنة الصنع (مثلاً 2022)')}
+                  value={trk.year}
+                  onChange={(e) => setTrk({ ...trk, year: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2 font-mono"
+                  dir="ltr"
+                />
+                <input
+                  placeholder={t('VIN / Chassis No.', 'رقم الهيكل / الشاصي')}
+                  value={trk.vin}
+                  onChange={(e) => setTrk({ ...trk, vin: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2 font-mono"
+                  dir="ltr"
+                />
+                <input
+                  placeholder={t('Dimensions m (e.g. 12x2.5x2.6)', 'الأبعاد م (12x2.5x2.6)')}
+                  value={trk.dimensionsM}
+                  onChange={(e) => setTrk({ ...trk, dimensionsM: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2 font-mono"
+                  dir="ltr"
+                />
+                <input
+                  type="number"
+                  placeholder={t('Pallets / CBM', 'سعة الطبالي')}
+                  value={trk.palletCapacity}
+                  onChange={(e) => setTrk({ ...trk, palletCapacity: e.target.value })}
                   className="theme-input rounded-xl px-3 py-2 font-mono"
                   dir="ltr"
                 />
               </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                <input
+                  placeholder={t('Insurance Policy No.', 'رقم وثيقة التأمين')}
+                  value={trk.insurancePolicy}
+                  onChange={(e) => setTrk({ ...trk, insurancePolicy: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2 font-mono"
+                  dir="ltr"
+                />
+                <input
+                  placeholder={t('Equipment / Operational Notes', 'ملاحظات التجهيزات والتشغيل')}
+                  value={trk.notes}
+                  onChange={(e) => setTrk({ ...trk, notes: e.target.value })}
+                  className="theme-input rounded-xl px-3 py-2"
+                />
+                <label className="theme-input rounded-xl px-3 py-2 flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="truncate theme-muted">
+                    {initialPhotoFile
+                      ? initialPhotoFile.name
+                      : t('Upload Cover Photo (optional)', 'رفع صورة الغلاف (اختياري)')}
+                  </span>
+                  <Upload className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <input
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,image/gif"
+                    onChange={(e) => setInitialPhotoFile(e.target.files?.[0] || null)}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+              <TruckPricingProfileEditor
+                value={newTruckPricing}
+                onChange={setNewTruckPricing}
+                t={t}
+                truckType={trk.type}
+                compact
+              />
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <label className="inline-flex items-center gap-2 text-xs font-semibold cursor-pointer">
                   <input
@@ -858,37 +1230,170 @@ export function CarrierOperationsConsole() {
             </form>
           )}
 
+          {/* Active / Archived Fleet Filter Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  {
+                    id: 'ACTIVE',
+                    en: `Active Fleet (${fleet.filter((u) => !u.archived).length})`,
+                    ar: `الأسطول النشط (${fleet.filter((u) => !u.archived).length})`,
+                  },
+                  {
+                    id: 'ARCHIVED',
+                    en: `Archived (${fleet.filter((u) => u.archived).length})`,
+                    ar: `المؤرشفة (${fleet.filter((u) => u.archived).length})`,
+                  },
+                  {
+                    id: 'ALL',
+                    en: `All (${fleet.length})`,
+                    ar: `الكل (${fleet.length})`,
+                  },
+                ] as const
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFleetArchiveFilter(f.id)}
+                  className={`px-3.5 py-1.5 rounded-xl font-bold cursor-pointer transition-colors ${
+                    fleetArchiveFilter === f.id
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'border theme-surface theme-muted hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  {t(f.en, f.ar)}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="space-y-4">
-            {fleet.map((tr) => {
+            {fleet
+              .filter((u) =>
+                fleetArchiveFilter === 'ACTIVE'
+                  ? !u.archived
+                  : fleetArchiveFilter === 'ARCHIVED'
+                    ? Boolean(u.archived)
+                    : true
+              )
+              .map((tr) => {
               const compliance = tr.complianceItems || [];
               const verifiedCount = compliance.filter((c) => c.verified).length;
+              const thumbUrl = tr.richProfile?.primary_photo_url || tr.imageUrl;
+              const mediaCount = tr.richProfile?.media?.length || 0;
               return (
-                <article key={tr.id} className="lightable-card rounded-2xl p-5 space-y-4">
+                <article
+                  key={tr.id}
+                  className={`lightable-card rounded-2xl p-5 space-y-4 ${
+                    tr.archived ? 'opacity-80 border-dashed' : ''
+                  }`}
+                >
                   <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2 text-xs">
-                        <span className="font-mono font-bold text-amber-500" dir="ltr">
-                          {tr.plate}
-                        </span>
-                        <span className="theme-muted">·</span>
-                        <span className="font-mono">{tr.type}</span>
-                        <span className="theme-muted">·</span>
-                        <span className="theme-muted">
-                          {t('Driver:', 'السائق:')} {tr.driver} ({tr.license})
-                        </span>
-                      </div>
-                      <h3 className="text-base font-extrabold">{tr.model}</h3>
-                      <div className="text-xs theme-muted">
-                        {t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')} ·{' '}
-                        {tr.trailerSpec || `${((tr.payloadKg || 30000) / 1000).toFixed(1)}t`} ·{' '}
-                        <span className="font-mono text-amber-500 font-bold">
-                          {formatMoney(tr.rate)}/{t('day', 'يوم')}
-                        </span>
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      {thumbUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setControlPanelTruck(tr)}
+                          className="w-20 h-16 rounded-xl overflow-hidden border border-[var(--border-subtle)] shrink-0 bg-slate-900/50 cursor-pointer"
+                          title={t('Open Truck Control Panel & Media', 'فتح لوحة تحكم الشاحنة والصور')}
+                        >
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={thumbUrl}
+                            alt={`${tr.model} (${tr.plate})`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      )}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="font-mono font-bold text-amber-500" dir="ltr">
+                            {tr.plate}
+                          </span>
+                          {tr.archived && (
+                            <span className="px-2 py-0.5 rounded-lg bg-slate-500/20 text-slate-400 font-bold text-[10px]">
+                              {t('ARCHIVED', 'مؤرشفة')}
+                            </span>
+                          )}
+                          {tr.richProfile?.un_ngo_certified && (
+                            <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-400 font-bold text-[10px]">
+                              {t('UN/NGO Certified', 'معتمد UN/NGO')}
+                            </span>
+                          )}
+                          {mediaCount > 0 && (
+                            <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-500 font-mono text-[10px] font-bold">
+                              {mediaCount} {t('media', 'ملف')}
+                            </span>
+                          )}
+                          <span className="theme-muted">·</span>
+                          <span className="font-mono">{tr.type}</span>
+                          <span className="theme-muted">·</span>
+                          <span className="theme-muted">
+                            {t('Driver:', 'السائق:')} {tr.driver} ({tr.license})
+                          </span>
+                        </div>
+                        <h3 className="text-base font-extrabold">
+                          {tr.model}
+                          {tr.richProfile?.year ? ` (${tr.richProfile.year})` : ''}
+                        </h3>
+                        <div className="text-xs theme-muted flex flex-wrap items-center gap-1.5">
+                          <span>{t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')}</span>
+                          <span>·</span>
+                          <span>{tr.trailerSpec || `${((tr.payloadKg || 30000) / 1000).toFixed(1)}t`}</span>
+                          {(tr.richProfile?.vin_or_chassis || tr.vin) && (
+                            <>
+                              <span>·</span>
+                              <span className="font-mono" dir="ltr">
+                                VIN: {tr.richProfile?.vin_or_chassis || tr.vin}
+                              </span>
+                            </>
+                          )}
+                          <span>·</span>
+                          {(() => {
+                            const priced = formatTruckPrimaryPrice(tr, formatMoney, locale === 'ar');
+                            return (
+                              <span className="font-mono text-amber-500 font-bold">
+                                {priced.headline}
+                                {priced.subline ? ` (${priced.subline})` : ''}
+                              </span>
+                            );
+                          })()}
+                        </div>
                       </div>
                     </div>
 
-                    {/* Live Availability & Hub GPS Broadcast Controls */}
+                    {/* Live Availability, Truck Control Panel, Rate Card & Hub GPS Controls */}
                     <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setControlPanelTruck(tr)}
+                        className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <SlidersHorizontal className="w-3.5 h-3.5" />
+                        <span>{t('Control Panel', 'لوحة التحكم')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editingPricingTruckId === tr.id) {
+                            setEditingPricingTruckId(null);
+                          } else {
+                            setEditingPricingTruckId(tr.id);
+                            setPricingDraft(
+                              normalizeTruckPricingProfile(tr.pricingProfile, {
+                                dailyRateCents: tr.rate,
+                                perKmRateCents: tr.perKmRateCents,
+                              })
+                            );
+                          }
+                        }}
+                        className="px-3 py-2 rounded-xl border border-amber-500/40 text-amber-500 font-bold cursor-pointer hover:bg-amber-500/10"
+                      >
+                        {editingPricingTruckId === tr.id
+                          ? t('Close Pricing', 'إغلاق التسعيرة')
+                          : t('Edit Rate Card', 'تعديل التسعيرة')}
+                      </button>
                       <select
                         aria-label={t('Availability status', 'حالة التوفر')}
                         value={tr.status}
@@ -921,6 +1426,41 @@ export function CarrierOperationsConsole() {
                       </div>
                     </div>
                   </div>
+
+                  {/* Inline Owner Rate Card Editor */}
+                  {editingPricingTruckId === tr.id && (
+                    <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
+                      <TruckPricingProfileEditor
+                        value={pricingDraft}
+                        onChange={setPricingDraft}
+                        t={t}
+                        truckType={tr.type}
+                        compact
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPricingTruckId(null)}
+                          className="px-3.5 py-2 rounded-xl border theme-surface text-xs font-bold cursor-pointer"
+                        >
+                          {t('Cancel', 'إلغاء')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyId === tr.id}
+                          onClick={async () => {
+                            await handleUpdateTruck(tr, { pricing_profile: pricingDraft });
+                            setEditingPricingTruckId(null);
+                          }}
+                          className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs cursor-pointer"
+                        >
+                          {busyId === tr.id
+                            ? t('Saving Pricing...', 'جاري حفظ التسعيرة...')
+                            : t('Save Rate Card to DB', 'حفظ التسعيرة في القاعدة')}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {/* Interactive Compliance & Inspection Checklist */}
                   {compliance.length > 0 && (
@@ -1126,7 +1666,7 @@ export function CarrierOperationsConsole() {
                     }
                     className="theme-input rounded-xl px-3 py-2"
                   >
-                    {fleet.map((u) => (
+                    {fleet.filter((u) => !u.archived).map((u) => (
                       <option key={u.id} value={u.id}>
                         {u.plate} · {u.type}
                       </option>
@@ -1236,6 +1776,14 @@ export function CarrierOperationsConsole() {
                     >
                       <FileText className="w-3.5 h-3.5" />
                       <span>{t('eBOL / ePOD / Receipt', 'البوليصة / الإيصال')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setExpenseModalShipment(sh)}
+                      className="px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>{t('Vouchers (سند) & Proof', 'السندات والمبيت والإثباتات')}</span>
                     </button>
                     <button
                       type="button"
@@ -1668,11 +2216,49 @@ export function CarrierOperationsConsole() {
         />
       )}
 
+      {expenseModalShipment && (
+        <ShipmentExpensesAndProofModal
+          shipment={expenseModalShipment}
+          mode="CARRIER"
+          onClose={() => setExpenseModalShipment(null)}
+          onUpdated={() => void loadWorkspace()}
+        />
+      )}
+
+      {controlPanelTruck && (
+        <TruckControlPanelModal
+          truck={controlPanelTruck}
+          onClose={() => setControlPanelTruck(null)}
+          onUpdated={(updated) => {
+            setFleet((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
+            setControlPanelTruck(updated);
+          }}
+          onDeleted={(deletedId) => {
+            setFleet((prev) => prev.filter((u) => u.id !== deletedId));
+            setControlPanelTruck(null);
+            setFeedback({
+              kind: 'ok',
+              text: t('Truck permanently removed from fleet.', 'تم حذف الشاحنة نهائياً من الأسطول.'),
+            });
+          }}
+        />
+      )}
+
       <ExcelImportModal
         open={importModalOpen}
         defaultEntity="FLEET_DRIVERS"
         onClose={() => setImportModalOpen(false)}
         onCommitted={() => void loadWorkspace()}
+      />
+
+      <FleetUpgradeGateModal
+        open={showUpgradeModal}
+        onClose={() => setShowUpgradeModal(false)}
+        activeTrucksCount={activeFleetCount}
+        maxActiveTrucks={maxActiveTrucksAllowed > 0 ? maxActiveTrucksAllowed : 1}
+        tierNameEn={truckQuota?.tierNameEn || feeSchedule.tierNameEn}
+        tierNameAr={truckQuota?.tierNameAr || feeSchedule.tierNameAr}
+        upgradeUrl={truckQuota?.upgradeUrl}
       />
       </div>
     </PortalSidebarShell>

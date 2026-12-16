@@ -2,7 +2,9 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import type { JournalLineSpec, PostedJournalEntry } from '@trucker-os/shared-contracts';
 import { getRequestUser } from './adminRbac';
+import { dispatchPlatformNotification } from './commsEngine';
 import { getStore } from './mockStore';
+import { findShipmentByAnyIdentifier } from './operationsEngine';
 
 export interface CanonicalGlAccount {
   code: string;
@@ -115,7 +117,14 @@ export function validateDoubleEntryLines(rawLines: unknown[]): {
   };
 }
 
-export async function handleAccountingGet(_req: NextRequest, path: string[]): Promise<NextResponse> {
+export async function handleAccountingGet(req: NextRequest, path: string[]): Promise<NextResponse> {
+  const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for accounting endpoints.' },
+      { status: 401 }
+    );
+  }
   const sub = path.slice(1).join('/');
   const store = getStore();
 
@@ -178,6 +187,12 @@ export async function handleAccountingPost(
   const sub = path.slice(1).join('/');
   const store = getStore();
   const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for accounting endpoints.' },
+      { status: 401 }
+    );
+  }
 
   if (sub === 'journals/validate' || sub === 'journals/post') {
     const validation = validateDoubleEntryLines(Array.isArray(body.lines) ? body.lines : []);
@@ -220,6 +235,30 @@ export async function handleAccountingPost(
       lines: validation.lines,
     };
     store.journalEntries.unshift(entry);
+    dispatchPlatformNotification({
+      recipientTenantId: user.tenant_id,
+      recipientTenantSlug: user.tenant_slug,
+      actorUserId: user.id,
+      idempotencyKey: `acct-je:${entry.id}`,
+      category: 'ESCROW_SETTLEMENT',
+      priority: 'NORMAL',
+      titleEn: `Balanced Journal Posted — ${entry.entryNumber}`,
+      titleAr: `تم ترحيل قيد محاسبي متوازن — ${entry.entryNumber}`,
+      bodyEn: `${entry.descriptionEn} ($${(entry.totalDebitCents / 100).toFixed(2)})`,
+      bodyAr: `${entry.descriptionAr} ($${(entry.totalDebitCents / 100).toFixed(2)})`,
+      deepLink: `/shipper-portal?tab=ESCROW_LEDGER&entityId=${encodeURIComponent(entry.id)}`,
+      source: {
+        href: `/shipper-portal?tab=ESCROW_LEDGER&entityId=${encodeURIComponent(entry.id)}`,
+        portal: 'shipper-portal',
+        tab: 'ESCROW_LEDGER',
+        entityType: 'JOURNAL_ENTRY',
+        entityId: entry.id,
+        labelEn: `Escrow Ledger · ${entry.entryNumber}`,
+        labelAr: `دفتر الضمان والتسويات · ${entry.entryNumber}`,
+      },
+      channels: ['IN_APP', 'EMAIL'],
+      emailTemplate: 'INVOICE_PAYOUT',
+    });
     return NextResponse.json({ ok: true, is_balanced: true, journal_entry: entry }, { status: 201 });
   }
 
@@ -329,6 +368,38 @@ export async function handleAccountingPost(
       lines: validation.lines,
     };
     store.journalEntries.unshift(entry);
+
+    const linkedShipment = findShipmentByAnyIdentifier(shipmentRef);
+    const targetHref = linkedShipment
+      ? `/shipments/${linkedShipment.id}?section=escrow&entityId=${encodeURIComponent(entry.id)}`
+      : `/shipper-portal?tab=ESCROW_LEDGER&entityId=${encodeURIComponent(entry.id)}`;
+    dispatchPlatformNotification({
+      recipientTenantSlug:
+        linkedShipment?.assignedCarrierSlug || linkedShipment?.shipperSlug || user.tenant_slug,
+      actorUserId: user.id,
+      idempotencyKey: `acct-action:${actionType}:${entry.id}`,
+      category: actionType === 'FUEL_ADVANCE' ? 'FUEL_ADVANCE' : 'ESCROW_SETTLEMENT',
+      priority: 'HIGH',
+      titleEn: `${actionType.replace(/_/g, ' ')} Posted — ${shipmentRef}`,
+      titleAr: `ترحيل تسوية وسند محاسبي (${entry.entryNumber}) — ${shipmentRef}`,
+      bodyEn: `${descEn} · Amount $${(grossCents / 100).toFixed(2)}`,
+      bodyAr: `${descAr} · المبلغ $${(grossCents / 100).toFixed(2)}`,
+      deepLink: targetHref,
+      operationId: linkedShipment?.id,
+      source: {
+        href: targetHref,
+        portal: linkedShipment ? 'shipments' : 'shipper-portal',
+        tab: linkedShipment ? undefined : 'ESCROW_LEDGER',
+        section: 'escrow',
+        entityType: 'ESCROW_SETTLEMENT',
+        entityId: entry.id,
+        operationId: linkedShipment?.id,
+        labelEn: `Escrow & Sanad · ${shipmentRef}`,
+        labelAr: `الضمان والسند · ${shipmentRef}`,
+      },
+      channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
+      emailTemplate: 'INVOICE_PAYOUT',
+    });
 
     return NextResponse.json(
       {

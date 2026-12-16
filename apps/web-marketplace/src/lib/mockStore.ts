@@ -8,9 +8,13 @@ import {
   buildManagedBrokerageJournal,
   buildSubscriptionBillingJournal,
   calculateEscrowSplit,
+  normalizeShipmentPricingProfile,
   normalizeSlug,
+  normalizeTruckPricingProfile,
   type ActivePortalRole,
   type CurrencyCode,
+  type CustomsBrokerProfile,
+  type CustomsClearanceRecord,
   type DirectTruckRentalRecord,
   type EnterprisePartnerLead,
   type FxRateMap,
@@ -20,10 +24,15 @@ import {
   type NotificationPreferences,
   type OperationAuditEvent,
   type PostedJournalEntry,
+  type ProcurementOrder,
+  type ProcurementQuote,
+  type ProcurementRequisition,
   type ShipmentBidRecord,
   type ShipmentDocumentRecord,
   type ShipmentSummary,
   type TelemetryPingRecord,
+  type TenderBidRecord,
+  type TenderRecord,
   type TenantPublicProfile,
   type TenantType,
   type TruckComplianceItem,
@@ -89,7 +98,56 @@ export interface StoredUser {
   kyc_verified: boolean;
   onboarding_completed: boolean;
   is_active?: boolean;
+  broker_profile?: CustomsBrokerProfile;
   password_hash: string;
+}
+
+export const SEEDED_SAMPLE_TRUCK_IDS: ReadonlySet<string> = new Set([
+  'trk-001',
+  'trk-002',
+  'trk-003',
+  'trk-004',
+  'trk-005',
+  'trk-006',
+]);
+
+export const SEEDED_SAMPLE_SHIPMENT_IDS: ReadonlySet<string> = new Set([
+  'shp-001',
+  'shp-002',
+  'shp-003',
+  'shp-004',
+  'shp-005',
+  'shp-006',
+  'shp-007',
+]);
+
+export function isSampleDemoTruck(
+  truck: { id?: string; isSampleDemo?: boolean } | null | undefined
+): boolean {
+  if (!truck) return false;
+  if (truck.isSampleDemo === true) return true;
+  if (truck.isSampleDemo === false) return false;
+  return Boolean(truck.id && SEEDED_SAMPLE_TRUCK_IDS.has(truck.id));
+}
+
+export function isSampleDemoShipment(
+  shipment: { id?: string; isSampleDemo?: boolean } | null | undefined
+): boolean {
+  if (!shipment) return false;
+  if (shipment.isSampleDemo === true) return true;
+  if (shipment.isSampleDemo === false) return false;
+  return Boolean(shipment.id && SEEDED_SAMPLE_SHIPMENT_IDS.has(shipment.id));
+}
+
+export const SEEDED_PLACEHOLDER_TENANT_SLUGS: ReadonlySet<string> = new Set([
+  'al-saeed-overland',
+  'hadramout-exports',
+  'gulf-corridor-logistics',
+  'yemen-grain-traders',
+]);
+
+export function normalizePlateKey(raw: string): string {
+  return (raw || '').trim().toLowerCase().replace(/[\s/_-]+/g, '');
 }
 
 export const REGIONAL_HUBS: readonly LogisticsHub[] = MASTER_GEO_HUBS;
@@ -243,8 +301,8 @@ export function buildDefaultComplianceItems(params: {
   return [
     {
       key: 'GCC_BORDER_VISA',
-      labelEn: 'GCC / Al Wadeeah Border Clearance',
-      labelAr: 'تصريح عبور حدودي (الوديعة / الخليج)',
+      labelEn: 'All Yemen & GCC Land Border Clearances (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha)',
+      labelAr: 'تصاريح العبور لجميع المنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء)',
       verified: params.gccApproved,
       expiresAt: '2027-06-30',
     },
@@ -295,6 +353,11 @@ export interface MockStore {
   journalEntries: PostedJournalEntry[];
   negotiations: MarketplaceNegotiation[];
   partnerLeads: EnterprisePartnerLead[];
+  procurementRequisitions: ProcurementRequisition[];
+  procurementQuotes: ProcurementQuote[];
+  procurementOrders: ProcurementOrder[];
+  tenders: TenderRecord[];
+  tenderBids: TenderBidRecord[];
   fxRates: FxRateMap;
   fxUpdatedAt: string;
 }
@@ -574,10 +637,10 @@ export function getStore(): MockStore {
           perKmRateCents: 260,
           payloadKg: 28500,
           status: 'AVAILABLE_SOON',
-          city_en: 'Al Wadeeah Border',
-          city_ar: 'منفذ الوديعة',
-          corridorLabelEn: 'Riyadh ↔ Al Wadeeah ↔ Marib',
-          corridorLabelAr: 'الرياض ↔ منفذ الوديعة ↔ مأرب',
+          city_en: 'Al-Wadeeah / Dammam',
+          city_ar: 'منفذ الوديعة / الدمام',
+          corridorLabelEn: 'Dammam ↔ Al-Batha ↔ Riyadh ↔ Al-Wadeeah ↔ Marib',
+          corridorLabelAr: 'الدمام ↔ البطحاء ↔ الرياض ↔ الوديعة ↔ مأرب',
           carrier_slug: 'gulf-corridor-logistics',
           carrier_name_en: 'Gulf Corridor Heavy Logistics',
           carrier_name_ar: 'لوجستيات الممر الخليجي للنقل الثقيل',
@@ -599,10 +662,10 @@ export function getStore(): MockStore {
           perKmRateCents: 245,
           payloadKg: 34000,
           status: 'AVAILABLE_NOW',
-          city_en: 'Al Hudaydah',
-          city_ar: 'الحديدة',
-          corridorLabelEn: "Al Hudaydah Port ↔ Sana'a & Taiz",
-          corridorLabelAr: 'ميناء الحديدة ↔ صنعاء وتعز',
+          city_en: 'Al Hudaydah / Mocha',
+          city_ar: 'الحديدة / المخا',
+          corridorLabelEn: "Al Hudaydah & Mocha Ports ↔ Sana'a, Taiz & Al-Tuwal",
+          corridorLabelAr: 'ميناء الحديدة والمخا ↔ صنعاء وتعز والطوال',
           carrier_slug: 'al-saeed-overland',
           carrier_name_en: 'Al-Saeed Overland Freight',
           carrier_name_ar: 'شركة السعيد للنقل البري واللوجستيات',
@@ -624,10 +687,10 @@ export function getStore(): MockStore {
           perKmRateCents: 410,
           payloadKg: 55000,
           status: 'AVAILABLE_NOW',
-          city_en: 'Salalah / Shahn',
-          city_ar: 'صلالة / منفذ شحن',
-          corridorLabelEn: 'Salalah ↔ Shahn ↔ Al Mukalla',
-          corridorLabelAr: 'صلالة ↔ منفذ شحن ↔ المكلا',
+          city_en: 'Salalah / Shahn & Sarfait',
+          city_ar: 'صلالة / شحن وصرفيت',
+          corridorLabelEn: 'Jebel Ali ↔ Salalah ↔ Shahn & Sarfait ↔ Al Mukalla',
+          corridorLabelAr: 'جبل علي ↔ صلالة ↔ شحن وصرفيت ↔ المكلا',
           carrier_slug: 'gulf-corridor-logistics',
           carrier_name_en: 'Gulf Corridor Heavy Logistics',
           carrier_name_ar: 'لوجستيات الممر الخليجي للنقل الثقيل',
@@ -667,6 +730,7 @@ export function getStore(): MockStore {
         },
       ].map((tr) => ({
         ...tr,
+        isSampleDemo: true,
         trailerSpec:
           tr.trailerSpec ||
           (tr.has_reefer_unit
@@ -686,6 +750,7 @@ export function getStore(): MockStore {
         {
           id: 'shp-001',
           slug: normalizeSlug('TRK-YE-2026-1001'),
+          isSampleDemo: true,
           ref: 'TRK-YE-2026-1001',
           trackingToken: 'TRK-YE-2026-1001',
           bookingMode: 'PUBLIC_BID',
@@ -738,6 +803,7 @@ export function getStore(): MockStore {
         {
           id: 'shp-002',
           slug: normalizeSlug('TRK-GCC-2026-1002'),
+          isSampleDemo: true,
           ref: 'TRK-GCC-2026-1002',
           trackingToken: 'TRK-GCC-2026-1002',
           bookingMode: 'MANAGED_RATE',
@@ -789,6 +855,7 @@ export function getStore(): MockStore {
         {
           id: 'shp-003',
           slug: normalizeSlug('TRK-GCC-2026-1003'),
+          isSampleDemo: true,
           ref: 'TRK-GCC-2026-1003',
           trackingToken: 'TRK-GCC-2026-1003',
           bookingMode: 'PUBLIC_BID',
@@ -833,6 +900,7 @@ export function getStore(): MockStore {
         {
           id: 'shp-004',
           slug: normalizeSlug('TRK-YE-2026-1004'),
+          isSampleDemo: true,
           ref: 'TRK-YE-2026-1004',
           trackingToken: 'TRK-YE-2026-1004',
           bookingMode: 'MANAGED_RATE',
@@ -877,6 +945,7 @@ export function getStore(): MockStore {
         {
           id: 'shp-005',
           slug: normalizeSlug('TRK-GCC-2026-1005'),
+          isSampleDemo: true,
           ref: 'TRK-GCC-2026-1005',
           trackingToken: 'TRK-GCC-2026-1005',
           bookingMode: 'PUBLIC_BID',
@@ -917,6 +986,96 @@ export function getStore(): MockStore {
           quickpayElected: false,
           telemetryHealth: 'ON_TIME',
           imageUrl: '/images/hero_yemen_gcc_corridor.jpg',
+        },
+        {
+          id: 'shp-006',
+          slug: normalizeSlug('TRK-NGO-2026-1006'),
+          isSampleDemo: true,
+          ref: 'TRK-NGO-2026-1006',
+          trackingToken: 'TRK-NGO-2026-1006',
+          bookingMode: 'PUBLIC_BID',
+          titleEn: 'UN / NGO FSAC Food & WASH Emergency Convoy (0% Aid Fee)',
+          titleAr: 'قافلة إغاثة إنسانية للأمن الغذائي والمياه (عمولة إغاثة 0%)',
+          route: 'Mocha Port -> Taiz & Ibb Humanitarian Hubs',
+          routeAr: 'ميناء المخا ← مراكز الإغاثة في تعز وإب',
+          originHubCode: 'YE-MOK',
+          destinationHubCode: 'YE-TAI',
+          cargoWeightKg: 26000,
+          requiredTruckType: 'FLATBED_12M',
+          commodityCategory: 'HUMANITARIAN_RELIEF',
+          urgency: 'CRITICAL',
+          distanceKm: 195,
+          pickupWindowEn: 'Priority Humanitarian Dispatch',
+          pickupWindowAr: 'إرسال إنساني عاجل',
+          bids: 3,
+          status: 'BIDDING',
+          rate: 165000,
+          escrowStatus: 'FUNDED',
+          shipperSlug: 'yemen-grain-traders',
+          shipperNameEn: 'UN / NGO Humanitarian Logistics Desk',
+          shipperNameAr: 'مكتب الإغاثة الإنسانية للمنظمات الأممية',
+          contactPhone: '+967777889900',
+          skuItems: [
+            {
+              skuCode: 'NGO-FSAC-KIT',
+              descriptionEn: 'FSAC Emergency Food Baskets & WASH Hygiene Kits (Duty Exempt)',
+              descriptionAr: 'سلال أمن غذائي FSAC ومستلزمات مياه وإصحاح (معفاة جمركياً)',
+              quantity: 28,
+              uom: 'PALLET',
+              weightKg: 26000,
+            },
+          ],
+          requiresTempControl: false,
+          targetTempCelsius: null,
+          fuelAdvanceCents: 0,
+          quickpayElected: false,
+          telemetryHealth: 'ON_TIME',
+          imageUrl: '/images/media_aden_port_terminal.jpg',
+        },
+        {
+          id: 'shp-007',
+          slug: normalizeSlug('TRK-CUS-2026-1007'),
+          isSampleDemo: true,
+          ref: 'TRK-CUS-2026-1007',
+          trackingToken: 'TRK-CUS-2026-1007',
+          bookingMode: 'MANAGED_RATE',
+          titleEn: 'Bonded Customs Door-to-Door Industrial & Medical Equipment (ACD + HS Cleared)',
+          titleAr: 'شحنة جمركية مؤمّنة من الباب إلى الباب لمعدات صناعية وطبية (تخليص ACD و HS)',
+          route: 'Jebel Ali Port -> Al-Batha -> Dammam / Sarfait -> Al Mukalla',
+          routeAr: 'ميناء جبل علي ← البطحاء ← الدمام / صرفيت ← المكلا',
+          originHubCode: 'AE-DXB',
+          destinationHubCode: 'YE-RIY',
+          cargoWeightKg: 21500,
+          requiredTruckType: 'CURTAINSIDE',
+          commodityCategory: 'BONDED_CUSTOMS_DOOR_TO_DOOR',
+          urgency: 'URGENT',
+          distanceKm: 1580,
+          pickupWindowEn: 'Cleared at Customs Gate',
+          pickupWindowAr: 'جاهز بعد التخليص الجمركي',
+          bids: 2,
+          status: 'PUBLISHED',
+          rate: 485000,
+          escrowStatus: 'FUNDED',
+          shipperSlug: 'al-saeed-overland',
+          shipperNameEn: 'Al-Saeed 3PL & Licensed Customs Brokerage',
+          shipperNameAr: 'السعيد لخدمات 3PL والتخليص الجمركي المرخص',
+          contactPhone: '+967771223344',
+          skuItems: [
+            {
+              skuCode: 'CUS-BND-8504',
+              descriptionEn: 'HS 8504 Bonded Industrial Inverters & Hospital Backup Systems (ACD Pre-Cleared)',
+              descriptionAr: 'معدات طاقة صناعية وطبية مؤمّنة جمركياً (رمز HS 8504 وإقرار ACD)',
+              quantity: 22,
+              uom: 'PALLET',
+              weightKg: 21500,
+            },
+          ],
+          requiresTempControl: false,
+          targetTempCelsius: null,
+          fuelAdvanceCents: 0,
+          quickpayElected: false,
+          telemetryHealth: 'ON_TIME',
+          imageUrl: '/images/media_border_customs_crossdock.jpg',
         },
       ],
       bids: [
@@ -1301,6 +1460,11 @@ export function getStore(): MockStore {
       ],
       negotiations: [],
       partnerLeads: [],
+      procurementRequisitions: [],
+      procurementQuotes: [],
+      procurementOrders: [],
+      tenders: [],
+      tenderBids: [],
       fxRates: { ...DEFAULT_FX_RATES },
       fxUpdatedAt: new Date().toISOString(),
     };
@@ -1339,6 +1503,62 @@ export function getStore(): MockStore {
  * Hydrates and merges persisted records from SQLite (`trucker_prod.db` in read-only mode)
  * into the in-memory store without exposing password hashes or overwriting runtime enterprise overlays.
  */
+function applyPersistedTruckOverrides(store: MockStore): void {
+  const entState = loadEnterpriseState();
+  const deletedSet = new Set(entState.deletedTruckIds || []);
+  if (deletedSet.size > 0) {
+    store.trucks = store.trucks.filter((tr) => !deletedSet.has(tr.id));
+  }
+  const profiles = entState.truckProfiles || {};
+  for (const truck of store.trucks) {
+    const ov = profiles[truck.id];
+    if (!ov) continue;
+    if (ov.model) truck.model = ov.model;
+    if (ov.plate) {
+      truck.plate = ov.plate;
+      truck.slug = normalizeSlug(ov.plate);
+    }
+    if (ov.type) truck.type = ov.type;
+    if (typeof ov.payloadKg === 'number' && ov.payloadKg > 0) truck.payloadKg = ov.payloadKg;
+    if (ov.driver) truck.driver = ov.driver;
+    if (ov.license) truck.license = ov.license;
+    if (typeof ov.rate === 'number' && ov.rate >= 0) truck.rate = ov.rate;
+    if (typeof ov.perKmRateCents === 'number' && ov.perKmRateCents >= 0) {
+      truck.perKmRateCents = ov.perKmRateCents;
+    }
+    if (typeof ov.gcc_cross_border_approved === 'boolean') {
+      truck.gcc_cross_border_approved = ov.gcc_cross_border_approved;
+    }
+    if (typeof ov.has_reefer_unit === 'boolean') {
+      truck.has_reefer_unit = ov.has_reefer_unit;
+    }
+    if (ov.pricingProfile) {
+      truck.pricingProfile = ov.pricingProfile;
+    }
+    if (ov.richProfile) {
+      truck.richProfile = { ...(truck.richProfile || {}), ...ov.richProfile };
+      if (ov.richProfile.vin_or_chassis) truck.vin = ov.richProfile.vin_or_chassis;
+      if (ov.richProfile.primary_photo_url) {
+        truck.imageUrl = ov.richProfile.primary_photo_url;
+      } else if (ov.richProfile.photo_urls && ov.richProfile.photo_urls.length > 0) {
+        truck.imageUrl = ov.richProfile.photo_urls[0];
+      }
+    }
+    if (typeof ov.archived === 'boolean') {
+      truck.archived = ov.archived;
+      truck.archivedAt = ov.archived ? ov.archivedAt || ov.updatedAt : undefined;
+      truck.publicMarketplaceVisible = !ov.archived;
+      if (ov.archived) {
+        truck.status = 'ARCHIVED';
+      } else if (ov.status) {
+        truck.status = ov.status;
+      }
+    } else if (ov.status) {
+      truck.status = ov.status;
+    }
+  }
+}
+
 export function syncMockStoreFromSqlite(store: MockStore): void {
   const snapshot = loadSqliteSnapshot();
   if (!snapshot) return;
@@ -1367,6 +1587,8 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
         existing.name_en = row.name_en;
         existing.name_ar = row.name_ar;
         existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.kyb_status = row.kyb_status || (row.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+        existing.kyb_dossier = row.kyb_dossier || existing.kyb_dossier;
         existing.branding = {
           ...existing.branding,
           ...branding,
@@ -1375,6 +1597,10 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
             branding.commercial_reg_id ||
             existing.branding?.commercial_reg_id,
         };
+      } else {
+        existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.kyb_status = row.kyb_status || (row.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+        existing.kyb_dossier = row.kyb_dossier || existing.kyb_dossier;
       }
       existing.subdomain = subdomain;
       existing.custom_domain = customDomain;
@@ -1492,6 +1718,8 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
       existing.payloadKg = Number(row.payload_capacity_kg) || existing.payloadKg;
       existing.status = row.availability_status || existing.status;
       existing.carrier_slug = row.carrier_slug;
+      existing.carrier_kyb_status = row.carrier_kyb_status;
+      existing.carrier_kyc_verified = Boolean(row.carrier_kyc_verified);
       existing.carrier_name_en = row.carrier_name_en;
       existing.carrier_name_ar = row.carrier_name_ar;
       existing.gcc_cross_border_approved = Boolean(row.gcc_cross_border_approved);
@@ -1502,9 +1730,20 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
     } else {
       const hasReefer = Boolean(row.has_reefer_unit);
       const gccApproved = Boolean(row.gcc_cross_border_approved);
+      const persistedClaim = loadEnterpriseState().truckOwnershipClaims?.[row.id];
+      const effectiveSlug = persistedClaim?.tenantSlug || row.carrier_slug;
+      const effectiveNameEn = persistedClaim?.tenantNameEn || row.carrier_name_en;
+      const effectiveNameAr = persistedClaim?.tenantNameAr || row.carrier_name_ar;
+      const isUnclaimedLegacy = persistedClaim
+        ? false
+        : SEEDED_PLACEHOLDER_TENANT_SLUGS.has((effectiveSlug || '').toLowerCase());
       store.trucks.push({
         id: row.id,
         slug: normalizeSlug(plateUpper),
+        isSampleDemo: false,
+        unclaimedLegacy: isUnclaimedLegacy,
+        claimedOwnerEmail: persistedClaim?.ownerEmail,
+        claimedAt: persistedClaim?.claimedAt,
         plate: plateUpper,
         model: row.make_model,
         type: portalType,
@@ -1516,11 +1755,13 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
         status: row.availability_status || 'AVAILABLE_NOW',
         city_en: row.plate_country_iso2 === 'SA' ? 'Riyadh' : row.plate_country_iso2 === 'OM' ? 'Salalah' : "Sana'a",
         city_ar: row.plate_country_iso2 === 'SA' ? 'الرياض' : row.plate_country_iso2 === 'OM' ? 'صلالة' : 'صنعاء',
-        corridorLabelEn: `${row.carrier_name_en} Corridor`,
-        corridorLabelAr: `ممر ${row.carrier_name_ar}`,
-        carrier_slug: row.carrier_slug,
-        carrier_name_en: row.carrier_name_en,
-        carrier_name_ar: row.carrier_name_ar,
+        corridorLabelEn: `${effectiveNameEn} Corridor`,
+        corridorLabelAr: `ممر ${effectiveNameAr}`,
+        carrier_slug: effectiveSlug,
+        carrier_name_en: effectiveNameEn,
+        carrier_name_ar: effectiveNameAr,
+        carrier_kyb_status: row.carrier_kyb_status,
+        carrier_kyc_verified: Boolean(row.carrier_kyc_verified),
         gcc_cross_border_approved: gccApproved,
         has_reefer_unit: hasReefer,
         trailerSpec: hasReefer ? '53ft ThermoKing Tri-Axle Reefer' : '12m Tri-Axle Reinforced Trailer',
@@ -1572,6 +1813,8 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
       }
     }
   }
+
+  applyPersistedTruckOverrides(store);
 }
 
 const DEMO_MOCK_SLUGS = new Set([
@@ -1654,6 +1897,8 @@ export async function syncMockStoreFromPostgresAsync(
         existing.name_en = row.name_en;
         existing.name_ar = row.name_ar;
         existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.kyb_status = row.kyb_status || (row.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+        existing.kyb_dossier = row.kyb_dossier || existing.kyb_dossier;
         existing.branding = {
           ...existing.branding,
           ...branding,
@@ -1662,6 +1907,10 @@ export async function syncMockStoreFromPostgresAsync(
             branding.commercial_reg_id ||
             existing.branding?.commercial_reg_id,
         };
+      } else {
+        existing.kyc_verified = Boolean(row.kyc_verified);
+        existing.kyb_status = row.kyb_status || (row.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+        existing.kyb_dossier = row.kyb_dossier || existing.kyb_dossier;
       }
       existing.subdomain = subdomain;
       existing.custom_domain = customDomain;
@@ -1679,14 +1928,16 @@ export async function syncMockStoreFromPostgresAsync(
         city_ar: portalType === 'PLATFORM' ? 'اليمن والخليج' : 'اليمن',
         country_iso2: 'YE',
         kyc_verified: Boolean(row.kyc_verified),
+        kyb_status: row.kyb_status || (row.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT'),
+        kyb_dossier: row.kyb_dossier || undefined,
         rating: 4.9,
         completed_trips: 0,
         active_trucks_count: pgSnap.trucks.filter((tr) => tr.carrier_slug === slug).length,
         active_loads_count: 0,
         corridors_en: ["Al Hudaydah ↔ Sana'a", 'Aden ↔ Al Wadeeah'],
         corridors_ar: ['الحديدة ↔ صنعاء', 'عدن ↔ منفذ الوديعة'],
-        description_en: branding.tagline_en || `${row.name_en} — Verified Trucker OS Organization`,
-        description_ar: branding.tagline_ar || `${row.name_ar} — مؤسسة موثقة على منصة تراكر أُو إس`,
+        description_en: branding.tagline_en || `${row.name_en} — Registered Trucker OS Organization`,
+        description_ar: branding.tagline_ar || `${row.name_ar} — مؤسسة مسجلة على منصة تراكر أُو إس`,
         contact_phone: '+967736735733',
         contact_email: `ops@${slug}.trucker-ye.online`,
         dual_role_enabled: dualRoleEnabled,
@@ -1710,13 +1961,23 @@ export async function syncMockStoreFromPostgresAsync(
     const portalTenant = store.tenants.find((t) => t.slug === row.tenant_slug);
     const tenantType = portalTenant?.tenant_type || mapDbTenantTypeToPortal(row.tenant_type);
     const { activeRole, availableRoles } = mapDbRoleToPortalRoles(row.role, tenantType);
+    const brokerProfileRaw =
+      row.broker_profile && typeof row.broker_profile === 'object' && Object.keys(row.broker_profile).length > 0
+        ? (row.broker_profile as unknown as CustomsBrokerProfile)
+        : undefined;
     if (existing) {
       existing.full_name_en = row.full_name_en;
       existing.full_name_ar = row.full_name_ar;
       existing.phone = row.phone_e164;
       existing.role = row.role;
+      existing.active_role = activeRole;
+      existing.available_roles = availableRoles;
+      existing.tenant_type = tenantType;
       existing.kyc_verified = Boolean(row.tenant_kyc_verified);
       existing.is_active = Boolean(row.is_active);
+      if (brokerProfileRaw) {
+        existing.broker_profile = brokerProfileRaw;
+      }
     } else {
       store.users.push({
         id: row.id,
@@ -1756,6 +2017,7 @@ export async function syncMockStoreFromPostgresAsync(
         kyc_verified: Boolean(row.tenant_kyc_verified),
         onboarding_completed: true,
         is_active: Boolean(row.is_active),
+        broker_profile: brokerProfileRaw,
         password_hash: '',
       });
     }
@@ -1767,18 +2029,37 @@ export async function syncMockStoreFromPostgresAsync(
     const existing = store.trucks.find((tr) => tr.plate.trim().toUpperCase() === plateUpper);
     const portalType = mapDbTruckTypeToPortal(row.truck_type);
     const driverDisplay = row.driver_name_ar || row.driver_name_en || row.carrier_name_ar;
+    const normalizedPricing = normalizeTruckPricingProfile(row.pricing_profile, {
+      dailyRateCents: Number(row.daily_rental_rate_cents) || 45000,
+      perKmRateCents: Number(row.per_km_rate_cents) || 225,
+    });
     if (existing) {
       existing.model = row.make_model;
       existing.type = portalType;
       existing.status = row.availability_status || existing.status;
       existing.rate = Number(row.daily_rental_rate_cents) || existing.rate;
+      existing.perKmRateCents = Number(row.per_km_rate_cents) || existing.perKmRateCents;
+      existing.pricingProfile = normalizedPricing;
       existing.carrier_slug = row.carrier_slug;
+      existing.carrier_kyb_status = row.carrier_kyb_status;
+      existing.carrier_kyc_verified = Boolean(row.carrier_kyc_verified);
     } else {
       const hasReefer = Boolean(row.has_reefer_unit);
       const gccApproved = Boolean(row.gcc_cross_border_approved);
+      const persistedClaim = loadEnterpriseState().truckOwnershipClaims?.[row.id];
+      const effectiveSlug = persistedClaim?.tenantSlug || row.carrier_slug;
+      const effectiveNameEn = persistedClaim?.tenantNameEn || row.carrier_name_en;
+      const effectiveNameAr = persistedClaim?.tenantNameAr || row.carrier_name_ar;
+      const isUnclaimedLegacy = persistedClaim
+        ? false
+        : SEEDED_PLACEHOLDER_TENANT_SLUGS.has((effectiveSlug || '').toLowerCase());
       store.trucks.push({
         id: row.id,
         slug: normalizeSlug(plateUpper),
+        isSampleDemo: false,
+        unclaimedLegacy: isUnclaimedLegacy,
+        claimedOwnerEmail: persistedClaim?.ownerEmail,
+        claimedAt: persistedClaim?.claimedAt,
         plate: plateUpper,
         model: row.make_model,
         type: portalType,
@@ -1786,15 +2067,18 @@ export async function syncMockStoreFromPostgresAsync(
         license: row.license_number || 'VERIFIED-YE',
         rate: Number(row.daily_rental_rate_cents) || 45000,
         perKmRateCents: Number(row.per_km_rate_cents) || 225,
+        pricingProfile: normalizedPricing,
         payloadKg: Number(row.payload_capacity_kg) || 30000,
         status: row.availability_status || 'AVAILABLE_NOW',
         city_en: row.plate_country_iso2 === 'SA' ? 'Riyadh' : row.plate_country_iso2 === 'OM' ? 'Salalah' : "Sana'a",
         city_ar: row.plate_country_iso2 === 'SA' ? 'الرياض' : row.plate_country_iso2 === 'OM' ? 'صلالة' : 'صنعاء',
-        corridorLabelEn: `${row.carrier_name_en} Corridor`,
-        corridorLabelAr: `ممر ${row.carrier_name_ar}`,
-        carrier_slug: row.carrier_slug,
-        carrier_name_en: row.carrier_name_en,
-        carrier_name_ar: row.carrier_name_ar,
+        corridorLabelEn: `${effectiveNameEn} Corridor`,
+        corridorLabelAr: `ممر ${effectiveNameAr}`,
+        carrier_slug: effectiveSlug,
+        carrier_name_en: effectiveNameEn,
+        carrier_name_ar: effectiveNameAr,
+        carrier_kyb_status: row.carrier_kyb_status,
+        carrier_kyc_verified: Boolean(row.carrier_kyc_verified),
         gcc_cross_border_approved: gccApproved,
         has_reefer_unit: hasReefer,
         trailerSpec: hasReefer ? '53ft ThermoKing Tri-Axle Reefer' : '12m Tri-Axle Reinforced Trailer',
@@ -1807,6 +2091,166 @@ export async function syncMockStoreFromPostgresAsync(
     }
   }
 
+  // 4. Merge real shipments from PostgreSQL (including multi-model pricingProfile)
+  for (const row of pgSnap.shipments || []) {
+    const refUpper = row.reference_code.trim().toUpperCase();
+    const existing = store.shipments.find((sh) => sh.ref.trim().toUpperCase() === refUpper || sh.id === row.id);
+    const normalizedShipmentPricing = normalizeShipmentPricingProfile(
+      {
+        ...(row.pricing_profile || {}),
+        pricing_mode: (row.pricing_profile as Record<string, unknown> | null)?.pricing_mode || row.pricing_mode,
+        pallet_count: row.pallet_count ?? undefined,
+        volume_cbm: row.cargo_volume_cbm || undefined,
+        weight_mt: row.weight_mt ?? undefined,
+        weight_kg: row.cargo_weight_kg || undefined,
+        distance_km: row.estimated_distance_km || undefined,
+      },
+      {
+        totalRateCents: Number(row.target_rate_cents) || 0,
+        cargoWeightKg: Number(row.cargo_weight_kg) || 0,
+        distanceKm: Number(row.estimated_distance_km) || 0,
+      }
+    );
+    const pgVouchers = Array.isArray(row.official_vouchers)
+      ? (row.official_vouchers as unknown as ShipmentSummary['officialVouchers'])
+      : undefined;
+    const pgStandby = Array.isArray(row.standby_logs)
+      ? (row.standby_logs as unknown as ShipmentSummary['standbyLogs'])
+      : undefined;
+    const pgProof =
+      row.proof_bundle && typeof row.proof_bundle === 'object' && Object.keys(row.proof_bundle).length > 0
+        ? (row.proof_bundle as unknown as ShipmentSummary['proofBundle'])
+        : undefined;
+    const pgCustoms =
+      row.customs_clearance &&
+      typeof row.customs_clearance === 'object' &&
+      Object.keys(row.customs_clearance).length > 0
+        ? (row.customs_clearance as unknown as CustomsClearanceRecord)
+        : undefined;
+    if (existing) {
+      existing.rate = Number(row.target_rate_cents) || existing.rate;
+      existing.cargoWeightKg = Number(row.cargo_weight_kg) || existing.cargoWeightKg;
+      existing.weightMt = row.weight_mt ?? existing.weightMt;
+      existing.volumeCbm = row.cargo_volume_cbm || existing.volumeCbm;
+      existing.palletCount = row.pallet_count ?? existing.palletCount;
+      existing.pricingProfile = normalizedShipmentPricing;
+      if (normalizedShipmentPricing.humanitarian) {
+        existing.humanitarian = normalizedShipmentPricing.humanitarian;
+      }
+      if (pgVouchers && pgVouchers.length > 0) existing.officialVouchers = pgVouchers;
+      if (pgStandby && pgStandby.length > 0) existing.standbyLogs = pgStandby;
+      if (pgProof) existing.proofBundle = pgProof;
+      if (pgCustoms) existing.customs_clearance = pgCustoms;
+    } else {
+      store.shipments.unshift({
+        id: row.id,
+        slug: normalizeSlug(refUpper),
+        isSampleDemo: false,
+        ref: refUpper,
+        trackingToken: refUpper,
+        bookingMode: 'PUBLIC_BID',
+        titleEn: row.title_en,
+        titleAr: row.title_ar,
+        route: `${row.origin_address_en} -> ${row.destination_address_en}`,
+        routeAr: `${row.origin_address_ar} ← ${row.destination_address_ar}`,
+        originHubCode: row.origin_hub_code || undefined,
+        destinationHubCode: row.destination_hub_code || undefined,
+        cargoWeightKg: Number(row.cargo_weight_kg) || 20000,
+        weightMt: row.weight_mt ?? Math.round((Number(row.cargo_weight_kg) / 1000) * 1000) / 1000,
+        volumeCbm: Number(row.cargo_volume_cbm) || undefined,
+        palletCount: row.pallet_count ?? undefined,
+        pricingProfile: normalizedShipmentPricing,
+        humanitarian: normalizedShipmentPricing.humanitarian,
+        officialVouchers: pgVouchers || [],
+        standbyLogs: pgStandby || [],
+        proofBundle: pgProof,
+        customs_clearance: pgCustoms,
+        requiredTruckType: mapDbTruckTypeToPortal(row.required_truck_type),
+        commodityCategory: row.commodity_category || 'GENERAL_CARGO',
+        urgency: 'STANDARD',
+        distanceKm: Math.round(Number(row.estimated_distance_km) || 250),
+        pickupWindowEn: 'Within 24 Hours',
+        pickupWindowAr: 'خلال 24 ساعة',
+        bids: 0,
+        status: row.status === 'OPEN_MARKETPLACE' ? 'PUBLISHED' : row.status || 'PUBLISHED',
+        rate: Number(row.target_rate_cents) || 0,
+        escrowStatus: 'PENDING_FUNDING',
+        shipperSlug: row.shipper_slug,
+        shipperNameEn: row.shipper_name_en,
+        shipperNameAr: row.shipper_name_ar,
+        requiresTempControl: Boolean(row.requires_temperature_control),
+        targetTempCelsius: row.target_temp_celsius,
+        fuelAdvanceCents: 0,
+        quickpayElected: false,
+        telemetryHealth: 'ON_TIME',
+        imageUrl: row.requires_temperature_control
+          ? '/images/media_reefer_cold_chain.jpg'
+          : '/images/media_aden_port_terminal.jpg',
+      });
+    }
+  }
+
+  // 5. Merge End-to-End Supply Chain & Procurement entities from PostgreSQL
+  if (Array.isArray(pgSnap.procurementRequisitions)) {
+    for (const row of pgSnap.procurementRequisitions) {
+      const idx = store.procurementRequisitions.findIndex(
+        (r) => r.id === row.id || r.pr_number === row.pr_number
+      );
+      if (idx >= 0) {
+        store.procurementRequisitions[idx] = { ...store.procurementRequisitions[idx], ...row };
+      } else {
+        store.procurementRequisitions.push(row);
+      }
+    }
+  }
+  if (Array.isArray(pgSnap.procurementQuotes)) {
+    for (const row of pgSnap.procurementQuotes) {
+      const idx = store.procurementQuotes.findIndex((q) => q.id === row.id);
+      if (idx >= 0) {
+        store.procurementQuotes[idx] = { ...store.procurementQuotes[idx], ...row };
+      } else {
+        store.procurementQuotes.push(row);
+      }
+    }
+  }
+  if (Array.isArray(pgSnap.procurementOrders)) {
+    for (const row of pgSnap.procurementOrders) {
+      const idx = store.procurementOrders.findIndex(
+        (o) => o.id === row.id || o.po_number === row.po_number
+      );
+      if (idx >= 0) {
+        store.procurementOrders[idx] = { ...store.procurementOrders[idx], ...row };
+      } else {
+        store.procurementOrders.push(row);
+      }
+    }
+  }
+
+  // 6. Merge End-to-End Tendering Portal & UN/NGO Bids from PostgreSQL
+  if (Array.isArray(pgSnap.tenders)) {
+    for (const row of pgSnap.tenders) {
+      const idx = store.tenders.findIndex(
+        (td) => td.id === row.id || td.tender_number === row.tender_number
+      );
+      if (idx >= 0) {
+        store.tenders[idx] = { ...store.tenders[idx], ...row };
+      } else {
+        store.tenders.push(row);
+      }
+    }
+  }
+  if (Array.isArray(pgSnap.tenderBids)) {
+    for (const row of pgSnap.tenderBids) {
+      const idx = store.tenderBids.findIndex((b) => b.id === row.id);
+      if (idx >= 0) {
+        store.tenderBids[idx] = { ...store.tenderBids[idx], ...row };
+      } else {
+        store.tenderBids.push(row);
+      }
+    }
+  }
+
+  applyPersistedTruckOverrides(store);
   return true;
 }
 
@@ -1839,6 +2283,7 @@ export function sanitizeUser(u: StoredUser): UserSession {
     notification_preferences: u.notification_preferences,
     kyc_verified: u.kyc_verified,
     onboarding_completed: u.onboarding_completed,
+    broker_profile: u.broker_profile,
   };
 }
 
@@ -1847,6 +2292,10 @@ export function resolveRedirectPathForRole(activeRole: ActivePortalRole): string
     case 'CARRIER':
     case 'DRIVER':
       return '/truck-portal';
+    case 'NGO':
+      return '/ngo-portal';
+    case 'CUSTOMS_BROKER':
+      return '/customs-portal';
     case 'ADMIN':
       return '/super-admin';
     case 'SHIPPER':

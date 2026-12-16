@@ -24,10 +24,13 @@ import {
 } from 'lucide-react';
 import {
   CARGO_PROFILES,
+  CORE_YEMEN_GCC_CURRENCY_CODES,
   CURRENCY_CODES,
   CURRENCY_SPECS,
+  GLOBAL_CURRENCY_CODES,
   MASTER_GEO_HUBS,
   POPULAR_CORRIDOR_SHORTCUTS,
+  YEMEN_GCC_CURRENCY_CODES,
   calculateTierAwareOperationFees,
   estimateCorridorFreight,
   evaluateTruckCargoCompatibility,
@@ -36,6 +39,7 @@ import {
   type BackhaulMatchSummary,
   type CargoProfileId,
   type CorridorEstimateResult,
+  type CurrencyCode,
   type ResolvedFeeSchedule,
   type TierAwareOperationFeeBreakdown,
   type TruckType,
@@ -77,7 +81,7 @@ export function CorridorRateEstimator({
   initialOriginCode = 'YE-HOD',
   initialDestinationCode = 'YE-SAH',
 }: CorridorRateEstimatorProps) {
-  const { locale, formatMoney, fxRates, feeSchedule, authFetch } = useTrucker();
+  const { locale, currency, setCurrency, formatMoney, fxRates, feeSchedule, authFetch } = useTrucker();
   const isAr = locale === 'ar';
 
   const [origin, setOrigin] = useState(initialOriginCode);
@@ -88,6 +92,7 @@ export function CorridorRateEstimator({
   const [cargoProfile, setCargoProfile] = useState<CargoProfileId>('GENERAL_DRY');
   const [weightTons, setWeightTons] = useState(24);
   const [urgency, setUrgency] = useState<UrgencyLevel>('STANDARD');
+  const [compareCurrency, setCompareCurrency] = useState<CurrencyCode>('AED');
   const [apiEstimate, setApiEstimate] = useState<EstimateApiPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedQuote, setCopiedQuote] = useState(false);
@@ -274,7 +279,7 @@ export function CorridorRateEstimator({
     setCargoProfile(saved.cargoProfile);
   }
 
-  // Bilingual 4-Currency Shareable Quote Summary
+  // Bilingual Multi-Currency Shareable Quote Summary
   const shareQuoteText = useMemo(() => {
     const stopsLine = estimate.routeStops
       .map((s) => (isAr ? s.name_ar : s.name_en))
@@ -283,17 +288,24 @@ export function CorridorRateEstimator({
     const sar = estimate.currencies.SAR;
     const yerAden = estimate.currencies.YER_ADEN;
     const yerSanaa = estimate.currencies.YER_SANAA;
+    const extraCode: CurrencyCode =
+      !(CORE_YEMEN_GCC_CURRENCY_CODES as readonly string[]).includes(currency)
+        ? currency
+        : compareCurrency;
+    const extraConv = estimate.currencies[extraCode];
+    const extraSpec = CURRENCY_SPECS[extraCode];
     if (isAr) {
       return [
         `عرض سعر فوري — منصة تراكر أُو إس (trucker-ye.online)`,
         `المسار: ${stopsLine}`,
         `المسافة: ${estimate.distanceKm.toLocaleString('en-US')} كم · المدة التقديرية: ~${estimate.estimatedTransitHours} ساعة`,
         `نوع الشاحنة: ${activeEquipmentSpec.nameAr} · الوزن: ${weightTons} طن · الأولوية: ${urgency}`,
-        `التكلفة التقديرية بالعملات الأربع:`,
+        `التكلفة التقديرية متعددة العملات:`,
         `- الدولار (USD): ${usd.formattedAr}`,
         `- الريال السعودي (SAR): ${sar.formattedAr}`,
         `- الريال اليمني (عدن): ${yerAden.formattedAr}`,
         `- الريال اليمني (صنعاء): ${yerSanaa.formattedAr}`,
+        ...(extraConv ? [`- ${extraSpec.nameAr} (${extraCode}): ${extraConv.formattedAr}`] : []),
       ].join('\n');
     }
     return [
@@ -301,13 +313,14 @@ export function CorridorRateEstimator({
       `Route: ${stopsLine}`,
       `Distance: ${estimate.distanceKm.toLocaleString('en-US')} km · Transit: ~${estimate.estimatedTransitHours}h`,
       `Equipment: ${activeEquipmentSpec.nameEn} · Payload: ${weightTons}t · Urgency: ${urgency}`,
-      `4-Currency Estimate:`,
+      `Multi-Currency Estimate:`,
       `- USD: ${usd.formattedEn}`,
       `- SAR: ${sar.formattedEn}`,
       `- YER (Aden): ${yerAden.formattedEn}`,
       `- YER (Sana'a): ${yerSanaa.formattedEn}`,
+      ...(extraConv ? [`- ${extraCode} (${extraSpec.nameEn}): ${extraConv.formattedEn}`] : []),
     ].join('\n');
-  }, [estimate, activeEquipmentSpec, weightTons, urgency, isAr]);
+  }, [estimate, activeEquipmentSpec, weightTons, urgency, isAr, currency, compareCurrency]);
 
   const whatsappShareHref = useMemo(
     () => `https://wa.me/?text=${encodeURIComponent(shareQuoteText)}`,
@@ -407,8 +420,8 @@ export function CorridorRateEstimator({
           </div>
           <h2 className="mt-1.5 text-xl font-extrabold text-[var(--text-primary)] sm:text-2xl">
             {isAr
-              ? 'تسعير فوري بالعملات الأربع مع التوجيه الجمركي التلقائي'
-              : 'Instant 4-Currency Corridor Quote with Auto-Border Routing'}
+              ? 'تسعير فوري متعدد العملات مع التوجيه الجمركي التلقائي'
+              : 'Instant Multi-Currency Corridor Quote with Auto-Border Routing'}
           </h2>
           <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
             {isAr
@@ -859,22 +872,77 @@ export function CorridorRateEstimator({
               {isAr ? 'طن' : 't'}
             </div>
 
-            {/* 4-Currency Strip */}
-            <div className="mt-3 grid grid-cols-2 gap-2.5 border-y border-[var(--border-subtle)] py-3">
-              {CURRENCY_CODES.map((code) => {
-                const spec = CURRENCY_SPECS[code];
-                const conv = estimate.currencies[code];
-                return (
-                  <div key={code} className="min-w-0">
-                    <div className="truncate text-[10px] font-semibold text-[var(--text-secondary)]">
-                      {isAr ? spec.nameAr : spec.nameEn}
-                    </div>
-                    <div className="truncate font-mono text-xs font-bold tabular-nums text-[var(--text-primary)]">
-                      {isAr ? conv.formattedAr : conv.formattedEn}
-                    </div>
-                  </div>
-                );
-              })}
+            {/* Multi-Currency Strip: Core Yemen/GCC + Live 16-Currency Converter */}
+            <div className="mt-3 space-y-2.5 border-y border-[var(--border-subtle)] py-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                {CORE_YEMEN_GCC_CURRENCY_CODES.map((code) => {
+                  const spec = CURRENCY_SPECS[code];
+                  const conv = estimate.currencies[code];
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      onClick={() => setCurrency(code)}
+                      className={`min-w-0 text-start rounded-lg px-2 py-1.5 border transition-colors cursor-pointer ${
+                        currency === code
+                          ? 'border-amber-500/55 bg-amber-500/10'
+                          : 'border-transparent hover:border-[var(--border-subtle)]'
+                      }`}
+                    >
+                      <div className="truncate text-[10px] font-semibold text-[var(--text-secondary)]">
+                        {isAr ? spec.nameAr : spec.nameEn}
+                      </div>
+                      <div className="truncate font-mono text-xs font-bold tabular-nums text-[var(--text-primary)]">
+                        {conv ? (isAr ? conv.formattedAr : conv.formattedEn) : formatMoney(estimate.estimatedTotalCents, code)}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="estimator-multi-currency"
+                    className="text-[10px] font-bold text-amber-500"
+                  >
+                    {isAr ? `محوّل العملات (${CURRENCY_CODES.length} عملة)` : `Multi-Currency Converter (${CURRENCY_CODES.length} FX)`}
+                  </label>
+                  <span className="font-mono text-[10px] text-[var(--text-secondary)]" dir="ltr">
+                    1 USD = {(fxRates[compareCurrency] ?? CURRENCY_SPECS[compareCurrency].defaultRatePerUsd).toLocaleString('en-US')} {compareCurrency.replace('_', ' ')}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <select
+                    id="estimator-multi-currency"
+                    value={compareCurrency}
+                    onChange={(e) => {
+                      const next = e.target.value as CurrencyCode;
+                      setCompareCurrency(next);
+                      setCurrency(next);
+                    }}
+                    className="theme-input rounded-lg px-2 py-1 text-[11px] font-semibold min-w-0 flex-1 cursor-pointer"
+                  >
+                    <optgroup label={isAr ? 'اليمن والخليج (Yemen & GCC)' : 'Yemen & GCC'}>
+                      {YEMEN_GCC_CURRENCY_CODES.map((code) => (
+                        <option key={code} value={code}>
+                          {code.replace('_', ' ')} — {isAr ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}
+                        </option>
+                      ))}
+                    </optgroup>
+                    <optgroup label={isAr ? 'التجارة العالمية والإغاثة (Global)' : 'Global Trade & Humanitarian'}>
+                      {GLOBAL_CURRENCY_CODES.map((code) => (
+                        <option key={code} value={code}>
+                          {code} — {isAr ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <span className="shrink-0 font-mono text-xs font-extrabold tabular-nums text-amber-500">
+                    {formatMoney(estimate.estimatedTotalCents, compareCurrency)}
+                  </span>
+                </div>
+              </div>
             </div>
 
             {/* Itemized Integer-Cent Cost Breakdown */}
@@ -1003,6 +1071,7 @@ export function CorridorRateEstimator({
             <div className="grid grid-cols-2 gap-2">
               <Link
                 href={`/shipper-portal?origin=${origin}&dest=${dest}&equipment=${equipment}`}
+                prefetch={false}
                 onClick={handleSaveCurrentRoute}
                 className="flex items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-amber-500 px-3 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-amber-400"
               >

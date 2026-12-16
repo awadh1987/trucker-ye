@@ -9,7 +9,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: 'Public Freight Marketplace — Trucker OS (trucker-ye.online)',
     description:
-      'Live Yemen & GCC trucks ready for rental and open shipments accepting carrier bids across USD, SAR, YER Aden, and YER Sana’a.',
+      'Live Yemen & GCC trucks ready for rental and open shipments accepting carrier bids across 16 Yemen, GCC, and global currencies.',
     url: 'https://trucker-ye.online/market',
   },
 };

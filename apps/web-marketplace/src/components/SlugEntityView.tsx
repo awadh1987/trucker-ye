@@ -15,12 +15,17 @@ import {
   Truck,
 } from 'lucide-react';
 import {
+  CORE_YEMEN_GCC_CURRENCY_CODES,
   CURRENCY_CODES,
   CURRENCY_SPECS,
+  GLOBAL_CURRENCY_CODES,
+  YEMEN_GCC_CURRENCY_CODES,
   buildEscrowSettlementJournal,
   calculateEscrowSplit,
   maskPhoneForGuest,
+  type CurrencyCode,
   type PublicSlugResolution,
+  formatTruckPrimaryPrice,
   type SlugSubSection,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
@@ -66,7 +71,7 @@ export function SlugEntityView({
   invalidSection,
   directory,
 }: SlugEntityViewProps) {
-  const { t, locale, formatMoney, user, feeSchedule } = useTrucker();
+  const { t, locale, currency, setCurrency, fxRates, formatMoney, user, feeSchedule } = useTrucker();
   const [fuelAdvancePct, setFuelAdvancePct] = useState<number>(25);
   const [quickpayElected, setQuickpayElected] = useState<boolean>(false);
 
@@ -180,9 +185,10 @@ export function SlugEntityView({
           resolved.entity.tenant_type,
           t(resolved.entity.city_en, resolved.entity.city_ar),
           `${resolved.entity.completed_trips} ${t('trips', 'رحلة')}`,
-          resolved.entity.dual_role_enabled
-            ? t('Dual Shipper & Carrier', 'شاحن وناقل مزدوج')
-            : t('Verified KYB', 'توثيق تجاري KYB'),
+          resolved.entity.kyb_status === 'APPROVED' ||
+          (!resolved.entity.kyb_status && resolved.entity.kyc_verified)
+            ? t('Approved', 'معتمد رسمياً')
+            : t('Pending Verification', 'قيد المراجعة والتوثيق'),
         ]
       : resolved.kind === 'TRUCK'
         ? [
@@ -349,8 +355,8 @@ export function SlugEntityView({
                 )}
               {resolved.kind === 'SHIPMENT' &&
                 t(
-                  `Active corridor freight contract (${resolved.entity.route}) priced in integer USD cents with instant 4-currency conversion and GAAP double-entry settlement.`,
-                  `عقد شحن نشط (${resolved.entity.routeAr || resolved.entity.route}) مسعّر بالسنت الصحيح بالدولار مع تحويل فوري لـ 4 عملات وتسوية محاسبية مزدوجة.`
+                  `Active corridor freight contract (${resolved.entity.route}) priced in integer USD cents with instant multi-currency conversion and GAAP double-entry settlement.`,
+                  `عقد شحن نشط (${resolved.entity.routeAr || resolved.entity.route}) مسعّر بالسنت الصحيح بالدولار مع تحويل فوري متعدد العملات وتسوية محاسبية مزدوجة.`
                 )}
               {resolved.kind === 'HUB' &&
                 t(
@@ -400,6 +406,102 @@ export function SlugEntityView({
           </div>
         </div>
 
+        {resolved.kind === 'TRUCK' && (resolved.entity.richProfile?.primary_photo_url || resolved.entity.imageUrl) && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 pt-1">
+            <div className="lg:col-span-2 rounded-2xl overflow-hidden border border-[var(--border-subtle)] bg-slate-900/60 max-h-72">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={resolved.entity.richProfile?.primary_photo_url || resolved.entity.imageUrl}
+                alt={`${resolved.entity.model} (${resolved.entity.plate})`}
+                className="w-full h-full object-cover max-h-72"
+              />
+            </div>
+            <div className="rounded-2xl border theme-surface p-4 space-y-2.5 text-xs">
+              <div className="font-extrabold text-amber-500">
+                {t('Technical Specs & Certifications', 'المواصفات الفنية والشهادات')}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {resolved.entity.richProfile?.year && (
+                  <div>
+                    <div className="theme-muted">{t('Year', 'سنة الصنع')}</div>
+                    <div className="font-mono font-bold">{resolved.entity.richProfile.year}</div>
+                  </div>
+                )}
+                {(resolved.entity.richProfile?.vin_or_chassis || resolved.entity.vin) && (
+                  <div>
+                    <div className="theme-muted">VIN</div>
+                    <div className="font-mono font-bold truncate" dir="ltr">
+                      {resolved.entity.richProfile?.vin_or_chassis || resolved.entity.vin}
+                    </div>
+                  </div>
+                )}
+                {resolved.entity.richProfile?.dimensions_m && (
+                  <div>
+                    <div className="theme-muted">{t('Dimensions (m)', 'الأبعاد (م)')}</div>
+                    <div className="font-mono font-bold" dir="ltr">
+                      {resolved.entity.richProfile.dimensions_m}
+                    </div>
+                  </div>
+                )}
+                {resolved.entity.richProfile?.pallet_capacity && (
+                  <div>
+                    <div className="theme-muted">{t('Pallets', 'الطبالي')}</div>
+                    <div className="font-mono font-bold">{resolved.entity.richProfile.pallet_capacity}</div>
+                  </div>
+                )}
+                {resolved.entity.richProfile?.cbm_capacity && (
+                  <div>
+                    <div className="theme-muted">CBM</div>
+                    <div className="font-mono font-bold">{resolved.entity.richProfile.cbm_capacity} m³</div>
+                  </div>
+                )}
+                {resolved.entity.richProfile?.fuel_type && (
+                  <div>
+                    <div className="theme-muted">{t('Fuel', 'الوقود')}</div>
+                    <div className="font-mono font-bold">{resolved.entity.richProfile.fuel_type}</div>
+                  </div>
+                )}
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {resolved.entity.richProfile?.roadworthy_verified && (
+                  <span className="px-2 py-0.5 rounded-lg bg-emerald-500/15 text-emerald-500 font-bold">
+                    {t('Roadworthy', 'فحص ساري')}
+                  </span>
+                )}
+                {resolved.entity.richProfile?.un_ngo_certified && (
+                  <span className="px-2 py-0.5 rounded-lg bg-sky-500/15 text-sky-400 font-bold">
+                    {t('UN/NGO Certified', 'معتمد UN/NGO')}
+                  </span>
+                )}
+                {resolved.entity.richProfile?.cold_chain_certified && (
+                  <span className="px-2 py-0.5 rounded-lg bg-cyan-500/15 text-cyan-400 font-bold">
+                    {t('Cold-Chain', 'تبريد')}
+                  </span>
+                )}
+                {resolved.entity.gcc_cross_border_approved && (
+                  <span className="px-2 py-0.5 rounded-lg bg-amber-500/15 text-amber-500 font-bold">
+                    {t('GCC Approved', 'عبور خليجي')}
+                  </span>
+                )}
+              </div>
+              {Array.isArray(resolved.entity.richProfile?.photo_urls) &&
+                resolved.entity.richProfile.photo_urls.length > 1 && (
+                  <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                    {resolved.entity.richProfile.photo_urls.slice(0, 4).map((url, idx) => (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        key={idx}
+                        src={url}
+                        alt={`${resolved.entity.plate} photo ${idx + 1}`}
+                        className="w-12 h-10 rounded-lg object-cover border border-[var(--border-subtle)]"
+                      />
+                    ))}
+                  </div>
+                )}
+            </div>
+          </div>
+        )}
+
         {/* Dynamic Nested Sub-Route Navigation Bar */}
         <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center gap-2">
           {SECTION_TABS.map((tab) => {
@@ -420,26 +522,80 @@ export function SlugEntityView({
             );
           })}
         </div>
+        {resolved.kind === 'TRUCK' && resolved.entity.unclaimedLegacy && (
+          <div className="rounded-2xl border border-amber-500/45 bg-amber-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="text-xs font-mono font-extrabold text-amber-500">
+                {t('UNCLAIMED LEGACY REAL TRUCK · OWNER RECOVERY AVAILABLE', 'شاحنة حقيقية بانتظار توثيق وربط حساب المالك')}
+              </div>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  `Are you the owner of ${resolved.entity.model} (${resolved.entity.plate})? Claim and link this real listing to your account—or create your owner username/password in one step.`,
+                  `هل أنت مالك الشاحنة ${resolved.entity.model} (${resolved.entity.plate})؟ يمكنك توثيق وربط ملكية هذه الشاحنة الحقيقية بحسابك أو إنشاء اسم مستخدم وكلمة مرور مباشرة بخطوة واحدة.`
+                )}
+              </p>
+            </div>
+            <Link
+              href={`/market?claim=${encodeURIComponent(resolved.entity.id)}`}
+              className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap shrink-0 transition-colors"
+            >
+              {t('Claim / Link Truck Ownership', 'توثيق وربط ملكية الشاحنة')}
+            </Link>
+          </div>
+        )}
       </section>
 
-      {/* Live 4-Currency Conversion Strip (USD, SAR, YER Aden, YER Sana'a) */}
-      <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {CURRENCY_CODES.map((code) => {
-          const spec = CURRENCY_SPECS[code];
-          return (
-            <div key={code} className="lightable-card rounded-xl p-4 space-y-1">
-              <div className="text-xs theme-muted font-medium">
-                {locale === 'ar' ? spec.nameAr : spec.nameEn}
+      {/* Live Multi-Currency Conversion Strip (Core Yemen/GCC + 16-Currency Selector) */}
+      <section className="space-y-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {Array.from(new Set([...CORE_YEMEN_GCC_CURRENCY_CODES, currency])).slice(0, 4).map((code) => {
+            const spec = CURRENCY_SPECS[code];
+            return (
+              <div key={code} className="lightable-card rounded-xl p-4 space-y-1">
+                <div className="text-xs theme-muted font-medium">
+                  {locale === 'ar' ? spec.nameAr : spec.nameEn}
+                </div>
+                <div className="text-lg font-extrabold font-mono">
+                  {formatMoney(baseUsdCents, code)}
+                </div>
+                <div className="text-[11px] font-mono theme-muted" dir="ltr">
+                  {code.replace('_', ' ')} · 1 USD = {(fxRates[code] ?? spec.defaultRatePerUsd).toLocaleString('en-US')}
+                </div>
               </div>
-              <div className="text-lg font-extrabold font-mono">
-                {formatMoney(baseUsdCents, code)}
-              </div>
-              <div className="text-[11px] font-mono theme-muted" dir="ltr">
-                {code} · {spec.minorUnitDecimals} dec
-              </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
+        <div className="lightable-card rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs font-bold text-amber-500">
+            {t(`Instant Multi-Currency View (${CURRENCY_CODES.length} Yemen, GCC & Global)`, `عرض فوري متعدد العملات (${CURRENCY_CODES.length} عملة)`)}
+          </div>
+          <div className="flex items-center gap-3">
+            <select
+              aria-label={t('Select display currency', 'اختر عملة العرض')}
+              value={currency}
+              onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+              className="theme-input rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+            >
+              <optgroup label={t('Yemen & GCC', 'اليمن والخليج')}>
+                {YEMEN_GCC_CURRENCY_CODES.map((code) => (
+                  <option key={code} value={code}>
+                    {code.replace('_', ' ')} — {locale === 'ar' ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}
+                  </option>
+                ))}
+              </optgroup>
+              <optgroup label={t('Global Trade & Humanitarian', 'التجارة العالمية والإغاثة')}>
+                {GLOBAL_CURRENCY_CODES.map((code) => (
+                  <option key={code} value={code}>
+                    {code} — {locale === 'ar' ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}
+                  </option>
+                ))}
+              </optgroup>
+            </select>
+            <span className="font-mono text-sm font-extrabold text-amber-500">
+              {formatMoney(baseUsdCents, currency)}
+            </span>
+          </div>
+        </div>
       </section>
 
       {/* Phase 7: Dedicated Hub Intelligence Card for all 104 Yemen (22 Governorates) & 6-Country GCC Hubs */}
@@ -545,31 +701,34 @@ export function SlugEntityView({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {relatedTrucks.map((tr) => (
-                <Link
-                  key={tr.id}
-                  href={`/${tr.slug}`}
-                  className="lightable-card rounded-2xl p-5 flex items-center justify-between gap-4 group"
-                >
-                  <div className="space-y-1 min-w-0">
-                    <div className="font-mono text-xs font-bold text-amber-500" dir="ltr">
-                      {tr.plate} · {tr.type}
+              {relatedTrucks.map((tr) => {
+                const priced = formatTruckPrimaryPrice(tr, formatMoney, locale === 'ar');
+                return (
+                  <Link
+                    key={tr.id}
+                    href={`/${tr.slug}`}
+                    className="lightable-card rounded-2xl p-5 flex items-center justify-between gap-4 group"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-mono text-xs font-bold text-amber-500" dir="ltr">
+                        {tr.plate} · {tr.type}
+                      </div>
+                      <div className="font-bold text-base truncate group-hover:text-amber-500 transition-colors">
+                        {tr.model}
+                      </div>
+                      <div className="text-xs theme-muted">
+                        {t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')} · {tr.status}
+                      </div>
                     </div>
-                    <div className="font-bold text-base truncate group-hover:text-amber-500 transition-colors">
-                      {tr.model}
+                    <div className="text-end shrink-0">
+                      <div className="font-mono font-extrabold text-amber-500 text-sm">
+                        {priced.headline}
+                      </div>
+                      <div className="text-[11px] theme-muted">{priced.subline || priced.modeLabel}</div>
                     </div>
-                    <div className="text-xs theme-muted">
-                      {t(tr.city_en || 'Yemen', tr.city_ar || 'اليمن')} · {tr.status}
-                    </div>
-                  </div>
-                  <div className="text-end shrink-0">
-                    <div className="font-mono font-extrabold text-amber-500">
-                      {formatMoney(tr.rate)}
-                    </div>
-                    <div className="text-[11px] theme-muted">/{t('day', 'يوم')}</div>
-                  </div>
-                </Link>
-              ))}
+                  </Link>
+                );
+              })}
             </div>
           )}
         </section>

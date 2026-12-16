@@ -6,8 +6,12 @@ import { usePathname } from 'next/navigation';
 import {
   Building2,
   ChevronDown,
+  ClipboardList,
   Crown,
+  FileCheck2,
+  Gavel,
   Globe,
+  HeartHandshake,
   LayoutGrid,
   LogIn,
   Menu,
@@ -35,7 +39,7 @@ import { NotificationInboxBell } from './NotificationInboxBell';
 import { GlassSelect } from './GlassSelect';
 import { CommandQuickJump } from './CommandQuickJump';
 import { AiVoiceConciergeHub, openAiVoiceConcierge } from './AiVoiceConciergeHub';
-import { canSeePortalPath } from '../lib/portalVisibility';
+import { canSeePortalPath, getPortalRoleLabel } from '../lib/portalVisibility';
 
 interface AppShellProps {
   locale: LocaleCode;
@@ -60,6 +64,8 @@ const NAV_LINKS = [
 
 const PORTAL_SHORTCUTS = [
   { href: '/shipper-portal', en: 'Shipper Portal', ar: 'بوابة الشاحن', icon: Package },
+  { href: '/ngo-portal', en: 'UN / NGO Portal', ar: 'بوابة المنظمات والإغاثة', icon: HeartHandshake },
+  { href: '/customs-portal', en: 'Customs Portal', ar: 'بوابة التخليص الجمركي', icon: FileCheck2 },
   { href: '/truck-portal', en: 'Trucker Portal', ar: 'بوابة الناقل', icon: Truck },
   { href: '/truck-admin', en: 'Fleet Admin', ar: 'إدارة الأسطول', icon: Truck },
   { href: '/shipper-admin', en: 'Shipper Admin', ar: 'إدارة الشاحنين', icon: Building2 },
@@ -67,12 +73,12 @@ const PORTAL_SHORTCUTS = [
   { href: '/super-admin', en: 'Super Admin', ar: 'الإدارة العليا', icon: Crown },
 ] as const;
 
-const CURRENCY_SHORT: Record<CurrencyCode, { en: string; ar: string }> = {
-  USD: { en: 'USD $', ar: 'دولار $' },
-  SAR: { en: 'SAR', ar: 'ر.س' },
-  YER_ADEN: { en: 'YER · Aden', ar: 'عدن' },
-  YER_SANAA: { en: 'YER · Sana’a', ar: 'صنعاء' },
-};
+const CURRENCY_SHORT: Record<CurrencyCode, { en: string; ar: string }> = Object.fromEntries(
+  CURRENCY_CODES.map((code) => [
+    code,
+    { en: CURRENCY_SPECS[code].shortLabelEn, ar: CURRENCY_SPECS[code].shortLabelAr },
+  ])
+) as Record<CurrencyCode, { en: string; ar: string }>;
 
 export function AppShell({
   locale,
@@ -191,23 +197,24 @@ export function AppShell({
               <span className="hidden xl:inline">{t('AI & Voice', 'المساعد الصوتي')}</span>
             </button>
 
-            {/* Compact 4-Currency Glass Selector */}
+            {/* Compact Multi-Currency Glass Selector (16 Currencies: Yemen & GCC + Global) */}
             <GlassSelect
-              ariaLabel={t('Display Currency', 'عملة العرض')}
+              ariaLabel={t('Display Currency (Multi-Currency)', 'عملة العرض (متعدد العملات)')}
               value={currency}
               onChange={(val) => setCurrency(val as CurrencyCode)}
               compact
               align="end"
-              className="hidden sm:block w-[112px] xl:w-[124px]"
+              className="hidden sm:block w-[116px] xl:w-[130px]"
               options={CURRENCY_CODES.map((code) => {
                 const spec = CURRENCY_SPECS[code];
+                const groupTag = locale === 'ar' ? spec.groupLabelAr : spec.groupLabelEn;
                 return {
                   value: code,
                   shortLabel: locale === 'ar' ? CURRENCY_SHORT[code].ar : CURRENCY_SHORT[code].en,
                   label:
                     locale === 'ar'
-                      ? `${spec.symbolAr} — ${spec.nameAr}`
-                      : `${spec.code.replace('_', ' ')} — ${spec.nameEn}`,
+                      ? `${spec.symbolAr} — ${spec.nameAr} (${groupTag})`
+                      : `${spec.code.replace('_', ' ')} — ${spec.nameEn} (${groupTag})`,
                   badge: `1:${(fxRates[code] ?? spec.defaultRatePerUsd).toLocaleString('en-US')}`,
                 };
               })}
@@ -224,59 +231,46 @@ export function AppShell({
               <span>{locale === 'ar' ? 'EN' : 'عربي'}</span>
             </button>
 
-            {/* Live SSE Notification Inbox Bell */}
-            <NotificationInboxBell locale={locale} user={user} t={t} />
+            {/* Live SSE Notification Inbox Bell (authenticated users only) */}
+            {user && <NotificationInboxBell locale={locale} user={user} t={t} />}
 
-            {/* Account & Portal Switcher Glass Dropdown */}
-            <div ref={accountMenuRef} className="relative hidden md:block">
-              <button
-                type="button"
-                onClick={() => setAccountMenuOpen((prev) => !prev)}
-                aria-expanded={accountMenuOpen}
-                aria-haspopup="menu"
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                  user
-                    ? 'bg-amber-500/14 border border-amber-500/35 text-amber-500 hover:bg-amber-500/22'
-                    : 'theme-input hover:border-amber-500/60'
-                }`}
-              >
-                {user ? (
-                  <>
-                    {user.avatar_url ? (
-                      <img
-                        src={user.avatar_url}
-                        alt={t(user.full_name_en, user.full_name_ar)}
-                        referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded-full object-cover"
-                      />
-                    ) : (
-                      <UserCircle2 className="w-4 h-4 shrink-0" />
-                    )}
-                    <span className="max-w-[96px] truncate">
-                      {t(user.full_name_en, user.full_name_ar)}
-                    </span>
-                  </>
-                ) : (
-                  <>
-                    <LayoutGrid className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                    <span>{t('Portals', 'البوابات')}</span>
-                  </>
-                )}
-                <ChevronDown
-                  className={`w-3.5 h-3.5 opacity-75 transition-transform duration-150 ${
-                    accountMenuOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {accountMenuOpen && (
-                <div
-                  role="menu"
-                  className="glass-popover absolute end-0 top-full mt-2 w-72 rounded-2xl overflow-hidden z-[80]"
+            {/* Account & Portal Switcher Glass Dropdown (authenticated users only) */}
+            {user && (
+              <div ref={accountMenuRef} className="relative hidden md:block">
+                <button
+                  type="button"
+                  onClick={() => setAccountMenuOpen((prev) => !prev)}
+                  aria-expanded={accountMenuOpen}
+                  aria-haspopup="menu"
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors bg-amber-500/14 border border-amber-500/35 text-amber-500 hover:bg-amber-500/22"
                 >
-                  {/* Account Header */}
-                  <div className="glass-popover-header px-3.5 py-3 border-b border-slate-700/70">
-                    {user ? (
+                  {user.avatar_url ? (
+                    <img
+                      src={user.avatar_url}
+                      alt={t(user.full_name_en, user.full_name_ar)}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <UserCircle2 className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="max-w-[96px] truncate">
+                    {t(user.full_name_en, user.full_name_ar)}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 opacity-75 transition-transform duration-150 ${
+                      accountMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {accountMenuOpen && (
+                  <div
+                    role="menu"
+                    className="glass-popover absolute end-0 top-full mt-2 w-72 rounded-2xl overflow-hidden z-[80]"
+                  >
+                    {/* Account Header */}
+                    <div className="glass-popover-header px-3.5 py-3 border-b border-slate-700/70">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-xs font-extrabold text-slate-100 truncate">
@@ -288,107 +282,104 @@ export function AppShell({
                         </div>
                         <Link
                           href="/account"
+                          prefetch={false}
                           onClick={() => setAccountMenuOpen(false)}
                           className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-400 hover:bg-amber-500/30 text-[11px] font-bold shrink-0"
                         >
                           {t('Account', 'الحساب')}
                         </Link>
                       </div>
-                    ) : (
-                      <div className="flex items-center gap-2">
-                        <Link
-                          href="/login"
-                          onClick={() => setAccountMenuOpen(false)}
-                          className="flex-1 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <LogIn className="w-3.5 h-3.5" />
-                          <span>{t('Sign In', 'دخول')}</span>
-                        </Link>
-                        <Link
-                          href="/register"
-                          onClick={() => setAccountMenuOpen(false)}
-                          className="flex-1 py-2 rounded-xl border border-slate-700 bg-slate-900/80 hover:border-amber-400 text-slate-100 text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
-                        >
-                          <UserPlus className="w-3.5 h-3.5 text-amber-400" />
-                          <span>{t('Register', 'تسجيل')}</span>
-                        </Link>
+                    </div>
+
+                    {/* Role-Scoped Portals */}
+                    {visiblePortals.length > 0 && (
+                      <div className="p-2 space-y-0.5">
+                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                          {t('Operations Portals', 'بوابات العمليات')}
+                        </div>
+                        {visiblePortals.map((portal) => {
+                          const Icon = portal.icon;
+                          const active = pathname.startsWith(portal.href);
+                          const roleLabel = getPortalRoleLabel(portal.href, user);
+                          return (
+                            <Link
+                              key={portal.href}
+                              href={portal.href}
+                              prefetch={false}
+                              onClick={() => setAccountMenuOpen(false)}
+                              data-selected={active ? 'true' : 'false'}
+                              className="glass-popover-item flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold"
+                            >
+                              <Icon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span className="truncate">
+                                {t(roleLabel?.en ?? portal.en, roleLabel?.ar ?? portal.ar)}
+                              </span>
+                            </Link>
+                          );
+                        })}
                       </div>
                     )}
-                  </div>
 
-                  {/* Role-Scoped Portals */}
-                  <div className="p-2 space-y-0.5">
-                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      {t('Operations Portals', 'بوابات العمليات')}
-                    </div>
-                    {visiblePortals.map((portal) => {
-                      const Icon = portal.icon;
-                      const active = pathname.startsWith(portal.href);
-                      return (
-                        <Link
-                          key={portal.href}
-                          href={portal.href}
-                          onClick={() => setAccountMenuOpen(false)}
-                          data-selected={active ? 'true' : 'false'}
-                          className="glass-popover-item flex items-center gap-2.5 px-2.5 py-2 rounded-xl text-xs font-semibold"
-                        >
-                          <Icon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          <span className="truncate">{t(portal.en, portal.ar)}</span>
-                        </Link>
-                      );
-                    })}
-                  </div>
-
-                  {/* Theme Switcher Footer */}
-                  <div className="glass-popover-header px-3 py-2.5 border-t border-slate-700/70 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-semibold text-slate-400">
-                      {t('Appearance', 'المظهر')}
-                    </span>
-                    <div
-                      role="group"
-                      aria-label={t('Color Theme', 'سمة المظهر')}
-                      className="flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/60 p-0.5"
-                    >
-                      {(
-                        [
-                          { id: 'dark', icon: Moon, en: 'Dark', ar: 'داكن' },
-                          { id: 'light', icon: Sun, en: 'Light', ar: 'فاتح' },
-                          { id: 'desert', icon: Sparkles, en: 'Desert', ar: 'صحراوي' },
-                        ] as const
-                      ).map((opt) => {
-                        const Icon = opt.icon;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setTheme(opt.id)}
-                            title={t(opt.en, opt.ar)}
-                            aria-label={t(opt.en, opt.ar)}
-                            className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
-                              theme === opt.id
-                                ? 'bg-amber-500 text-slate-950'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            <Icon className="w-3 h-3" />
-                            <span>{t(opt.en, opt.ar)}</span>
-                          </button>
-                        );
-                      })}
+                    {/* Theme Switcher Footer */}
+                    <div className="glass-popover-header px-3 py-2.5 border-t border-slate-700/70 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        {t('Appearance', 'المظهر')}
+                      </span>
+                      <div
+                        role="group"
+                        aria-label={t('Color Theme', 'سمة المظهر')}
+                        className="flex items-center gap-1 rounded-xl border border-slate-700/80 bg-slate-950/60 p-0.5"
+                      >
+                        {(
+                          [
+                            { id: 'dark', icon: Moon, en: 'Dark', ar: 'داكن' },
+                            { id: 'light', icon: Sun, en: 'Light', ar: 'فاتح' },
+                            { id: 'desert', icon: Sparkles, en: 'Desert', ar: 'صحراوي' },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setTheme(opt.id)}
+                              title={t(opt.en, opt.ar)}
+                              aria-label={t(opt.en, opt.ar)}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center gap-1 cursor-pointer transition-colors ${
+                                theme === opt.id
+                                  ? 'bg-amber-500 text-slate-950'
+                                  : 'text-slate-300 hover:text-white'
+                              }`}
+                            >
+                              <Icon className="w-3 h-3" />
+                              <span>{t(opt.en, opt.ar)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            )}
 
             {!user && (
-              <Link
-                href="/login"
-                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
-              >
-                <LogIn className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('Sign In', 'دخول')}</span>
-              </Link>
+              <div className="flex items-center gap-2">
+                <Link
+                  href="/register"
+                  className="hidden sm:inline-flex theme-input px-3 py-2 rounded-xl text-xs font-bold items-center gap-1.5 whitespace-nowrap shrink-0 hover:border-amber-500/60 transition-colors"
+                >
+                  <UserPlus className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>{t('Register', 'تسجيل')}</span>
+                </Link>
+                <Link
+                  href="/login"
+                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('Sign In', 'دخول')}</span>
+                </Link>
+              </div>
             )}
 
             {/* Mobile Slide-Over Menu Button */}
@@ -408,22 +399,31 @@ export function AppShell({
       <div className="hidden md:block border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70">
         <div className="max-w-[1440px] mx-auto px-4 sm:px-6 py-2 flex items-center justify-between gap-4 text-xs">
           <div className="soft-scroll-x flex items-center gap-1.5 overflow-x-auto">
-            {visiblePortals.map((item) => {
-              const active = pathname.startsWith(item.href);
-              return (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  className={`px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition-colors ${
-                    active
-                      ? 'bg-amber-500/15 text-amber-500 font-bold'
-                      : 'theme-muted hover:text-[var(--text-primary)] hover:bg-amber-500/8'
-                  }`}
-                >
-                  {t(item.en, item.ar)}
-                </Link>
-              );
-            })}
+            {user && visiblePortals.length > 0 ? (
+              visiblePortals.map((item) => {
+                const active = pathname.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`px-2.5 py-1 rounded-lg whitespace-nowrap shrink-0 transition-colors ${
+                      active
+                        ? 'bg-amber-500/15 text-amber-500 font-bold'
+                        : 'theme-muted hover:text-[var(--text-primary)] hover:bg-amber-500/8'
+                    }`}
+                  >
+                    {t(item.en, item.ar)}
+                  </Link>
+                );
+              })
+            ) : (
+              <span className="text-[11px] theme-muted whitespace-nowrap">
+                {t(
+                  'Yemen & GCC Multi-Currency Freight Platform · Sign in to access operations portals',
+                  'منصة الشحن لليمن والخليج · سجّل الدخول للوصول إلى بوابات العمليات'
+                )}
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -583,31 +583,34 @@ export function AppShell({
                 })}
               </div>
 
-              {/* Role-Scoped Portals */}
-              <div className="space-y-1">
-                <div className="px-2 text-[10px] font-bold uppercase tracking-wider theme-muted">
-                  {t('Operations Portals', 'بوابات العمليات')}
+              {/* Role-Scoped Portals (authenticated users only) */}
+              {user && visiblePortals.length > 0 && (
+                <div className="space-y-1">
+                  <div className="px-2 text-[10px] font-bold uppercase tracking-wider theme-muted">
+                    {t('Operations Portals', 'بوابات العمليات')}
+                  </div>
+                  {visiblePortals.map((portal) => {
+                    const Icon = portal.icon;
+                    const active = pathname.startsWith(portal.href);
+                    return (
+                      <Link
+                        key={portal.href}
+                        href={portal.href}
+                        prefetch={false}
+                        onClick={() => setMobileMenuOpen(false)}
+                        className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition-colors ${
+                          active
+                            ? 'bg-amber-500/15 text-amber-500'
+                            : 'theme-muted hover:text-[var(--text-primary)] hover:bg-amber-500/6'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 text-amber-500 shrink-0" />
+                        <span>{t(portal.en, portal.ar)}</span>
+                      </Link>
+                    );
+                  })}
                 </div>
-                {visiblePortals.map((portal) => {
-                  const Icon = portal.icon;
-                  const active = pathname.startsWith(portal.href);
-                  return (
-                    <Link
-                      key={portal.href}
-                      href={portal.href}
-                      onClick={() => setMobileMenuOpen(false)}
-                      className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition-colors ${
-                        active
-                          ? 'bg-amber-500/15 text-amber-500'
-                          : 'theme-muted hover:text-[var(--text-primary)] hover:bg-amber-500/6'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4 text-amber-500 shrink-0" />
-                      <span>{t(portal.en, portal.ar)}</span>
-                    </Link>
-                  );
-                })}
-              </div>
+              )}
 
               {/* Language, Currency & Theme Controls */}
               <div className="pt-3 border-t border-[var(--border-subtle)] space-y-3">
@@ -715,7 +718,7 @@ export function AppShell({
               )}
             </p>
             <div className="font-mono theme-muted pt-1" dir="ltr">
-              trucker-ye.online · USD · SAR · YER (Aden) · YER (Sana&apos;a)
+              trucker-ye.online · Multi-Currency: USD · SAR · YER (Aden &amp; Sana&apos;a) · AED · QAR · KWD · BHD · OMR · EUR · GBP + Global
             </div>
           </div>
 
@@ -731,48 +734,100 @@ export function AppShell({
                 {t('For Truckers & Fleets', 'للناقلين ومالكي الأساطيل')}
               </Link>
               <Link href="/for-shippers" className="hover:text-amber-500 transition-colors">
-                {t('For Shippers & Brokers', 'للتجار والشاحنين والوسطاء')}
+                {t('For Shippers & Warehouses ($0)', 'للشاحنين والمستودعات ($0)')}
               </Link>
+              {(!user || canSeePortalPath('/ngo-portal', user)) && (
+                <Link href="/ngo-portal" prefetch={false} className="hover:text-amber-500 transition-colors">
+                  {t('UN & Humanitarian NGOs (0% Aid Fee)', 'المنظمات الأممية والإنسانية (0%)')}
+                </Link>
+              )}
+              {(!user || canSeePortalPath('/customs-portal', user)) && (
+                <Link href="/customs-portal" prefetch={false} className="hover:text-amber-500 transition-colors">
+                  {t('Licensed Customs Brokers (Yemen & GCC)', 'المخلّصون الجمركيون (اليمن والخليج)')}
+                </Link>
+              )}
+              {user?.tenant_slug && user.tenant_slug.toLowerCase() !== 'platform-root' ? (
+                <>
+                  <a
+                    href={`https://${user.tenant_slug.toLowerCase()}.trucker-ye.online/portal?section=procurement`}
+                    className="hover:text-amber-500 transition-colors"
+                  >
+                    {t('Tenant Procurement & SC', 'المشتريات وسلسلة الإمداد (مساحة المؤسسة)')}
+                  </a>
+                  <a
+                    href={`https://${user.tenant_slug.toLowerCase()}.trucker-ye.online/portal?section=tenders`}
+                    className="hover:text-amber-500 transition-colors"
+                  >
+                    {t('Tenant Tendering & Convoys', 'المناقصات والعطاءات (مساحة المؤسسة)')}
+                  </a>
+                </>
+              ) : (
+                <Link href="/register" className="hover:text-amber-500 transition-colors">
+                  {t('Tenant Procurement & Tendering (Included in Workspace)', 'المشتريات والمناقصات (مدمجة داخل مساحة المؤسسة)')}
+                </Link>
+              )}
               <Link href="/enterprise" className="hover:text-amber-500 transition-colors">
-                {t('White-Label & Enterprise', 'الشركاء والحلول المؤسسية')}
+                {t('3PL, White-Label & Enterprise', 'مشغلو 3PL والحلول المؤسسية')}
               </Link>
             </div>
           </div>
 
           <div className="space-y-2">
             <div className="font-bold text-[var(--text-primary)]">
-              {t('Operations & Directory', 'العمليات والدليل')}
+              {user
+                ? t('Operations & Directory', 'العمليات والدليل')
+                : t('Account Access', 'الدخول والتسجيل')}
             </div>
             <div className="flex flex-col gap-1.5 theme-muted">
-              <Link href="/shipper-portal" className="hover:text-amber-500 transition-colors">
-                {t('Shipper & Trader Portal', 'بوابة الشاحن والتاجر')}
-              </Link>
-              <Link href="/truck-portal" className="hover:text-amber-500 transition-colors">
-                {t('Trucker & Driver Portal', 'بوابة الناقل والسائق')}
-              </Link>
-              {canSeePortalPath('/truck-admin', user) && (
-                <Link href="/truck-admin" className="hover:text-amber-500 transition-colors">
-                  {t('Trucker / Fleet Admin Portal', 'بوابة إدارة الأسطول')}
-                </Link>
+              {user ? (
+                <>
+                  {canSeePortalPath('/shipper-portal', user) && (
+                    <Link href="/shipper-portal" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Shipper & Trader Portal', 'بوابة الشاحن والتاجر')}
+                    </Link>
+                  )}
+                  {canSeePortalPath('/truck-portal', user) && (
+                    <Link href="/truck-portal" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Trucker & Driver Portal', 'بوابة الناقل والسائق')}
+                    </Link>
+                  )}
+                  {canSeePortalPath('/truck-admin', user) && (
+                    <Link href="/truck-admin" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Trucker / Fleet Admin Portal', 'بوابة إدارة الأسطول')}
+                    </Link>
+                  )}
+                  {canSeePortalPath('/shipper-admin', user) && (
+                    <Link href="/shipper-admin" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Shipper / Enterprise Admin', 'بوابة إدارة الشاحنين')}
+                    </Link>
+                  )}
+                  {canSeePortalPath('/platform-admin', user) && (
+                    <Link href="/platform-admin" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Platform Operations & Trust', 'عمليات المنصة والثقة')}
+                    </Link>
+                  )}
+                  {canSeePortalPath('/super-admin', user) && (
+                    <Link href="/super-admin" prefetch={false} className="hover:text-amber-500 transition-colors">
+                      {t('Super Admin Control Tower', 'لوحة الإدارة العليا')}
+                    </Link>
+                  )}
+                  <Link href="/account" prefetch={false} className="hover:text-amber-500 transition-colors">
+                    {t('Account & 2FA Security', 'الحساب والأمان الثنائي')}
+                  </Link>
+                </>
+              ) : (
+                <>
+                  <Link href="/login" className="hover:text-amber-500 transition-colors">
+                    {t('Sign In to Portal', 'تسجيل الدخول للبوابة')}
+                  </Link>
+                  <Link href="/register" className="hover:text-amber-500 transition-colors">
+                    {t('Create Organization Account', 'تسجيل شركة أو أسطول جديد')}
+                  </Link>
+                  <Link href="/search" className="hover:text-amber-500 transition-colors">
+                    {t('Yemen & GCC Corridor Map', 'خريطة ممرات اليمن والخليج')}
+                  </Link>
+                </>
               )}
-              {canSeePortalPath('/shipper-admin', user) && (
-                <Link href="/shipper-admin" className="hover:text-amber-500 transition-colors">
-                  {t('Shipper / Enterprise Admin', 'بوابة إدارة الشاحنين')}
-                </Link>
-              )}
-              {canSeePortalPath('/platform-admin', user) && (
-                <Link href="/platform-admin" className="hover:text-amber-500 transition-colors">
-                  {t('Platform Operations & Trust', 'عمليات المنصة والثقة')}
-                </Link>
-              )}
-              {canSeePortalPath('/super-admin', user) && (
-                <Link href="/super-admin" className="hover:text-amber-500 transition-colors">
-                  {t('Super Admin Control Tower', 'لوحة الإدارة العليا')}
-                </Link>
-              )}
-              <Link href="/account" className="hover:text-amber-500 transition-colors">
-                {t('Account & 2FA Security', 'الحساب والأمان الثنائي')}
-              </Link>
             </div>
           </div>
         </div>

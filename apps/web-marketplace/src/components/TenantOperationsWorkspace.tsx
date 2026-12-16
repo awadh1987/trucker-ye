@@ -1,0 +1,2143 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import Link from 'next/link';
+import {
+  Archive,
+  CheckCircle2,
+  ClipboardList,
+  Database,
+  ExternalLink,
+  FileCheck2,
+  Gavel,
+  Globe2,
+  Inbox,
+  KeyRound,
+  LayoutDashboard,
+  MessageSquare,
+  Moon,
+  Package,
+  Palette,
+  Plus,
+  Save,
+  Settings,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Sun,
+  Trash2,
+  Truck,
+  Upload,
+  UserCheck,
+  UserPlus,
+  Users,
+  UserX,
+  X,
+} from 'lucide-react';
+import {
+  isTenantKybApproved,
+  type ShipmentSummary,
+  type TenantDbRoutingPublic,
+  type TenantKybDossier,
+  type TenantPublicProfile,
+  type TruckUnitSummary,
+} from '@trucker-os/shared-contracts';
+import type { PgTenantClientRequestRow, PgTenantUserRow } from '../lib/pgPlatformBridge';
+import { useTrucker } from '../context/TruckerContext';
+import { EquipmentSelect } from './EquipmentSelect';
+import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
+import { OperationCommunicationHub } from './OperationCommunicationHub';
+import { ProcurementSupplyChainConsole } from './ProcurementSupplyChainConsole';
+import { TenantKybVerificationPanel } from './TenantKybVerificationPanel';
+import { TenantStandaloneShell } from './TenantStandaloneShell';
+import { TendersPortalConsole } from './TendersPortalConsole';
+import { TruckControlPanelModal } from './TruckControlPanelModal';
+
+interface WorkspaceTruckItem extends TruckUnitSummary {
+  is_public_listed?: boolean;
+}
+
+interface TenantOperationsWorkspaceProps {
+  tenant: TenantPublicProfile;
+  trucks: WorkspaceTruckItem[];
+  shipments: ShipmentSummary[];
+  clientRequests: PgTenantClientRequestRow[];
+  tenantUsers: PgTenantUserRow[];
+  initialKybDossier?: TenantKybDossier | null;
+  truckQuota?: {
+    tierCode: string;
+    tierNameEn: string;
+    tierNameAr: string;
+    isFreeTier: boolean;
+    maxActiveTrucks: number;
+    upgradeUrl: string;
+  };
+  initialTab?: string;
+  dbRouting: TenantDbRoutingPublic | null;
+  isolatedDbName?: string | null;
+  supportPhone?: string;
+}
+
+type WorkspaceTab =
+  | 'OVERVIEW'
+  | 'FLEET'
+  | 'USERS'
+  | 'OPERATIONS'
+  | 'TENDERS'
+  | 'PROCUREMENT'
+  | 'KYB'
+  | 'CHAT'
+  | 'BRANDING';
+
+function normalizeInitialWorkspaceTab(raw?: string): WorkspaceTab {
+  const key = (raw || '').trim().toUpperCase();
+  if (key === 'OVERVIEW' || key === 'HOME' || key === 'DASHBOARD') return 'OVERVIEW';
+  if (key === 'FLEET' || key === 'TRUCKS') return 'FLEET';
+  if (key === 'TENDERS' || key === 'TENDER' || key === 'BIDDING_WORKBENCH' || key === 'UN_NGO_CONTROL' || key === 'MANAGE_TENDERS') {
+    return 'TENDERS';
+  }
+  if (key === 'PROCUREMENT' || key === 'RFQ' || key === 'REQUISITIONS' || key === 'QUOTES_RFQ' || key === 'FULFILLMENT') {
+    return 'PROCUREMENT';
+  }
+  if (key === 'USERS' || key === 'DRIVERS') return 'USERS';
+  if (key === 'OPERATIONS' || key === 'SHIPMENTS' || key === 'REQUESTS') return 'OPERATIONS';
+  if (key === 'KYB' || key === 'VERIFICATION' || key === 'LEGAL') return 'KYB';
+  if (key === 'CHAT' || key === 'COMMS') return 'CHAT';
+  if (key === 'BRANDING' || key === 'ORGANIZATION' || key === 'SETTINGS') return 'BRANDING';
+  return 'OVERVIEW';
+}
+
+const TENANT_ROLE_OPTIONS = [
+  { value: 'CARRIER_ADMIN', en: 'Fleet / Carrier Admin', ar: 'مدير الأسطول والعمليات' },
+  { value: 'DISPATCHER', en: 'Dispatcher', ar: 'منسق تشغيل ورحلات' },
+  { value: 'DRIVER', en: 'Driver', ar: 'سائق شاحنة' },
+  { value: 'ACCOUNTANT', en: 'Accountant / Finance', ar: 'محاسب ومالية' },
+  { value: 'SHIPPER_ADMIN', en: 'Shipper / Logistics Admin', ar: 'مدير الشحن والطلبات' },
+  { value: 'BROKER_AGENT', en: 'Freight Broker', ar: 'وسيط شحن' },
+  { value: 'WAREHOUSE_MANAGER', en: 'Warehouse Manager', ar: 'مدير مستودع' },
+  { value: 'CUSTOMS_BROKER', en: 'Customs Broker', ar: 'مخلّص جمركي' },
+] as const;
+
+export function TenantOperationsWorkspace({
+  tenant: initialTenant,
+  trucks: initialTrucks,
+  shipments: initialShipments,
+  clientRequests: initialRequests,
+  tenantUsers: initialUsers,
+  initialKybDossier = null,
+  truckQuota = {
+    tierCode: 'STARTER_FREE',
+    tierNameEn: 'Starter / Free Marketplace',
+    tierNameAr: 'الباقة الأساسية المجانية',
+    isFreeTier: true,
+    maxActiveTrucks: 1,
+    upgradeUrl: 'https://trucker-ye.online/account?tab=billing&upgrade=fleet',
+  },
+  initialTab,
+  dbRouting,
+  isolatedDbName,
+  supportPhone,
+}: TenantOperationsWorkspaceProps) {
+  const { t, locale, user, formatMoney, authFetch, isStandaloneTenantHost, theme, setTheme } = useTrucker();
+  const [tenant, setTenant] = useState<TenantPublicProfile>(initialTenant);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
+    normalizeInitialWorkspaceTab(initialTab)
+  );
+
+  const selectTab = (nextTab: WorkspaceTab) => {
+    setActiveTab(nextTab);
+    if (typeof window !== 'undefined') {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.set('section', nextTab.toLowerCase());
+        url.searchParams.delete('tab');
+        window.history.replaceState({}, '', url.toString());
+      } catch {
+        // Ignore history state updates in restricted frames
+      }
+    }
+  };
+
+  // Trucks & Control Panel state
+  const [trucks, setTrucks] = useState<WorkspaceTruckItem[]>(initialTrucks);
+  const [selectedTruck, setSelectedTruck] = useState<WorkspaceTruckItem | null>(null);
+  const [showRegisterTruckModal, setShowRegisterTruckModal] = useState(false);
+  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
+  const [togglingId, setTogglingId] = useState<string | null>(null);
+  const [fleetFeedback, setFleetFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  // Register New Truck form state
+  const [newPlate, setNewPlate] = useState('');
+  const [newModel, setNewModel] = useState('');
+  const [newTruckType, setNewTruckType] = useState('FLATBED_12M');
+  const [newPayloadKg, setNewPayloadKg] = useState('30000');
+  const [newDailyUsd, setNewDailyUsd] = useState('450');
+  const [newPerKmUsd, setNewPerKmUsd] = useState('2.2');
+  const [newVin, setNewVin] = useState('');
+  const [newDriverName, setNewDriverName] = useState('');
+  const [newDriverPhone, setNewDriverPhone] = useState(supportPhone || '');
+  const [newGccApproved, setNewGccApproved] = useState(true);
+  const [newUnNgoCertified, setNewUnNgoCertified] = useState(false);
+  const [registeringTruck, setRegisteringTruck] = useState(false);
+
+  // Users & Drivers state
+  const [tenantUsers, setTenantUsers] = useState<PgTenantUserRow[]>(initialUsers);
+  const [userFeedback, setUserFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [userBusy, setUserBusy] = useState<string | null>(null);
+  const [newUserNameAr, setNewUserNameAr] = useState('');
+  const [newUserNameEn, setNewUserNameEn] = useState('');
+  const [newUserEmail, setNewUserEmail] = useState('');
+  const [newUserPhone, setNewUserPhone] = useState('');
+  const [newUserRole, setNewUserRole] = useState('DRIVER');
+  const [newUserPassword, setNewUserPassword] = useState('');
+  const [newUserTruckPlate, setNewUserTruckPlate] = useState('');
+  const [resetPwUserId, setResetPwUserId] = useState<string | null>(null);
+  const [resetPwDraft, setResetPwDraft] = useState('');
+
+  // Client Requests & Shipments/ePOD state
+  const [clientRequests, setClientRequests] = useState<PgTenantClientRequestRow[]>(initialRequests);
+  const [shipments] = useState<ShipmentSummary[]>(initialShipments);
+  const [opsFeedback, setOpsFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [epodRef, setEpodRef] = useState('');
+  const [epodVoucherNo, setEpodVoucherNo] = useState('');
+  const [epodAmountUsd, setEpodAmountUsd] = useState('');
+  const [epodNote, setEpodNote] = useState('');
+  const [epodBusy, setEpodBusy] = useState(false);
+
+  // Organization & Branding state
+  const [orgNameEn, setOrgNameEn] = useState(tenant.name_en);
+  const [orgNameAr, setOrgNameAr] = useState(tenant.name_ar);
+  const [orgTaglineEn, setOrgTaglineEn] = useState(tenant.branding?.tagline_en || '');
+  const [orgTaglineAr, setOrgTaglineAr] = useState(tenant.branding?.tagline_ar || '');
+  const [orgPhone, setOrgPhone] = useState(supportPhone || tenant.contact_phone || '');
+  const [orgEmail, setOrgEmail] = useState(tenant.contact_email || '');
+  const [orgPrimaryColor, setOrgPrimaryColor] = useState(tenant.branding?.primary_color || '#d97706');
+  const [orgAccentColor, setOrgAccentColor] = useState(tenant.branding?.accent_color || '#10b981');
+  const [orgLogoUrl, setOrgLogoUrl] = useState(tenant.branding?.logo_url || '');
+  const [orgCorridorsEn, setOrgCorridorsEn] = useState((tenant.corridors_en || []).join(', '));
+  const [orgCorridorsAr, setOrgCorridorsAr] = useState((tenant.corridors_ar || []).join('، '));
+  const [savingOrg, setSavingOrg] = useState(false);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [orgFeedback, setOrgFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const primaryColor = orgPrimaryColor || '#d97706';
+  const accentColor = orgAccentColor || '#10b981';
+  const subdomainOrigin = `https://${tenant.subdomain || tenant.slug}.trucker-ye.online`;
+  const roleLabel = user?.role || user?.active_role || 'TENANT_OPERATOR';
+  const dbNameDisplay =
+    isolatedDbName || dbRouting?.isolated_db_path || `trucker_tenant_${tenant.slug.replace(/-/g, '_')}`;
+
+  // UN/NGO >= 5 Certified Trucks Eligibility Meter & Free-Tier 1-Truck Cap
+  const activeTrucks = useMemo(() => trucks.filter((tr) => !tr.archived), [trucks]);
+  const isTruckQuotaReached =
+    truckQuota.maxActiveTrucks !== -1 && activeTrucks.length >= truckQuota.maxActiveTrucks;
+
+  const openAddTruckOrUpgrade = () => {
+    setActiveTab('FLEET');
+    if (isTruckQuotaReached) {
+      setShowUpgradeModal(true);
+    } else {
+      setShowRegisterTruckModal(true);
+    }
+  };
+  const certifiedTrucksCount = useMemo(
+    () =>
+      activeTrucks.filter(
+        (tr) => tr.richProfile?.un_ngo_certified || tr.gcc_cross_border_approved || tr.richProfile?.roadworthy_verified
+      ).length,
+    [activeTrucks]
+  );
+  const unNgoProgressPct = Math.min(100, Math.round((certifiedTrucksCount / 5) * 100));
+
+  const handleToggleMarketPublish = async (tr: WorkspaceTruckItem) => {
+    const nextState = !Boolean(tr.is_public_listed);
+    setTogglingId(tr.id);
+    setFleetFeedback(null);
+    try {
+      const res = await authFetch('/v2/tenant-portal/marketplace-publish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          tenant_slug: tenant.slug,
+          truck_id: tr.id,
+          plate: tr.plate,
+          is_public_listed: nextState,
+        }),
+      });
+      if (res.ok) {
+        setTrucks((prev) =>
+          prev.map((item) => (item.id === tr.id ? { ...item, is_public_listed: nextState } : item))
+        );
+        setFleetFeedback({
+          kind: 'ok',
+          text: nextState
+            ? t(
+                `Unit ${tr.plate} is now published to the public trucker-ye.online/market exchange.`,
+                `تم نشر الشاحنة ${tr.plate} في سوق trucker-ye.online/market العام.`
+              )
+            : t(
+                `Unit ${tr.plate} is now private to ${tenant.slug}.trucker-ye.online only.`,
+                `أصبحت الشاحنة ${tr.plate} خاصة ببوابة ${tenant.slug}.trucker-ye.online فقط.`
+              ),
+        });
+      }
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleRegisterTruck = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegisteringTruck(true);
+    setFleetFeedback(null);
+    try {
+      const res = await authFetch('/v2/fleet/register-driver-and-truck', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          plate_number: newPlate.trim().toUpperCase(),
+          make_model: newModel.trim(),
+          truck_type: newTruckType,
+          payload_capacity_kg: Number(newPayloadKg) || 30000,
+          daily_rental_rate_usd: Number(newDailyUsd) || 450,
+          per_km_rate_usd: Number(newPerKmUsd) || 2.2,
+          driver_name_ar: newDriverName.trim() || user?.full_name_ar || tenant.name_ar,
+          driver_name_en: newDriverName.trim() || user?.full_name_en || tenant.name_en,
+          phone_e164: newDriverPhone.trim() || orgPhone,
+          gcc_cross_border_approved: newGccApproved,
+          is_public_listed: false,
+          rich_profile: {
+            vin_or_chassis: newVin.trim().toUpperCase() || undefined,
+            un_ngo_certified: newUnNgoCertified,
+            roadworthy_verified: true,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        if (data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) {
+          setShowRegisterTruckModal(false);
+          setShowUpgradeModal(true);
+        }
+        setFleetFeedback({
+          kind: 'err',
+          text:
+            locale === 'ar'
+              ? data?.detail_ar || data?.detail || 'تعذر تسجيل الشاحنة.'
+              : data?.detail || 'Could not register truck.',
+        });
+        return;
+      }
+      setTrucks((prev) => [{ ...data, is_public_listed: false }, ...prev]);
+      setNewPlate('');
+      setNewModel('');
+      setNewVin('');
+      setShowRegisterTruckModal(false);
+      setFleetFeedback({
+        kind: 'ok',
+        text: t(
+          `Truck ${data.plate} registered inside ${dbNameDisplay}.`,
+          `تم تسجيل الشاحنة ${data.plate} داخل قاعدة المؤسسة المعزولة ${dbNameDisplay}.`
+        ),
+      });
+    } catch {
+      setFleetFeedback({
+        kind: 'err',
+        text: t('Network error while registering truck.', 'خطأ في الاتصال أثناء تسجيل الشاحنة.'),
+      });
+    } finally {
+      setRegisteringTruck(false);
+    }
+  };
+
+  const handleCreateUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setUserBusy('create');
+    setUserFeedback(null);
+    try {
+      const res = await authFetch('/v2/tenant-portal/users', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          tenant_slug: tenant.slug,
+          full_name_ar: newUserNameAr.trim(),
+          full_name_en: (newUserNameEn || newUserNameAr).trim(),
+          email: newUserEmail.trim().toLowerCase(),
+          phone: newUserPhone.trim(),
+          role: newUserRole,
+          password: newUserPassword,
+          assigned_truck_plate: newUserTruckPlate || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUserFeedback({
+          kind: 'err',
+          text: data?.detail || t('Failed to create tenant user.', 'تعذر إنشاء حساب المستخدم.'),
+        });
+        return;
+      }
+      if (data.user) {
+        setTenantUsers((prev) => [...prev, data.user]);
+      }
+      setNewUserNameAr('');
+      setNewUserNameEn('');
+      setNewUserEmail('');
+      setNewUserPhone('');
+      setNewUserPassword('');
+      setNewUserTruckPlate('');
+      setUserFeedback({
+        kind: 'ok',
+        text: t('Tenant user/driver created in isolated DB.', 'تم إنشاء المستخدم/السائق بنجاح في قاعدة المؤسسة المعزولة.'),
+      });
+    } finally {
+      setUserBusy(null);
+    }
+  };
+
+  const handleUpdateUser = async (
+    target: PgTenantUserRow,
+    patch: { role?: string; is_active?: boolean; new_password?: string; assigned_truck_plate?: string }
+  ) => {
+    setUserBusy(target.id);
+    setUserFeedback(null);
+    try {
+      const res = await authFetch('/v2/tenant-portal/users/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          tenant_slug: tenant.slug,
+          user_id: target.id,
+          email: target.email,
+          ...patch,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUserFeedback({ kind: 'err', text: data?.detail || t('Update failed.', 'فشل التحديث.') });
+        return;
+      }
+      setTenantUsers((prev) =>
+        prev.map((u) =>
+          u.id === target.id
+            ? {
+                ...u,
+                role: patch.role ?? u.role,
+                is_active: patch.is_active !== undefined ? patch.is_active : u.is_active,
+                assigned_truck_plate:
+                  patch.assigned_truck_plate !== undefined
+                    ? patch.assigned_truck_plate || null
+                    : u.assigned_truck_plate,
+              }
+            : u
+        )
+      );
+      if (patch.new_password) {
+        setResetPwUserId(null);
+        setResetPwDraft('');
+      }
+      setUserFeedback({
+        kind: 'ok',
+        text: t(`Updated ${target.email} successfully.`, `تم تحديث حساب ${target.email} بنجاح.`),
+      });
+    } finally {
+      setUserBusy(null);
+    }
+  };
+
+  const handleDeleteUser = async (target: PgTenantUserRow) => {
+    setUserBusy(target.id);
+    setUserFeedback(null);
+    try {
+      const res = await authFetch('/v2/tenant-portal/users/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({ tenant_slug: tenant.slug, user_id: target.id, email: target.email }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setUserFeedback({ kind: 'err', text: data?.detail || t('Delete failed.', 'تعذر الحذف.') });
+        return;
+      }
+      setTenantUsers((prev) => prev.filter((u) => u.id !== target.id));
+      setUserFeedback({
+        kind: 'ok',
+        text: t(`Removed ${target.email} from tenant workspace.`, `تم إزالة ${target.email} من مساحة المؤسسة.`),
+      });
+    } finally {
+      setUserBusy(null);
+    }
+  };
+
+  const handleClientRequestAction = async (refCode: string, statusNext: string) => {
+    setOpsFeedback(null);
+    const res = await authFetch('/v2/tenant-portal/client-request/action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+      body: JSON.stringify({
+        tenant_slug: tenant.slug,
+        reference_code: refCode,
+        status: statusNext,
+      }),
+    });
+    if (res.ok) {
+      setClientRequests((prev) =>
+        prev.map((item) => (item.reference_code === refCode ? { ...item, status: statusNext } : item))
+      );
+      setOpsFeedback({
+        kind: 'ok',
+        text: t(
+          `Request ${refCode} updated to ${statusNext}.`,
+          `تم تحديث حالة الطلب ${refCode} إلى ${statusNext}.`
+        ),
+      });
+    }
+  };
+
+  const handleRecordEpod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!epodRef.trim()) return;
+    setEpodBusy(true);
+    setOpsFeedback(null);
+    try {
+      const res = await authFetch('/v2/tenant-portal/shipment-epod', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          tenant_slug: tenant.slug,
+          reference_code: epodRef.trim().toUpperCase(),
+          voucher_number: epodVoucherNo.trim() || undefined,
+          amount_usd: Number(epodAmountUsd || 0),
+          epod_note: epodNote.trim() || 'ePOD / سند Verified by Tenant Operations',
+        }),
+      });
+      if (res.ok) {
+        setOpsFeedback({
+          kind: 'ok',
+          text: t(
+            `Recorded سند / ePOD verification for ${epodRef.trim().toUpperCase()}.`,
+            `تم تسجيل وتوثيق السند / ePOD للمرجع ${epodRef.trim().toUpperCase()}.`
+          ),
+        });
+        setEpodVoucherNo('');
+        setEpodAmountUsd('');
+        setEpodNote('');
+      }
+    } finally {
+      setEpodBusy(false);
+    }
+  };
+
+  const handleSaveOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingOrg(true);
+    setOrgFeedback(null);
+    try {
+      const corridorsEnList = orgCorridorsEn
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const corridorsArList = orgCorridorsAr
+        .split(/[,،;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const res = await authFetch('/v2/tenant-portal/organization', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Tenant-Slug': tenant.slug },
+        body: JSON.stringify({
+          tenant_slug: tenant.slug,
+          name_en: orgNameEn.trim(),
+          name_ar: orgNameAr.trim(),
+          tagline_en: orgTaglineEn.trim(),
+          tagline_ar: orgTaglineAr.trim(),
+          contact_phone: orgPhone.trim(),
+          whatsapp_phone: orgPhone.trim(),
+          contact_email: orgEmail.trim(),
+          primary_color: orgPrimaryColor,
+          accent_color: orgAccentColor,
+          logo_url: orgLogoUrl.trim(),
+          corridors_en: corridorsEnList,
+          corridors_ar: corridorsArList,
+        }),
+      });
+      if (res.ok) {
+        setTenant((prev) => ({
+          ...prev,
+          name_en: orgNameEn.trim() || prev.name_en,
+          name_ar: orgNameAr.trim() || prev.name_ar,
+          contact_phone: orgPhone.trim() || prev.contact_phone,
+          contact_email: orgEmail.trim() || prev.contact_email,
+          corridors_en: corridorsEnList.length > 0 ? corridorsEnList : prev.corridors_en,
+          corridors_ar: corridorsArList.length > 0 ? corridorsArList : prev.corridors_ar,
+          branding: {
+            ...(prev.branding || {
+              primary_color: orgPrimaryColor,
+              accent_color: orgAccentColor,
+              logo_initials: prev.name_en.slice(0, 2).toUpperCase(),
+            }),
+            primary_color: orgPrimaryColor,
+            accent_color: orgAccentColor,
+            logo_url: orgLogoUrl.trim() || prev.branding?.logo_url,
+            tagline_en: orgTaglineEn.trim(),
+            tagline_ar: orgTaglineAr.trim(),
+          },
+        }));
+        setOrgFeedback({
+          kind: 'ok',
+          text: t(
+            'Organization profile & branding saved to isolated PostgreSQL DB.',
+            'تم حفظ بيانات المؤسسة والهوية البصرية في قاعدة البيانات المعزولة.'
+          ),
+        });
+      } else {
+        setOrgFeedback({
+          kind: 'err',
+          text: t('Could not save organization settings.', 'تعذر حفظ إعدادات المؤسسة.'),
+        });
+      }
+    } finally {
+      setSavingOrg(false);
+    }
+  };
+
+  const handleLogoUpload = async (file: File | null) => {
+    if (!file) return;
+    setUploadingLogo(true);
+    setOrgFeedback(null);
+    try {
+      const fd = new FormData();
+      fd.append('logo', file);
+      fd.append('tenant_slug', tenant.slug);
+      const res = await authFetch('/v2/tenant-portal/logo', {
+        method: 'POST',
+        headers: { 'X-Tenant-Slug': tenant.slug },
+        body: fd,
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setOrgFeedback({ kind: 'err', text: data?.detail || t('Logo upload failed.', 'فشل رفع الشعار.') });
+        return;
+      }
+      setOrgLogoUrl(data.logo_url);
+      setTenant((prev) => ({
+        ...prev,
+        branding: {
+          ...(prev.branding || {
+            primary_color: orgPrimaryColor,
+            accent_color: orgAccentColor,
+            logo_initials: prev.name_en.slice(0, 2).toUpperCase(),
+          }),
+          logo_url: data.logo_url,
+        },
+      }));
+      setOrgFeedback({
+        kind: 'ok',
+        text: t('Organization logo uploaded and applied.', 'تم رفع وتطبيق شعار المؤسسة بنجاح.'),
+      });
+    } finally {
+      setUploadingLogo(false);
+    }
+  };
+
+  const roleModules = [
+    {
+      show: true,
+      href: isStandaloneTenantHost ? '/truck-portal' : `/${tenant.slug}/truck-portal`,
+      en: 'Driver & Fleet Dispatch',
+      ar: 'بوابة السائق وتشغيل الأسطول',
+    },
+    {
+      show: ['SHIPPER_ADMIN', 'BROKER_AGENT', 'SUPER_ADMIN', 'PLATFORM_OPS', 'CARRIER_ADMIN'].includes(roleLabel),
+      href: isStandaloneTenantHost ? '/shipper-portal' : `/${tenant.slug}/shipper-portal`,
+      en: 'Shipments & Orders',
+      ar: 'إدارة الشحنات والطلبات',
+    },
+    {
+      show: ['CUSTOMS_BROKER', 'BROKER_AGENT', 'SHIPPER_ADMIN', 'CARRIER_ADMIN', 'SUPER_ADMIN', 'PLATFORM_OPS'].includes(roleLabel),
+      href: isStandaloneTenantHost ? '/customs-portal' : `/${tenant.slug}/customs-portal`,
+      en: 'Customs Clearance',
+      ar: 'التخليص الجمركي',
+    },
+    {
+      show: ['NGO_ADMIN', 'NGO_LOGISTICS_OFFICER', 'SUPER_ADMIN', 'PLATFORM_OPS'].includes(roleLabel),
+      href: isStandaloneTenantHost ? '/ngo-portal' : `/${tenant.slug}/ngo-portal`,
+      en: 'UN / NGO Humanitarian',
+      ar: 'العمليات الإغاثية والمنظمات',
+    },
+  ].filter((m) => m.show);
+
+  const tenantTypeUpper = String(tenant.tenant_type || user?.tenant_type || 'CARRIER').toUpperCase();
+  const isCarrierIdentity =
+    tenantTypeUpper === 'CARRIER' || roleLabel === 'CARRIER_ADMIN' || roleLabel === 'DRIVER';
+  const isCustomsIdentity =
+    tenantTypeUpper === 'CUSTOMS_BROKER' || roleLabel === 'CUSTOMS_BROKER';
+
+  return (
+    <TenantStandaloneShell tenant={tenant} activeNav="portal" supportPhone={orgPhone}>
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+        {/* Role-Classified Operations Header */}
+        <section
+          className="lightable-card rounded-3xl p-6 sm:p-8 border space-y-5"
+          style={{ borderColor: `${primaryColor}45` }}
+        >
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+                <span
+                  className="px-2.5 py-1 rounded-lg font-bold text-slate-950"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  {roleLabel}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
+                  <Database className="w-3.5 h-3.5" />
+                  <span>{dbNameDisplay}</span>
+                </span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold flex items-center gap-2.5">
+                <LayoutDashboard className="w-6 h-6 shrink-0" style={{ color: primaryColor }} />
+                <span>{t(`${tenant.name_en} — Operations Suite`, `${tenant.name_ar} — مركز الإدارة والتشغيل`)}</span>
+              </h1>
+              <p className="text-xs sm:text-sm theme-muted">
+                {t(
+                  'Complete sovereign tenant control suite: Fleet & Media Control Panel, Users & Drivers Management, Client Requests/ePOD/سند Operations, Live Chat, and Brand Settings.',
+                  'منظومة التشغيل المؤسسية الكاملة: لوحة التحكم بالشاحنات والوسائط، إدارة المستخدمين والسائقين، طلبات العملاء والسندات (ePOD)، التواصل التشغيلي، وإعدادات الهوية.'
+                )}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openAddTruckOrUpgrade}
+                className="px-4 py-2 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition-opacity"
+                style={{ backgroundColor: primaryColor }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{t('Register Truck', 'تسجيل شاحنة')}</span>
+              </button>
+              <Link
+                href={isStandaloneTenantHost ? '/client-portal' : `/${tenant.slug}/client-portal`}
+                className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 transition-colors"
+              >
+                {t('Client Portal', 'بوابة العملاء')}
+              </Link>
+              <a
+                href="https://trucker-ye.online/market"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-amber-500/20 transition-colors"
+              >
+                <span>{t('Public Exchange', 'السوق العام')}</span>
+                <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+            </div>
+          </div>
+
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="font-mono text-2xl font-extrabold" style={{ color: primaryColor }}>
+                {activeTrucks.length}
+              </div>
+              <div className="text-xs theme-muted">{t('Active Fleet Units', 'شاحنات الأسطول النشطة')}</div>
+            </div>
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="font-mono text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
+                {tenantUsers.length}
+              </div>
+              <div className="text-xs theme-muted">{t('Tenant Users & Drivers', 'المستخدمون والسائقون')}</div>
+            </div>
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="font-mono text-2xl font-extrabold text-sky-600 dark:text-sky-400">
+                {clientRequests.length}
+              </div>
+              <div className="text-xs theme-muted">{t('Client Portal Requests', 'طلبات بوابة العملاء')}</div>
+            </div>
+            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
+              <div className="font-mono text-sm font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pt-1">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>{dbRouting?.last_health_status || 'HEALTHY'}</span>
+              </div>
+              <div className="text-xs theme-muted mt-1">{t('Isolated PG Status', 'حالة القاعدة المعزولة')}</div>
+            </div>
+          </div>
+
+          {/* Unified Tenant Admin Panel Section Navigation (?section=...) */}
+          <div className="flex flex-wrap gap-2">
+            {(
+              [
+                { id: 'OVERVIEW', icon: LayoutDashboard, en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
+                { id: 'FLEET', icon: Truck, en: `Fleet (${trucks.length})`, ar: `الأسطول (${trucks.length})` },
+                { id: 'USERS', icon: Users, en: `Users & Drivers (${tenantUsers.length})`, ar: `المستخدمون والسائقون (${tenantUsers.length})` },
+                { id: 'OPERATIONS', icon: ClipboardList, en: `Operations & سند`, ar: `الطلبات والشحنات والسندات` },
+                {
+                  id: 'TENDERS',
+                  icon: Gavel,
+                  en: isCarrierIdentity
+                    ? `Tenders & Bids (${certifiedTrucksCount}/5)`
+                    : isCustomsIdentity
+                      ? 'Tender Shipments'
+                      : 'Tendering & Convoys',
+                  ar: isCarrierIdentity
+                    ? `المناقصات والعطاءات (${certifiedTrucksCount}/5)`
+                    : isCustomsIdentity
+                      ? 'شحنات المناقصات'
+                      : 'المناقصات والقوافل',
+                },
+                {
+                  id: 'PROCUREMENT',
+                  icon: Package,
+                  en: isCarrierIdentity
+                    ? 'RFQs & Transport Orders'
+                    : isCustomsIdentity
+                      ? 'Customs & 3PL RFQs'
+                      : 'Procurement (PR→PO→GRN)',
+                  ar: isCarrierIdentity
+                    ? 'طلبات العروض وأوامر النقل'
+                    : isCustomsIdentity
+                      ? 'عروض التخليص و3PL'
+                      : 'المشتريات وسلسلة الإمداد',
+                },
+                { id: 'KYB', icon: FileCheck2, en: 'KYB & Legal Docs', ar: 'التوثيق القانوني والتراخيص' },
+                { id: 'CHAT', icon: MessageSquare, en: 'Operational Chat', ar: 'التواصل التشغيلي' },
+                { id: 'BRANDING', icon: Settings, en: 'Organization & Branding', ar: 'المؤسسة والهوية' },
+              ] as const
+            ).map((tab) => {
+              const Icon = tab.icon;
+              const active = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => selectTab(tab.id)}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors border ${
+                    active
+                      ? 'text-slate-950 border-transparent'
+                      : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
+                  }`}
+                  style={active ? { backgroundColor: primaryColor } : undefined}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(tab.en, tab.ar)}</span>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* ===================================================================== */}
+        {/* SECTION 0: EXECUTIVE OVERVIEW, ISOLATED DB, QUOTA & KYB STATUS */}
+        {/* ===================================================================== */}
+        {activeTab === 'OVERVIEW' && (
+          <section className="space-y-6">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+              {/* Isolated PG DB & Subdomain Status */}
+              <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400 inline-flex items-center gap-1.5">
+                    <Database className="w-4 h-4" />
+                    <span>{t('SOVEREIGN TENANT DB', 'قاعدة البيانات المعزولة')}</span>
+                  </span>
+                  <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-400 text-[11px] font-mono font-bold">
+                    {dbRouting?.last_health_status || 'HEALTHY'}
+                  </span>
+                </div>
+                <div className="font-mono text-sm font-extrabold break-all" dir="ltr">
+                  {dbNameDisplay}
+                </div>
+                <div className="text-xs theme-muted">
+                  {t(
+                    `Dedicated PostgreSQL isolation for ${tenant.name_en} on ${subdomainOrigin}.`,
+                    `عزل كامل لقاعدة البيانات لمؤسسة ${tenant.name_ar} على النطاق المستقل ${subdomainOrigin}.`
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectTab('BRANDING')}
+                  className="text-xs font-extrabold text-amber-600 dark:text-amber-400 hover:underline cursor-pointer"
+                >
+                  {t('Manage Organization & Branding →', 'إدارة المؤسسة والهوية البصرية ←')}
+                </button>
+              </div>
+
+              {/* Plan Tier, 1-Truck Cap & UN/NGO Readiness */}
+              <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400 inline-flex items-center gap-1.5">
+                    <Truck className="w-4 h-4" />
+                    <span>{t(truckQuota.tierNameEn, truckQuota.tierNameAr)}</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
+                      isTruckQuotaReached
+                        ? 'bg-rose-500/15 border-rose-500/40 text-rose-500'
+                        : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
+                    }`}
+                  >
+                    {truckQuota.maxActiveTrucks === -1
+                      ? `${activeTrucks.length} / ∞`
+                      : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
+                  </span>
+                </div>
+                <div className="text-xs font-bold">
+                  {truckQuota.isFreeTier && isTruckQuotaReached
+                    ? t(
+                        `Free Tier Limit Reached (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — Upgrade required for Truck #2.`,
+                        `تم استنفاد حصة الباقة المجانية (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — الترقية مطلوبة لإضافة الشاحنة 2.`
+                      )
+                    : t(
+                        `Active Fleet: ${activeTrucks.length} · UN/NGO Tender Readiness: ${certifiedTrucksCount} / 5 certified trucks (${unNgoProgressPct}%).`,
+                        `الأسطول النشط: ${activeTrucks.length} · جاهزية مناقصات المنظمات: ${certifiedTrucksCount} / 5 شاحنات معتمدة (${unNgoProgressPct}%).`
+                      )}
+                </div>
+                <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-subtle)]">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${unNgoProgressPct}%`, backgroundColor: primaryColor }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => selectTab('FLEET')}
+                    className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 cursor-pointer"
+                  >
+                    {t('Open Fleet Panel', 'فتح لوحة الأسطول')}
+                  </button>
+                  {truckQuota.isFreeTier && (
+                    <button
+                      type="button"
+                      onClick={() => setShowUpgradeModal(true)}
+                      className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                    >
+                      {t('Upgrade Plan', 'ترقية الباقة')}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* KYB Official Verification Stamp Status */}
+              <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono font-bold text-sky-600 dark:text-sky-400 inline-flex items-center gap-1.5">
+                    <FileCheck2 className="w-4 h-4" />
+                    <span>{t('KYB & OFFICIAL LICENSES', 'التوثيق القانوني والتراخيص')}</span>
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
+                      isTenantKybApproved(tenant)
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                        : 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {isTenantKybApproved(tenant)
+                      ? t('Approved', 'معتمد رسمياً')
+                      : t('Pending Verification', 'قيد المراجعة والتوثيق')}
+                  </span>
+                </div>
+                <p className="text-xs theme-muted">
+                  {isTenantKybApproved(tenant)
+                    ? t(
+                        'Your organization carries the official Platform Approved stamp across your subdomain and public marketplace listings.',
+                        'مؤسستك تحمل ختم الاعتماد الرسمي على نطاقك المستقل وعروض السوق العام.'
+                      )
+                    : t(
+                        'Upload your commercial registration, tax card, and transport licenses and submit for Platform Admin approval to unlock the official Approved stamp.',
+                        'ارفع السجل التجاري والبطاقة الضريبية وتراخيص النقل وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
+                      )}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => selectTab('KYB')}
+                  className="px-3.5 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 text-xs font-extrabold cursor-pointer"
+                >
+                  {t('Open KYB Document Checklist →', 'افتح قائمة مستندات التوثيق ←')}
+                </button>
+              </div>
+            </div>
+
+            {/* Unified Workspace Quick-Launch Grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {(
+                [
+                  {
+                    id: 'FLEET',
+                    icon: Truck,
+                    titleEn: 'Fleet & Truck Control Panel',
+                    titleAr: 'الأسطول ولوحة التحكم بالشاحنات',
+                    descEn: `${activeTrucks.length} active truck(s) · specs, photos, pricing, archive & market toggle`,
+                    descAr: `${activeTrucks.length} شاحنة نشطة · المواصفات، الصور، التسعير، الأرشفة ونشر السوق`,
+                  },
+                  {
+                    id: 'USERS',
+                    icon: Users,
+                    titleEn: 'Users, Drivers & Roles',
+                    titleAr: 'المستخدمون والسائقون والصلاحيات',
+                    descEn: `${tenantUsers.length} account(s) · roles, truck assignment & password reset`,
+                    descAr: `${tenantUsers.length} حساب · الأدوار، ربط الشاحنات وإعادة تعيين كلمات المرور`,
+                  },
+                  {
+                    id: 'TENDERS',
+                    icon: Gavel,
+                    titleEn: isCarrierIdentity ? 'Tenders & Qualified Bids' : 'Tendering & Convoys',
+                    titleAr: isCarrierIdentity ? 'المناقصات وتقديم العطاءات' : 'المناقصات والقوافل',
+                    descEn: `${certifiedTrucksCount}/5 certified trucks · UN/NGO & commercial tenders`,
+                    descAr: `${certifiedTrucksCount}/5 شاحنات معتمدة · مناقصات المنظمات والشركات`,
+                  },
+                  {
+                    id: 'PROCUREMENT',
+                    icon: Package,
+                    titleEn: isCarrierIdentity ? 'RFQs & Transport Orders' : 'Procurement (PR→PO→GRN)',
+                    titleAr: isCarrierIdentity ? 'طلبات العروض وأوامر النقل' : 'المشتريات وسلسلة الإمداد',
+                    descEn: 'Role-scoped RFQs, multi-currency quotes, POs, customs & سند',
+                    descAr: 'عروض الأسعار متعددة العملات، أوامر الشراء، التخليص والسندات',
+                  },
+                  {
+                    id: 'OPERATIONS',
+                    icon: ClipboardList,
+                    titleEn: 'Client Requests, ePOD & سند',
+                    titleAr: 'طلبات العملاء و ePOD والسندات',
+                    descEn: `${clientRequests.length} client request(s) · ${shipments.length} active shipment(s)`,
+                    descAr: `${clientRequests.length} طلب عملاء · ${shipments.length} شحنة نشطة`,
+                  },
+                  {
+                    id: 'KYB',
+                    icon: FileCheck2,
+                    titleEn: 'Legal & KYB Dossier',
+                    titleAr: 'التوثيق القانوني والتراخيص',
+                    descEn: isTenantKybApproved(tenant) ? 'Status: Approved' : 'Status: Pending Verification',
+                    descAr: isTenantKybApproved(tenant) ? 'الحالة: معتمد رسمياً' : 'الحالة: قيد المراجعة والتوثيق',
+                  },
+                  {
+                    id: 'CHAT',
+                    icon: MessageSquare,
+                    titleEn: 'Operational Chat Hub',
+                    titleAr: 'التواصل التشغيلي المباشر',
+                    descEn: 'Dispatch messaging with drivers, clients & support',
+                    descAr: 'المراسلات التشغيلية مع السائقين والعملاء والدعم',
+                  },
+                  {
+                    id: 'BRANDING',
+                    icon: Palette,
+                    titleEn: 'Organization & Branding',
+                    titleAr: 'المؤسسة والهوية البصرية',
+                    descEn: 'AR/EN profile, logo upload, contacts & 3-mode theme',
+                    descAr: 'الاسم العربي والإنجليزي، الشعار، التواصل والثيمات الـ3',
+                  },
+                ] as const
+              ).map((card) => {
+                const Icon = card.icon;
+                return (
+                  <button
+                    key={card.id}
+                    type="button"
+                    onClick={() => selectTab(card.id)}
+                    className="lightable-card rounded-2xl p-4 border border-[var(--border-subtle)] hover:border-amber-500/60 text-start space-y-2 cursor-pointer transition-colors"
+                  >
+                    <div className="flex items-center gap-2 font-extrabold text-sm">
+                      <Icon className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
+                      <span>{t(card.titleEn, card.titleAr)}</span>
+                    </div>
+                    <p className="text-xs theme-muted leading-relaxed">
+                      {t(card.descEn, card.descAr)}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 1: FLEET & FULL TRUCK CONTROL PANEL */}
+        {/* ===================================================================== */}
+        {activeTab === 'FLEET' && (
+          <section className="space-y-5">
+            {/* Free-Tier 1-Truck Quota Banner */}
+            {truckQuota.isFreeTier && (
+              <div
+                className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                  isTruckQuotaReached
+                    ? 'border-amber-500/50 bg-amber-500/10'
+                    : 'lightable-card border-[var(--border-subtle)]'
+                }`}
+              >
+                <div className="space-y-1 text-xs">
+                  <div className="font-extrabold text-sm text-amber-700 dark:text-amber-400">
+                    {isTruckQuotaReached
+                      ? t(
+                          `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Free Truck Used — Upgrade Required for Truck #2`,
+                          `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة مجانية مستخدمة — الترقية مطلوبة لإضافة الشاحنة 2`
+                        )
+                      : t(
+                          `Free Plan Fleet Quota: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Active Truck Included`,
+                          `حد الباقة المجانية: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة نشطة مجاناً`
+                        )}
+                  </div>
+                  <p className="theme-muted">
+                    {t(
+                      'Free tier includes 1 active truck; upgrade to Fleet Pro to add truck #2 and scale toward 5+ certified trucks for UN/NGO tenders.',
+                      'الباقة المجانية تشمل شاحنة نشطة واحدة فقط؛ قم بالترقية لإضافة الشاحنة 2 والتوسع نحو 5+ شاحنات معتمدة لمناقصات المنظمات.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowUpgradeModal(true)}
+                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  {t('Upgrade for Truck #2+', 'الترقية لإضافة شاحنة 2+')}
+                </button>
+              </div>
+            )}
+
+            {/* UN/NGO >= 5 Certified Trucks Eligibility Meter */}
+            <div className="lightable-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-xs font-extrabold flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                  <span>{t('UN / NGO Humanitarian Tender Eligibility (>= 5 Certified Trucks)', 'أهلية مناقصات الأمم المتحدة والمنظمات (5 شاحنات معتمدة فأكثر)')}</span>
+                </div>
+                <p className="text-xs theme-muted">
+                  {certifiedTrucksCount >= 5
+                    ? t('Eligible for multi-lot humanitarian tenders & aid convoys.', 'مؤهل للمشاركة في مناقصات الإغاثة والقوافل متعددة الدفعات.')
+                    : t(
+                        `${certifiedTrucksCount} of 5 certified trucks ready. Add ${5 - certifiedTrucksCount} more verified units to unlock UN/NGO tender bidding.`,
+                        `${certifiedTrucksCount} من أصل 5 شاحنات معتمدة جاهزة. أضف ${5 - certifiedTrucksCount} شاحنة إضافية لفتح التقديم في مناقصات المنظمات.`
+                      )}
+                </p>
+              </div>
+              <div className="w-full sm:w-56 shrink-0 space-y-1">
+                <div className="flex justify-between text-[11px] font-mono font-bold">
+                  <span>{certifiedTrucksCount} / 5</span>
+                  <span>{unNgoProgressPct}%</span>
+                </div>
+                <div className="h-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all"
+                    style={{ width: `${unNgoProgressPct}%`, backgroundColor: certifiedTrucksCount >= 5 ? '#10b981' : primaryColor }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {fleetFeedback && (
+              <div
+                className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
+                  fleetFeedback.kind === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{fleetFeedback.text}</span>
+              </div>
+            )}
+
+            <div className="lightable-card rounded-3xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-extrabold">{t('Fleet Units & Truck Control Panel', 'شاحنات الأسطول ولوحة التحكم الكاملة')}</h2>
+                  <p className="text-xs theme-muted">
+                    {t(
+                      'Open any unit’s Control Panel to amend name/plate/VIN/specs/pricing, upload photos/docs, archive/restore, or safely delete.',
+                      'افتح لوحة التحكم لأي شاحنة لتعديل الاسم واللوحة والشاصي والمواصفات والتسعير ورفع الصور والوثائق والأرشفة أو الحذف المحمي.'
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={openAddTruckOrUpgrade}
+                  className="px-4 py-2.5 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{t('Register New Truck', 'تسجيل شاحنة جديدة')}</span>
+                </button>
+              </div>
+
+              {trucks.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] p-6 text-xs theme-muted">
+                  {t('No trucks registered in this isolated database yet.', 'لا توجد شاحنات مسجلة في هذه القاعدة المعزولة بعد.')}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {trucks.map((tr) => (
+                    <div
+                      key={tr.id}
+                      className={`rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+                        tr.archived ? 'opacity-70' : ''
+                      }`}
+                    >
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-extrabold" style={{ color: primaryColor }} dir="ltr">
+                            {tr.plate}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-400">
+                            {tr.status}
+                          </span>
+                          {tr.archived && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 inline-flex items-center gap-1">
+                              <Archive className="w-3 h-3" />
+                              {t('Archived', 'مؤرشفة')}
+                            </span>
+                          )}
+                          {tr.gcc_cross_border_approved && (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-500/15 text-sky-700 dark:text-sky-400">
+                              {t('GCC Approved', 'معتمد للخليج')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="font-extrabold text-sm">{tr.model}</div>
+                        <div className="text-xs theme-muted">
+                          {tr.type} · {((tr.payloadKg || 28000) / 1000).toFixed(1)} {t('Tons', 'طن')} ·{' '}
+                          <span className="font-mono text-amber-600 dark:text-amber-400" dir="ltr">
+                            {formatMoney(tr.rate || 45000)}
+                          </span>
+                          {tr.richProfile?.vin_or_chassis ? ` · VIN: ${tr.richProfile.vin_or_chassis}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedTruck(tr)}
+                          className="px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20 cursor-pointer transition-colors"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5" />
+                          <span>{t('Control Panel', 'لوحة التحكم')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={togglingId === tr.id}
+                          onClick={() => handleToggleMarketPublish(tr)}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors border ${
+                            tr.is_public_listed
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
+                              : 'theme-input hover:border-amber-500/60'
+                          }`}
+                        >
+                          {togglingId === tr.id
+                            ? '...'
+                            : tr.is_public_listed
+                              ? t('Listed on Market ✓', 'منشور بالسوق ✓')
+                              : t('Publish to Market', 'نشر بالسوق العام')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 2: USERS, DRIVERS & ROLES CONTROL PANEL */}
+        {/* ===================================================================== */}
+        {activeTab === 'USERS' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 lightable-card rounded-3xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-lg font-extrabold flex items-center gap-2">
+                  <Users className="w-5 h-5" style={{ color: primaryColor }} />
+                  <span>{t('Tenant Users & Drivers', 'مستخدمو وسائقو المؤسسة')}</span>
+                </h2>
+                <span className="font-mono text-xs theme-muted">{tenantUsers.length}</span>
+              </div>
+
+              {userFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-bold border ${
+                    userFeedback.kind === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {userFeedback.text}
+                </div>
+              )}
+
+              <div className="space-y-3">
+                {tenantUsers.map((tu) => {
+                  const isSelf = Boolean(user && user.email.toLowerCase() === tu.email.toLowerCase());
+                  return (
+                    <div
+                      key={tu.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3 text-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <div className="font-extrabold text-sm flex items-center gap-2">
+                            <span>{t(tu.full_name_en, tu.full_name_ar)}</span>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                tu.is_active
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {tu.is_active ? t('Active', 'نشط') : t('Suspended', 'موقوف')}
+                            </span>
+                          </div>
+                          <div className="font-mono theme-muted mt-0.5" dir="ltr">
+                            {tu.email} · {tu.phone}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <select
+                            aria-label={t('Role', 'الدور')}
+                            value={tu.role}
+                            disabled={userBusy === tu.id || isSelf}
+                            onChange={(e) => handleUpdateUser(tu, { role: e.target.value })}
+                            className="theme-input rounded-lg px-2 py-1 text-[11px] font-bold"
+                          >
+                            {TENANT_ROLE_OPTIONS.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {t(opt.en, opt.ar)}
+                              </option>
+                            ))}
+                          </select>
+
+                          <select
+                            aria-label={t('Assigned Truck', 'الشاحنة المخصصة')}
+                            value={tu.assigned_truck_plate || ''}
+                            disabled={userBusy === tu.id}
+                            onChange={(e) => handleUpdateUser(tu, { assigned_truck_plate: e.target.value })}
+                            className="theme-input rounded-lg px-2 py-1 text-[11px] font-mono"
+                          >
+                            <option value="">{t('No Truck', 'بدون شاحنة')}</option>
+                            {trucks.map((tr) => (
+                              <option key={tr.id} value={tr.plate}>
+                                {tr.plate} — {tr.model}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setResetPwUserId(resetPwUserId === tu.id ? null : tu.id);
+                            setResetPwDraft('');
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                          <span>{t('Reset Password', 'إعادة تعيين كلمة المرور')}</span>
+                        </button>
+
+                        {!isSelf && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={userBusy === tu.id}
+                              onClick={() => handleUpdateUser(tu, { is_active: !tu.is_active })}
+                              className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
+                            >
+                              {tu.is_active ? (
+                                <>
+                                  <UserX className="w-3.5 h-3.5 text-amber-500" />
+                                  <span>{t('Suspend', 'إيقاف')}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                                  <span>{t('Activate', 'تفعيل')}</span>
+                                </>
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={userBusy === tu.id}
+                              onClick={() => handleDeleteUser(tu)}
+                              className="px-2.5 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>{t('Delete', 'حذف')}</span>
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {resetPwUserId === tu.id && (
+                        <div className="flex flex-wrap gap-2 pt-2">
+                          <input
+                            type="password"
+                            minLength={8}
+                            value={resetPwDraft}
+                            onChange={(e) => setResetPwDraft(e.target.value)}
+                            placeholder={t('New password (min 8 chars)', 'كلمة المرور الجديدة (8 أحرف فأكثر)')}
+                            className="theme-input flex-1 rounded-lg px-3 py-1.5 text-xs"
+                          />
+                          <button
+                            type="button"
+                            disabled={resetPwDraft.length < 8 || userBusy === tu.id}
+                            onClick={() => handleUpdateUser(tu, { new_password: resetPwDraft })}
+                            className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-50"
+                          >
+                            {t('Save Password', 'حفظ كلمة المرور')}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Add New User / Driver Form */}
+            <form onSubmit={handleCreateUser} className="lg:col-span-5 lightable-card rounded-3xl p-6 space-y-4">
+              <h3 className="text-base font-extrabold flex items-center gap-2">
+                <UserPlus className="w-4 h-4" style={{ color: primaryColor }} />
+                <span>{t('Add Tenant User or Driver', 'إضافة مستخدم أو سائق جديد')}</span>
+              </h3>
+              <div className="space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">{t('Full Name (Arabic) *', 'الاسم الكامل (بالعربية) *')}</label>
+                  <input
+                    required
+                    value={newUserNameAr}
+                    onChange={(e) => setNewUserNameAr(e.target.value)}
+                    placeholder="سالم محمد العولقي"
+                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Full Name (English)', 'الاسم الكامل (بالإنجليزية)')}</label>
+                  <input
+                    value={newUserNameEn}
+                    onChange={(e) => setNewUserNameEn(e.target.value)}
+                    placeholder="Salem Al-Awlaqi"
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Email *', 'البريد الإلكتروني *')}</label>
+                  <input
+                    required
+                    type="email"
+                    value={newUserEmail}
+                    onChange={(e) => setNewUserEmail(e.target.value)}
+                    placeholder={`driver@${tenant.slug}.trucker-ye.online`}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('WhatsApp / Phone *', 'الهاتف / واتساب *')}</label>
+                  <input
+                    required
+                    value={newUserPhone}
+                    onChange={(e) => setNewUserPhone(e.target.value)}
+                    placeholder="+96777xxxxxxx"
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold block mb-1">{t('Role *', 'الدور الوظيفي *')}</label>
+                    <select
+                      value={newUserRole}
+                      onChange={(e) => setNewUserRole(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2 text-xs font-bold"
+                    >
+                      {TENANT_ROLE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {t(opt.en, opt.ar)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">{t('Assign Truck (Optional)', 'تخصيص شاحنة (اختياري)')}</label>
+                    <select
+                      value={newUserTruckPlate}
+                      onChange={(e) => setNewUserTruckPlate(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+                    >
+                      <option value="">{t('None', 'بدون')}</option>
+                      {trucks.map((tr) => (
+                        <option key={tr.id} value={tr.plate}>
+                          {tr.plate}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Initial Password (min 8 chars) *', 'كلمة المرور الأولية (8 أحرف+) *')}</label>
+                  <input
+                    required
+                    type="password"
+                    minLength={8}
+                    value={newUserPassword}
+                    onChange={(e) => setNewUserPassword(e.target.value)}
+                    placeholder="••••••••••••"
+                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+              <button
+                type="submit"
+                disabled={userBusy === 'create'}
+                className="w-full py-2.5 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: primaryColor }}
+              >
+                {userBusy === 'create'
+                  ? t('Creating Account...', 'جاري إنشاء الحساب...')
+                  : t('Create Tenant User / Driver', 'إنشاء حساب المستخدم / السائق')}
+              </button>
+            </form>
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 3: CLIENT REQUESTS, SHIPMENTS, ePOD & سند VOUCHERS */}
+        {/* ===================================================================== */}
+        {activeTab === 'OPERATIONS' && (
+          <section className="space-y-6">
+            {opsFeedback && (
+              <div className="p-3.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-xs font-bold">
+                {opsFeedback.text}
+              </div>
+            )}
+
+            {/* Incoming Client Portal Requests */}
+            <div className="lightable-card rounded-3xl p-6 space-y-4">
+              <h2 className="text-lg font-extrabold flex items-center gap-2">
+                <Inbox className="w-5 h-5" style={{ color: primaryColor }} />
+                <span>{t('Client Portal Shipment Requests', 'طلبات بوابة العملاء المباشرة')}</span>
+              </h2>
+              {clientRequests.length === 0 ? (
+                <div className="rounded-2xl border border-[var(--border-subtle)] p-6 text-xs theme-muted">
+                  {t(
+                    'No client requests yet. Clients can submit direct requests via your standalone Client Portal.',
+                    'لا توجد طلبات عملاء بعد. يمكن لعملائك إرسال الطلبات مباشرة عبر بوابة العملاء المستقلة.'
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {clientRequests.map((reqItem) => (
+                    <div
+                      key={reqItem.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono font-extrabold" style={{ color: primaryColor }} dir="ltr">
+                            {reqItem.reference_code}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400">
+                            {reqItem.status}
+                          </span>
+                        </div>
+                        <div className="font-bold text-sm">
+                          {reqItem.client_name} · {reqItem.client_company}
+                        </div>
+                        <div className="theme-muted">{reqItem.notes}</div>
+                        <div className="font-mono theme-muted" dir="ltr">
+                          {reqItem.phone} · {reqItem.volume}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'QUOTED')}
+                          className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400 font-bold cursor-pointer"
+                        >
+                          {t('Send Quote', 'إرسال عرض سعر')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'CONVERTED')}
+                          className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold cursor-pointer"
+                        >
+                          {t('Accept & Dispatch', 'قبول وتشغيل')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'DECLINED')}
+                          className="px-3 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
+                        >
+                          {t('Decline', 'رفض')}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Record سند / ePOD Verification Proof */}
+            <form onSubmit={handleRecordEpod} className="lightable-card rounded-3xl p-6 space-y-4">
+              <h2 className="text-lg font-extrabold flex items-center gap-2">
+                <FileCheck2 className="w-5 h-5 text-emerald-500" />
+                <span>{t('Record Official سند Voucher / ePOD Delivery Proof', 'توثيق سند رسمي / إثبات تسليم إلكتروني (ePOD)')}</span>
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                <input
+                  required
+                  value={epodRef}
+                  onChange={(e) => setEpodRef(e.target.value)}
+                  placeholder={t('Shipment Ref (TRK-...)', 'مرجع الشحنة')}
+                  dir="ltr"
+                  className="theme-input rounded-xl px-3 py-2.5 font-mono"
+                />
+                <input
+                  value={epodVoucherNo}
+                  onChange={(e) => setEpodVoucherNo(e.target.value)}
+                  placeholder={t('سند Voucher No.', 'رقم السند الرسمي')}
+                  dir="ltr"
+                  className="theme-input rounded-xl px-3 py-2.5 font-mono"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={epodAmountUsd}
+                  onChange={(e) => setEpodAmountUsd(e.target.value)}
+                  placeholder={t('Voucher Amount (USD)', 'مبلغ السند (دولار)')}
+                  dir="ltr"
+                  className="theme-input rounded-xl px-3 py-2.5 font-mono"
+                />
+                <input
+                  value={epodNote}
+                  onChange={(e) => setEpodNote(e.target.value)}
+                  placeholder={t('Customs / Delivery Proof Note', 'ملاحظة التخليص أو التسليم')}
+                  className="theme-input rounded-xl px-3 py-2.5"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={epodBusy}
+                className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+              >
+                {epodBusy ? t('Recording...', 'جاري التوثيق...') : t('Save سند / ePOD Proof', 'حفظ وتوثيق السند / ePOD')}
+              </button>
+            </form>
+
+            {/* Role-Classified Operations Modules */}
+            <div className="lightable-card rounded-3xl p-6 space-y-4">
+              <h2 className="text-lg font-extrabold flex items-center gap-2">
+                <Package className="w-5 h-5" style={{ color: primaryColor }} />
+                <span>{t('Role-Classified Portals & Active Shipments', 'بوابات الدور والشحنات النشطة')}</span>
+              </h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                {roleModules.map((mod) => (
+                  <Link
+                    key={mod.href}
+                    href={mod.href}
+                    prefetch={false}
+                    className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex items-center justify-between hover:border-amber-500/60 transition-colors"
+                  >
+                    <span className="font-bold text-xs">{t(mod.en, mod.ar)}</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-amber-500" />
+                  </Link>
+                ))}
+              </div>
+              {shipments.length > 0 && (
+                <div className="space-y-2.5 pt-2">
+                  {shipments.map((sh) => (
+                    <div
+                      key={sh.id}
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex items-center justify-between gap-4 text-xs"
+                    >
+                      <div>
+                        <div className="font-mono font-bold text-amber-600 dark:text-amber-400" dir="ltr">
+                          {sh.ref} · {sh.status}
+                        </div>
+                        <div className="font-bold text-sm">{t(sh.titleEn, sh.titleAr)}</div>
+                        <div className="theme-muted">{t(sh.route, sh.routeAr || sh.route)}</div>
+                      </div>
+                      <div className="font-mono font-extrabold text-emerald-600 dark:text-emerald-400" dir="ltr">
+                        {formatMoney(sh.rate)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 2A: INTEGRATED TENANT TENDERING & MULTI-LOT CONVOYS */}
+        {/* ===================================================================== */}
+        {activeTab === 'TENDERS' && (
+          <section className="space-y-4">
+            <TendersPortalConsole
+              tenantSlug={tenant.slug}
+              embedded
+              onSwitchToProcurement={() => selectTab('PROCUREMENT')}
+            />
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 2B: INTEGRATED TENANT PROCUREMENT & SUPPLY CHAIN */}
+        {/* ===================================================================== */}
+        {activeTab === 'PROCUREMENT' && (
+          <section className="space-y-4">
+            <ProcurementSupplyChainConsole
+              tenantSlug={tenant.slug}
+              embedded
+              onSwitchToTenders={() => selectTab('TENDERS')}
+            />
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 4: LEGAL & OFFICIAL KYB VERIFICATION */}
+        {/* ===================================================================== */}
+        {activeTab === 'KYB' && (
+          <TenantKybVerificationPanel
+            tenant={tenant}
+            initialDossier={initialKybDossier}
+            onDossierUpdated={(updatedDossier) => {
+              setTenant((prev) => ({
+                ...prev,
+                kyb_status: updatedDossier.kyb_status,
+                kyc_verified: updatedDossier.kyb_status === 'APPROVED',
+                kyb_dossier: updatedDossier,
+              }));
+            }}
+          />
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 5: OPERATIONAL CHAT HUB */}
+        {/* ===================================================================== */}
+        {activeTab === 'CHAT' && (
+          <section className="space-y-4">
+            <OperationCommunicationHub
+              operationId={`tenant-${tenant.slug}`}
+              operationRef={tenant.slug.toUpperCase()}
+              routeLabel={t(`${tenant.name_en} Dispatch Channel`, `غرفة عمليات ${tenant.name_ar}`)}
+              partnerPhone={orgPhone}
+              partnerEmail={orgEmail}
+            />
+          </section>
+        )}
+
+        {/* ===================================================================== */}
+        {/* TAB 5: ORGANIZATION & BRANDING CONTROL PANEL */}
+        {/* ===================================================================== */}
+        {activeTab === 'BRANDING' && (
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form onSubmit={handleSaveOrganization} className="lg:col-span-8 lightable-card rounded-3xl p-6 space-y-5">
+              <h2 className="text-lg font-extrabold flex items-center gap-2">
+                <Palette className="w-5 h-5" style={{ color: primaryColor }} />
+                <span>{t('Organization Profile & Brand Identity', 'إعدادات المؤسسة والهوية البصرية')}</span>
+              </h2>
+
+              {orgFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-bold border ${
+                    orgFeedback.kind === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                  }`}
+                >
+                  {orgFeedback.text}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">{t('Company Name (Arabic)', 'اسم المؤسسة (بالعربية)')}</label>
+                  <input
+                    value={orgNameAr}
+                    onChange={(e) => setOrgNameAr(e.target.value)}
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Company Name (English)', 'اسم المؤسسة (بالإنجليزية)')}</label>
+                  <input
+                    value={orgNameEn}
+                    onChange={(e) => setOrgNameEn(e.target.value)}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Tagline (Arabic)', 'الشعار النصي (بالعربية)')}</label>
+                  <input
+                    value={orgTaglineAr}
+                    onChange={(e) => setOrgTaglineAr(e.target.value)}
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Tagline (English)', 'الشعار النصي (بالإنجليزية)')}</label>
+                  <input
+                    value={orgTaglineEn}
+                    onChange={(e) => setOrgTaglineEn(e.target.value)}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('WhatsApp / Dispatch Phone', 'رقم الواتساب والتشغيل')}</label>
+                  <input
+                    value={orgPhone}
+                    onChange={(e) => setOrgPhone(e.target.value)}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Contact Email', 'البريد الإلكتروني الرسمي')}</label>
+                  <input
+                    type="email"
+                    value={orgEmail}
+                    onChange={(e) => setOrgEmail(e.target.value)}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Corridors (Arabic, comma-separated)', 'الممرات وخطوط النقل (بالعربية)')}</label>
+                  <input
+                    value={orgCorridorsAr}
+                    onChange={(e) => setOrgCorridorsAr(e.target.value)}
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Corridors (English, comma-separated)', 'الممرات وخطوط النقل (بالإنجليزية)')}</label>
+                  <input
+                    value={orgCorridorsEn}
+                    onChange={(e) => setOrgCorridorsEn(e.target.value)}
+                    dir="ltr"
+                    className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div className="flex items-center gap-3">
+                  <div className="flex-1">
+                    <label className="font-semibold block mb-1">{t('Primary Brand Color', 'اللون الرئيسي')}</label>
+                    <input
+                      type="color"
+                      value={orgPrimaryColor}
+                      onChange={(e) => setOrgPrimaryColor(e.target.value)}
+                      className="h-10 w-full rounded-xl cursor-pointer border border-[var(--border-subtle)] bg-transparent"
+                    />
+                  </div>
+                  <div className="flex-1">
+                    <label className="font-semibold block mb-1">{t('Accent Color', 'اللون الثانوي')}</label>
+                    <input
+                      type="color"
+                      value={orgAccentColor}
+                      onChange={(e) => setOrgAccentColor(e.target.value)}
+                      className="h-10 w-full rounded-xl cursor-pointer border border-[var(--border-subtle)] bg-transparent"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">{t('Upload Organization Logo (PNG/JPG/WebP)', 'رفع شعار المؤسسة')}</label>
+                  <label className="theme-input w-full rounded-xl px-3.5 py-2.5 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer hover:border-amber-500/60">
+                    <Upload className="w-4 h-4 text-amber-500" />
+                    <span>{uploadingLogo ? t('Uploading...', 'جاري الرفع...') : t('Choose Logo Image', 'اختر صورة الشعار')}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={(e) => handleLogoUpload(e.target.files?.[0] || null)}
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={savingOrg}
+                className="px-6 py-3 rounded-xl text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: primaryColor }}
+              >
+                <Save className="w-4 h-4" />
+                <span>{savingOrg ? t('Saving...', 'جاري الحفظ...') : t('Save Organization Profile', 'حفظ إعدادات المؤسسة')}</span>
+              </button>
+            </form>
+
+            {/* Right Column: Theme Engine Sync & Isolated DB Status */}
+            <aside className="lg:col-span-4 space-y-4 text-xs">
+              <div className="lightable-card rounded-3xl p-5 space-y-3">
+                <div className="font-extrabold text-sm">{t('3-Mode Theme Switcher (Synced across .trucker-ye.online)', 'محرك السمات الثلاثي (متزامن عبر النطاقات)')}</div>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'dark', icon: Moon, en: 'Dark', ar: 'داكن' },
+                      { id: 'light', icon: Sun, en: 'Light', ar: 'فاتح' },
+                      { id: 'desert', icon: Sparkles, en: 'Desert', ar: 'صحراوي' },
+                    ] as const
+                  ).map((opt) => {
+                    const Icon = opt.icon;
+                    const active = theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setTheme(opt.id)}
+                        className={`py-2.5 px-2 rounded-xl font-bold inline-flex flex-col items-center gap-1 border cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-500 text-slate-950 border-transparent'
+                            : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4" />
+                        <span>{t(opt.en, opt.ar)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="lightable-card rounded-3xl p-5 space-y-3">
+                <div className="font-extrabold text-sm flex items-center gap-2">
+                  <Globe2 className="w-4 h-4" style={{ color: accentColor }} />
+                  <span>{t('Sovereign Subdomain & DB Status', 'النطاق الفرعي وعزل البيانات')}</span>
+                </div>
+                <div className="space-y-2">
+                  <div>
+                    <div className="theme-muted">{t('Public Home Page', 'الصفحة الرئيسية المستقلة')}</div>
+                    <div className="font-mono text-amber-600 dark:text-amber-400 break-all" dir="ltr">
+                      {subdomainOrigin}/
+                    </div>
+                  </div>
+                  <div>
+                    <div className="theme-muted">{t('Client Portal', 'بوابة العملاء')}</div>
+                    <div className="font-mono text-emerald-600 dark:text-emerald-400 break-all" dir="ltr">
+                      {subdomainOrigin}/client-portal
+                    </div>
+                  </div>
+                  <div>
+                    <div className="theme-muted">{t('Isolated PostgreSQL Database', 'قاعدة البيانات المعزولة')}</div>
+                    <div className="font-mono font-bold text-emerald-600 dark:text-emerald-400" dir="ltr">
+                      {dbNameDisplay}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="theme-muted">{t('Wildcard TLS & Routing', 'شهادة TLS والتوجيه السيادي')}</div>
+                    <div className="font-bold text-emerald-600 dark:text-emerald-400">
+                      {t('HTTPS Active · *.trucker-ye.online', 'مفعّل HTTPS · *.trucker-ye.online')}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+          </section>
+        )}
+      </div>
+
+      {/* Free-Tier 1-Truck Upgrade Gate Modal */}
+      <FleetUpgradeGateModal
+        open={showUpgradeModal}
+        onClose={() => setShowUpgradeModal(false)}
+        activeTrucksCount={activeTrucks.length}
+        maxActiveTrucks={truckQuota.maxActiveTrucks > 0 ? truckQuota.maxActiveTrucks : 1}
+        tierNameEn={truckQuota.tierNameEn}
+        tierNameAr={truckQuota.tierNameAr}
+        upgradeUrl={truckQuota.upgradeUrl}
+      />
+
+      {/* Register New Truck Modal */}
+      {showRegisterTruckModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[90] bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowRegisterTruckModal(false)}
+        >
+          <form
+            onSubmit={handleRegisterTruck}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl lightable-card rounded-3xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between gap-2 pb-3 border-b border-[var(--border-subtle)]">
+              <h3 className="text-base font-extrabold flex items-center gap-2">
+                <Truck className="w-5 h-5" style={{ color: primaryColor }} />
+                <span>{t('Register New Commercial Truck', 'تسجيل شاحنة تجارية جديدة')}</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRegisterTruckModal(false)}
+                className="p-1.5 rounded-xl hover:bg-amber-500/15 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="font-semibold block mb-1">{t('Plate Number *', 'رقم اللوحة *')}</label>
+                <input
+                  required
+                  value={newPlate}
+                  onChange={(e) => setNewPlate(e.target.value)}
+                  placeholder="1/46851"
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Make & Model *', 'الماركة والموديل *')}</label>
+                <input
+                  required
+                  value={newModel}
+                  onChange={(e) => setNewModel(e.target.value)}
+                  placeholder="Fuso / Mercedes Actros"
+                  className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <EquipmentSelect
+                  locale={locale}
+                  label={t('Equipment / Truck Type', 'نوع الشاحنة / المقطورة')}
+                  value={newTruckType}
+                  onChange={setNewTruckType}
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Payload Capacity (kg)', 'الحمولة القصوى (كجم)')}</label>
+                <input
+                  type="number"
+                  min="1000"
+                  value={newPayloadKg}
+                  onChange={(e) => setNewPayloadKg(e.target.value)}
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('VIN / Chassis No.', 'رقم الشاصي (VIN)')}</label>
+                <input
+                  value={newVin}
+                  onChange={(e) => setNewVin(e.target.value)}
+                  placeholder="Optional"
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Daily Rate (USD)', 'التسعيرة اليومية (دولار)')}</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={newDailyUsd}
+                  onChange={(e) => setNewDailyUsd(e.target.value)}
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Per-Km Rate (USD)', 'سعر الكيلومتر (دولار)')}</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.05"
+                  value={newPerKmUsd}
+                  onChange={(e) => setNewPerKmUsd(e.target.value)}
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Driver Name', 'اسم السائق')}</label>
+                <input
+                  value={newDriverName}
+                  onChange={(e) => setNewDriverName(e.target.value)}
+                  placeholder={tenant.name_ar}
+                  className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">{t('Driver Phone', 'هاتف السائق')}</label>
+                <input
+                  value={newDriverPhone}
+                  onChange={(e) => setNewDriverPhone(e.target.value)}
+                  dir="ltr"
+                  className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap gap-4 text-xs pt-1">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newGccApproved}
+                  onChange={(e) => setNewGccApproved(e.target.checked)}
+                />
+                <span>{t('GCC Cross-Border Approved', 'معتمد للعبور الخليجي')}</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={newUnNgoCertified}
+                  onChange={(e) => setNewUnNgoCertified(e.target.checked)}
+                />
+                <span>{t('UN / NGO Certified Unit', 'شاحنة معتمدة للمنظمات')}</span>
+              </label>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setShowRegisterTruckModal(false)}
+                className="px-4 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-bold cursor-pointer"
+              >
+                {t('Cancel', 'إلغاء')}
+              </button>
+              <button
+                type="submit"
+                disabled={registeringTruck}
+                className="px-5 py-2 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                style={{ backgroundColor: primaryColor }}
+              >
+                {registeringTruck ? t('Registering...', 'جاري التسجيل...') : t('Register Truck', 'تسجيل الشاحنة')}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Full Truck Control Panel Modal (Identity/Specs, Media Upload, Pricing, Archive/Restore, Guarded Delete) */}
+      {selectedTruck && (
+        <TruckControlPanelModal
+          truck={selectedTruck}
+          onClose={() => setSelectedTruck(null)}
+          onUpdated={(updated) => {
+            setTrucks((prev) =>
+              prev.map((item) =>
+                item.id === updated.id
+                  ? { ...item, ...updated, is_public_listed: item.is_public_listed }
+                  : item
+              )
+            );
+            setSelectedTruck((prev) =>
+              prev ? { ...prev, ...updated, is_public_listed: prev.is_public_listed } : null
+            );
+          }}
+          onDeleted={(deletedId) => {
+            setTrucks((prev) => prev.filter((item) => item.id !== deletedId));
+            setSelectedTruck(null);
+            setFleetFeedback({
+              kind: 'ok',
+              text: t('Truck unit removed from tenant database.', 'تم حذف الشاحنة من قاعدة بيانات المؤسسة.'),
+            });
+          }}
+        />
+      )}
+    </TenantStandaloneShell>
+  );
+}

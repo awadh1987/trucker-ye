@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   Bell,
@@ -11,10 +11,12 @@ import {
   MessageCircle,
   Radio,
   ShieldAlert,
+  Webhook,
   X,
 } from 'lucide-react';
 import type {
   LocaleCode,
+  NotificationChannelDelivery,
   PlatformNotificationRecord,
   UserSession,
 } from '@trucker-os/shared-contracts';
@@ -38,7 +40,36 @@ function formatShortTime(iso: string, locale: LocaleCode): string {
   }
 }
 
+function deliveryStatusTone(status: NotificationChannelDelivery['status']): string {
+  if (status === 'DELIVERED' || status === 'SENT' || status === 'FALLBACK_SENT') {
+    return 'text-emerald-400 border-emerald-500/30 bg-emerald-500/10';
+  }
+  if (status === 'FAILED') {
+    return 'text-rose-400 border-rose-500/30 bg-rose-500/10';
+  }
+  return 'text-amber-400 border-amber-500/30 bg-amber-500/10';
+}
+
+function deliveryStatusLabel(
+  status: NotificationChannelDelivery['status'],
+  locale: LocaleCode
+): string {
+  const map: Record<NotificationChannelDelivery['status'], { en: string; ar: string }> = {
+    QUEUED: { en: 'Queued', ar: 'بالانتظار' },
+    SENT: { en: 'Sent', ar: 'مُرسل' },
+    DELIVERED: { en: 'Delivered', ar: 'تم التسليم' },
+    FALLBACK_SENT: { en: 'Fallback Sent', ar: 'مُرسل احتياطي' },
+    SANDBOX_LOGGED: { en: 'Logged', ar: 'مسجّل' },
+    FAILED: { en: 'Failed', ar: 'فشل' },
+    SKIPPED: { en: 'Skipped', ar: 'متخطى' },
+  };
+  const entry = map[status] || { en: status, ar: status };
+  return locale === 'ar' ? entry.ar : entry.en;
+}
+
 export function NotificationInboxBell({ locale, user, t }: NotificationInboxBellProps) {
+  const router = useRouter();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<'ALL' | 'UNREAD' | 'HIGH'>('ALL');
   const [notifications, setNotifications] = useState<PlatformNotificationRecord[]>([]);
@@ -186,6 +217,21 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
         }
       });
 
+      source.addEventListener('notification:updated', (ev) => {
+        try {
+          const parsed = JSON.parse((ev as MessageEvent).data) as {
+            notification?: PlatformNotificationRecord;
+          };
+          const updated = parsed.notification;
+          if (!updated) return;
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === updated.id ? { ...n, ...updated } : n))
+          );
+        } catch {
+          // Ignore malformed frame
+        }
+      });
+
       source.addEventListener('notification:read-all', () => {
         void fetchNotificationsRef.current();
       });
@@ -272,6 +318,39 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
       return true;
     });
   }, [notifications, filter, readerKey]);
+
+  const handleOpenNotificationSource = async (
+    item: PlatformNotificationRecord,
+    isUnread: boolean
+  ) => {
+    if (isUnread) {
+      void markOneRead(item.id);
+    }
+    setOpen(false);
+    const targetHref = (item.source?.href || item.deepLink || '/').trim() || '/';
+    const sourceDetail = {
+      ...(item.source || {}),
+      href: targetHref,
+      operationId: item.source?.operationId || item.operationId,
+    };
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('trucker:open-notification-source', { detail: sourceDetail })
+      );
+    }
+
+    const targetPathOnly = targetHref.split('?')[0].split('#')[0];
+    router.push(targetHref);
+    if (pathname === targetPathOnly && typeof window !== 'undefined') {
+      // Re-dispatch after router updates query/hash for same-page tab/thread focus
+      setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('trucker:open-notification-source', { detail: sourceDetail })
+        );
+      }, 80);
+    }
+  };
 
   return (
     <>
@@ -440,42 +519,70 @@ export function NotificationInboxBell({ locale, user, t }: NotificationInboxBell
                         )}
                       </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--border-subtle)]/60 text-[11px] theme-muted">
-                        <div className="flex items-center gap-1.5 font-mono tabular-nums">
-                          <span>{formatShortTime(item.createdAt, locale)}</span>
-                          <span>·</span>
-                          <span className="inline-flex items-center gap-1">
-                            {item.channelsDispatched.includes('WHATSAPP') && (
-                              <MessageCircle className="w-3 h-3 text-emerald-500" />
+                      <div className="space-y-1.5 pt-1 border-t border-[var(--border-subtle)]/60 text-[11px] theme-muted">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+                            <span>{formatShortTime(item.createdAt, locale)}</span>
+                            {(item.source?.labelEn || item.source?.labelAr) && (
+                              <>
+                                <span>·</span>
+                                <span className="px-1.5 py-0.5 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-400 font-sans font-semibold text-[10px]">
+                                  {locale === 'ar'
+                                    ? item.source.labelAr || item.source.labelEn
+                                    : item.source.labelEn || item.source.labelAr}
+                                </span>
+                              </>
                             )}
-                            {item.channelsDispatched.includes('EMAIL') && (
-                              <Mail className="w-3 h-3 text-sky-400" />
-                            )}
-                            <span>{item.channelsDispatched.join(' · ')}</span>
-                          </span>
-                        </div>
+                          </div>
 
-                        <div className="flex items-center gap-2.5">
-                          {isUnread && (
+                          <div className="flex items-center gap-2.5">
+                            {isUnread && (
+                              <button
+                                type="button"
+                                onClick={() => void markOneRead(item.id)}
+                                className="text-amber-500 hover:underline font-semibold cursor-pointer"
+                              >
+                                {t('Mark read', 'تمت القراءة')}
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => void markOneRead(item.id)}
-                              className="text-amber-500 hover:underline font-semibold cursor-pointer"
+                              onClick={() => void handleOpenNotificationSource(item, isUnread)}
+                              className="text-[var(--text-primary)] hover:text-amber-500 font-bold inline-flex items-center gap-1 transition-colors cursor-pointer"
                             >
-                              {t('Mark read', 'تمت القراءة')}
+                              <span>{t('Open', 'فتح')}</span>
+                              <ExternalLink className="w-3 h-3" />
                             </button>
-                          )}
-                          <Link
-                            href={item.deepLink || '/'}
-                            onClick={() => {
-                              if (isUnread) void markOneRead(item.id);
-                              setOpen(false);
-                            }}
-                            className="text-[var(--text-primary)] hover:text-amber-500 font-bold inline-flex items-center gap-1 transition-colors"
-                          >
-                            <span>{t('Open', 'فتح')}</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </Link>
+                          </div>
+                        </div>
+
+                        {/* Channel Delivery Status Badges */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(item.channelDeliveries && item.channelDeliveries.length > 0
+                            ? item.channelDeliveries
+                            : item.channelsDispatched.map(
+                                (ch): NotificationChannelDelivery => ({
+                                  channel: ch,
+                                  status: 'DELIVERED',
+                                  provider: 'TRUCKER_IN_APP',
+                                  updatedAt: item.createdAt,
+                                })
+                              )
+                          ).map((del) => (
+                            <span
+                              key={`${item.id}-${del.channel}`}
+                              title={`${del.channel} · ${del.provider}${del.destination ? ` (${del.destination})` : ''}${del.errorDetail ? ` — ${del.errorDetail}` : ''}`}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] font-mono ${deliveryStatusTone(del.status)}`}
+                            >
+                              {del.channel === 'WHATSAPP' && <MessageCircle className="w-2.5 h-2.5" />}
+                              {del.channel === 'EMAIL' && <Mail className="w-2.5 h-2.5" />}
+                              {del.channel === 'WEBHOOK' && <Webhook className="w-2.5 h-2.5" />}
+                              <span>{del.channel}</span>
+                              <span className="opacity-80">
+                                · {deliveryStatusLabel(del.status, locale)}
+                              </span>
+                            </span>
+                          ))}
                         </div>
                       </div>
                     </div>

@@ -7,8 +7,13 @@ import {
   Building2,
   ChevronLeft,
   ChevronRight,
+  ClipboardList,
   Compass,
   Crown,
+  FileCheck2,
+  Gavel,
+  HeartHandshake,
+  LayoutDashboard,
   Lock,
   Menu,
   Package,
@@ -20,7 +25,8 @@ import {
   X,
 } from 'lucide-react';
 import { useTrucker } from '@/context/TruckerContext';
-import { canSeePortalPath } from '../lib/portalVisibility';
+import { canSeePortalPath, getPortalRoleLabel } from '../lib/portalVisibility';
+import { PortalStepGuideBanner } from './SelfGuidedJourneyBar';
 
 export interface PortalNavItem {
   id: string;
@@ -38,6 +44,10 @@ export interface PortalBreadcrumb {
 interface PortalSidebarShellProps {
   portalId:
     | 'shipper-portal'
+    | 'ngo-portal'
+    | 'customs-portal'
+    | 'procurement-portal'
+    | 'tenders-portal'
     | 'truck-portal'
     | 'truck-admin'
     | 'shipper-admin'
@@ -62,6 +72,20 @@ const ALL_PORTALS = [
     en: 'Shipper Portal',
     ar: 'بوابة الشاحن',
     icon: Package,
+  },
+  {
+    id: 'ngo-portal',
+    href: '/ngo-portal',
+    en: 'UN / NGO Portal',
+    ar: 'بوابة المنظمات والإغاثة',
+    icon: HeartHandshake,
+  },
+  {
+    id: 'customs-portal',
+    href: '/customs-portal',
+    en: 'Customs Portal',
+    ar: 'بوابة التخليص الجمركي',
+    icon: FileCheck2,
   },
   {
     id: 'truck-portal',
@@ -179,6 +203,70 @@ export function PortalSidebarShell({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileOpen]);
+
+  // Deep-link source navigation: sync URL ?tab= / ?section= and live notification source events
+  useEffect(() => {
+    if (typeof window === 'undefined' || navItems.length === 0) return;
+
+    const matchTabId = (candidate?: string | null): string | null => {
+      if (!candidate) return null;
+      const norm = candidate.trim().toLowerCase();
+      if (!norm) return null;
+      const found = navItems.find(
+        (item) =>
+          item.id.toLowerCase() === norm ||
+          item.id.toLowerCase().replace(/[_-]+/g, '') === norm.replace(/[_-]+/g, '')
+      );
+      return found ? found.id : null;
+    };
+
+    const syncFromUrl = () => {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        const requested = matchTabId(sp.get('tab')) || matchTabId(sp.get('section'));
+        if (requested && requested !== activeTab) {
+          onSelectTab(requested);
+        }
+      } catch {
+        // Ignore malformed URL params
+      }
+    };
+
+    syncFromUrl();
+
+    const onSourceEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        portal?: string;
+        tab?: string;
+        section?: string;
+        href?: string;
+      }>).detail;
+      if (!detail) return;
+      if (detail.portal && detail.portal !== portalId && !pathname?.includes(detail.portal)) {
+        return;
+      }
+      let targetTab = matchTabId(detail.tab) || matchTabId(detail.section);
+      if (!targetTab && detail.href && detail.href.includes('?')) {
+        try {
+          const qs = detail.href.split('?')[1].split('#')[0];
+          const sp = new URLSearchParams(qs);
+          targetTab = matchTabId(sp.get('tab')) || matchTabId(sp.get('section'));
+        } catch {
+          // Ignore parse errors
+        }
+      }
+      if (targetTab) {
+        onSelectTab(targetTab);
+      }
+    };
+
+    window.addEventListener('popstate', syncFromUrl);
+    window.addEventListener('trucker:open-notification-source', onSourceEvent);
+    return () => {
+      window.removeEventListener('popstate', syncFromUrl);
+      window.removeEventListener('trucker:open-notification-source', onSourceEvent);
+    };
+  }, [activeTab, navItems, onSelectTab, pathname, portalId]);
 
   function togglePinnedOpen() {
     setPinnedOpen((prev) => {
@@ -351,6 +439,8 @@ export function PortalSidebarShell({
               {pinnedPortals.map((p) => {
                 const Icon = p.icon;
                 const isCurrent = p.id === portalId || pathname.startsWith(p.href);
+                const roleLabel = getPortalRoleLabel(p.href, user);
+                const labelText = isAr ? (roleLabel?.ar ?? p.ar) : (roleLabel?.en ?? p.en);
                 return (
                   <Link
                     key={`pin-${p.id}`}
@@ -363,8 +453,38 @@ export function PortalSidebarShell({
                     }`}
                   >
                     <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{isAr ? p.ar : p.en}</span>
+                    <span className="truncate">{labelText}</span>
                   </Link>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Unified Sovereign Tenant Workspace Quick-Links */}
+        {!isCompact && user?.tenant_slug && user.tenant_slug.toLowerCase() !== 'platform-root' && (
+          <div>
+            <div className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-wider theme-muted flex items-center gap-1">
+              <Building2 className="w-3 h-3 text-amber-500" />
+              <span className="truncate">{t('Tenant Admin Panel', 'لوحة إدارة المؤسسة')}</span>
+            </div>
+            <div className="space-y-1">
+              {[
+                { section: 'overview', en: 'Unified Admin Overview', ar: 'لوحة التحكم الموحدة', icon: LayoutDashboard },
+                { section: 'tenders', en: 'Tenant Tendering', ar: 'المناقصات والعطاءات', icon: Gavel },
+                { section: 'procurement', en: 'Tenant Procurement', ar: 'المشتريات والإمداد', icon: ClipboardList },
+              ].map((entry) => {
+                const EntryIcon = entry.icon;
+                return (
+                  <a
+                    key={`tenant-sec-${entry.section}`}
+                    href={`https://${(user.tenant_slug || '').toLowerCase()}.trucker-ye.online/portal?section=${entry.section}`}
+                    onClick={() => isMobileDrawer && setMobileOpen(false)}
+                    className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap theme-muted hover:text-[var(--text-primary)] hover:bg-amber-500/8"
+                  >
+                    <EntryIcon className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                    <span className="truncate">{t(entry.en, entry.ar)}</span>
+                  </a>
                 );
               })}
             </div>
@@ -383,6 +503,8 @@ export function PortalSidebarShell({
               const Icon = p.icon;
               const isCurrent = p.id === portalId || pathname.startsWith(p.href);
               const isPinned = pinnedPortalIds.includes(p.id);
+              const roleLabel = getPortalRoleLabel(p.href, user);
+              const labelText = isAr ? (roleLabel?.ar ?? p.ar) : (roleLabel?.en ?? p.en);
               return (
                 <div
                   key={p.id}
@@ -394,7 +516,8 @@ export function PortalSidebarShell({
                 >
                   <Link
                     href={p.href}
-                    title={isCompact ? (isAr ? p.ar : p.en) : undefined}
+                    prefetch={false}
+                    title={isCompact ? labelText : undefined}
                     onClick={() => isMobileDrawer && setMobileOpen(false)}
                     className={`flex-1 flex items-center min-w-0 whitespace-nowrap ${
                       isCompact ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
@@ -403,7 +526,7 @@ export function PortalSidebarShell({
                     <Icon
                       className={`w-3.5 h-3.5 shrink-0 ${isCurrent ? 'text-amber-500' : ''}`}
                     />
-                    {!isCompact && <span className="truncate">{isAr ? p.ar : p.en}</span>}
+                    {!isCompact && <span className="truncate">{labelText}</span>}
                   </Link>
                   {!isCompact && (
                     <button
@@ -642,6 +765,9 @@ export function PortalSidebarShell({
               );
             })}
           </div>
+
+          {/* Contextual 3-Step Workspace Guidance */}
+          <PortalStepGuideBanner portalId={portalId} />
 
           {/* Portal Content */}
           {children}

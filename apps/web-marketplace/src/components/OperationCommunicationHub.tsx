@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import {
   AlertCircle,
   Camera,
@@ -12,6 +14,8 @@ import {
   FileText,
   FolderOpen,
   Image as ImageIcon,
+  Lock,
+  LogIn,
   Mail,
   MessageCircle,
   MessageSquare,
@@ -132,13 +136,18 @@ export function OperationCommunicationHub({
   trackingToken,
   compact = false,
 }: OperationCommunicationHubProps) {
-  const { locale, t, authFetch, user } = useTrucker();
+  const { locale, t, authFetch, user, authLoading } = useTrucker();
+  const pathname = usePathname();
+  const isAuthenticated = Boolean(user && !authLoading);
+  const loginHref = pathname ? `/login?next=${encodeURIComponent(pathname)}` : '/login';
 
   const [activeTab, setActiveTab] = useState<'CHAT' | 'VAULT'>('CHAT');
   const [messages, setMessages] = useState<OperationChatMessage[]>([]);
   const [attachments, setAttachments] = useState<OperationAttachmentRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [sseConnected, setSseConnected] = useState<boolean>(false);
+  const [sourceHighlighted, setSourceHighlighted] = useState<boolean>(false);
+  const sectionRootRef = useRef<HTMLElement | null>(null);
 
   // Composer state
   const [draftText, setDraftText] = useState<string>('');
@@ -200,14 +209,24 @@ export function OperationCommunicationHub({
     return () => stopCameraStream();
   }, [stopCameraStream]);
 
-  // Fetch thread + attachments vault
+  // Fetch thread + attachments vault (strictly gated on authenticated session)
   const loadThread = useCallback(async () => {
-    if (!operationId) return;
+    if (!operationId || !isAuthenticated) {
+      setMessages([]);
+      setAttachments([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const res = await authFetch(
         `/v2/communications/threads/${encodeURIComponent(operationId)}`
       );
+      if (res.status === 401 || res.status === 403) {
+        setMessages([]);
+        setAttachments([]);
+        return;
+      }
       if (res.ok) {
         const data = (await res.json()) as {
           messages: OperationChatMessage[];
@@ -221,7 +240,7 @@ export function OperationCommunicationHub({
     } finally {
       setLoading(false);
     }
-  }, [authFetch, operationId]);
+  }, [authFetch, isAuthenticated, operationId]);
 
   useEffect(() => {
     void loadThread();
@@ -229,13 +248,21 @@ export function OperationCommunicationHub({
 
   // Real-Time Server-Sent Events subscription with idempotent ID deduplication
   useEffect(() => {
-    if (!operationId || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+    if (
+      !operationId ||
+      !isAuthenticated ||
+      typeof window === 'undefined' ||
+      typeof EventSource === 'undefined'
+    ) {
+      setSseConnected(false);
       return;
     }
     const url = `/api/v2/communications/stream?operation_id=${encodeURIComponent(operationId)}`;
     const es = new EventSource(url);
+    let consecutiveErrors = 0;
 
     es.addEventListener('connected', () => {
+      consecutiveErrors = 0;
       setSseConnected(true);
     });
 
@@ -272,24 +299,28 @@ export function OperationCommunicationHub({
     });
 
     es.onerror = () => {
+      consecutiveErrors += 1;
       setSseConnected(false);
+      if (consecutiveErrors >= 3) {
+        es.close();
+      }
     };
 
     return () => {
       es.close();
       setSseConnected(false);
     };
-  }, [operationId]);
+  }, [isAuthenticated, operationId]);
 
   // Mark thread read when opened with messages
   useEffect(() => {
-    if (activeTab === 'CHAT' && messages.length > 0) {
+    if (isAuthenticated && activeTab === 'CHAT' && messages.length > 0) {
       void authFetch(
         `/v2/communications/threads/${encodeURIComponent(operationId)}/read`,
         { method: 'POST', body: JSON.stringify({}) }
       );
     }
-  }, [activeTab, messages.length, operationId, authFetch]);
+  }, [isAuthenticated, activeTab, messages.length, operationId, authFetch]);
 
   // Smooth scroll when new messages arrive
   useEffect(() => {
@@ -297,6 +328,64 @@ export function OperationCommunicationHub({
       threadEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [messages.length, activeTab]);
+
+  // Deep-link source focus: jump straight to Chat or Media Vault when opened from a notification
+  useEffect(() => {
+    if (typeof window === 'undefined' || !operationId) return;
+    let highlightTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const focusThread = (targetSection?: string | null) => {
+      if (targetSection === 'vault') {
+        setActiveTab('VAULT');
+      } else {
+        setActiveTab('CHAT');
+      }
+      setSourceHighlighted(true);
+      if (highlightTimer) clearTimeout(highlightTimer);
+      highlightTimer = setTimeout(() => setSourceHighlighted(false), 2600);
+      requestAnimationFrame(() => {
+        sectionRootRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      });
+    };
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const sec = (sp.get('section') || '').toLowerCase();
+      const threadId = sp.get('threadId') || sp.get('operationId');
+      if (
+        window.location.hash === '#operation-comms-hub' ||
+        sec === 'chat' ||
+        sec === 'vault' ||
+        (threadId && threadId === operationId)
+      ) {
+        focusThread(sec);
+      }
+    } catch {
+      // Non-blocking
+    }
+
+    const onSourceEvent = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        section?: string;
+        threadId?: string;
+        operationId?: string;
+      }>).detail;
+      if (!detail) return;
+      const matchesOp =
+        !detail.operationId ||
+        detail.operationId === operationId ||
+        detail.threadId === operationId;
+      if (matchesOp && (detail.section === 'chat' || detail.section === 'vault' || detail.threadId)) {
+        focusThread(detail.section);
+      }
+    };
+
+    window.addEventListener('trucker:open-notification-source', onSourceEvent);
+    return () => {
+      window.removeEventListener('trucker:open-notification-source', onSourceEvent);
+      if (highlightTimer) clearTimeout(highlightTimer);
+    };
+  }, [operationId]);
 
   // Stage file from standard picker or mobile native camera input
   const stageFileSelection = (
@@ -413,6 +502,7 @@ export function OperationCommunicationHub({
   // Send message (multipart if attachment staged, JSON otherwise)
   const handleSendMessage = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (!isAuthenticated) return;
     const trimmed = draftText.trim();
     if (!trimmed && !stagedFile) return;
 
@@ -475,6 +565,7 @@ export function OperationCommunicationHub({
   };
 
   const handleSendStructuredChip = async (chip: (typeof STRUCTURED_CHIPS)[number]) => {
+    if (!isAuthenticated) return;
     setSending(true);
     setFeedback(null);
     try {
@@ -507,6 +598,7 @@ export function OperationCommunicationHub({
 
   // Outbound WhatsApp API dispatch
   const handleSendWhatsAppAlert = async () => {
+    if (!isAuthenticated) return;
     if (!omniPhone.trim()) return;
     setOmniBusy('WA');
     setFeedback(null);
@@ -550,6 +642,7 @@ export function OperationCommunicationHub({
 
   // Outbound Bilingual Email dispatch
   const handleSendEmailAlert = async () => {
+    if (!isAuthenticated) return;
     if (!omniEmail.trim().includes('@')) return;
     setOmniBusy('EMAIL');
     setFeedback(null);
@@ -609,8 +702,70 @@ export function OperationCommunicationHub({
     return attachments.filter((a) => a.category === vaultCategory);
   }, [attachments, vaultCategory]);
 
+  if (!isAuthenticated) {
+    return (
+      <section className="rounded-2xl border theme-surface overflow-hidden">
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-amber-500 shrink-0" />
+              <h3 className="font-extrabold text-sm sm:text-base truncate">
+                {t('Operation Communication & Media Vault', 'محادثة العملية وخزنة المستندات')}
+              </h3>
+            </div>
+            <p className="text-xs theme-muted mt-0.5 font-mono tabular-nums truncate">
+              {operationRef}
+              {routeLabel ? ` · ${routeLabel}` : ''}
+            </p>
+          </div>
+        </div>
+        <div className="px-5 py-8 flex flex-col items-center justify-center text-center gap-3">
+          {authLoading ? (
+            <p className="text-xs theme-muted">
+              {t('Checking session…', 'جارٍ التحقق من الجلسة…')}
+            </p>
+          ) : (
+            <>
+              <div className="w-10 h-10 rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-500">
+                <Lock className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md">
+                <p className="text-sm font-bold">
+                  {t(
+                    'Sign in to open live chat and tracking',
+                    'سجل الدخول لفتح المحادثة والتتبع المباشر'
+                  )}
+                </p>
+                <p className="text-xs theme-muted leading-relaxed">
+                  {t(
+                    'Live operation threads, real-time stream updates, and eBOL/ePOD document uploads are protected for signed-in participants.',
+                    'المحادثات المباشرة وتحديثات البث الفوري ورفع مستندات eBOL و ePOD متاحة حصرياً للأعضاء المسجلين.'
+                  )}
+                </p>
+              </div>
+              <Link
+                href={loginHref}
+                className="mt-1 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap transition-colors"
+              >
+                <LogIn className="w-4 h-4 shrink-0" />
+                <span>{t('Sign In', 'تسجيل الدخول')}</span>
+              </Link>
+            </>
+          )}
+        </div>
+      </section>
+    );
+  }
+
   return (
-    <section className="rounded-2xl border theme-surface overflow-hidden">
+    <section
+      ref={sectionRootRef}
+      id="operation-comms-hub"
+      data-operation-id={operationId}
+      className={`rounded-2xl border theme-surface overflow-hidden transition-shadow duration-300 ${
+        sourceHighlighted ? 'ring-2 ring-amber-500/80 border-amber-500/70' : ''
+      }`}
+    >
       {/* Header Bar */}
       <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">

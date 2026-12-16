@@ -7,26 +7,34 @@ import type {
   NotificationCategory,
   NotificationChannel,
   NotificationPriority,
+  NotificationSourceMetadata,
   OperationAttachmentRecord,
   OperationChatMessage,
   OperationType,
+  PlatformNotificationRecord,
 } from '@trucker-os/shared-contracts';
 import { getRequestUser } from './adminRbac';
 import { getStore } from './mockStore';
 import { findShipmentByAnyIdentifier } from './operationsEngine';
 import {
   appendOperationMessage,
+  canUserAccessNotification,
   dispatchPlatformNotification,
   filterNotificationsForUser,
   getCommsBus,
   getCommsStore,
   isValidChatCategory,
   readValidatedChatAttachment,
+  reconcileWhatsAppStatusCallback,
   saveValidatedChatAttachment,
   sendOperationalEmail,
   sendOperationalWhatsApp,
   verifyWhatsAppWebhookSignature,
 } from './commsEngine';
+import {
+  updatePersistedNotificationReadBy,
+  upsertPersistedDispatchLog,
+} from './sqlitePersistence';
 
 const SSE_SHUTDOWN_EVENT = '__sse_shutdown__';
 
@@ -196,7 +204,32 @@ function buildAttachmentsVaultForOperation(operationId: string): OperationAttach
 // ============================================================================
 
 export async function handleCommsGet(req: NextRequest, path: string[]): Promise<NextResponse> {
-  // 1. Safe path-confined chat attachment download/preview (PDF / JPEG / PNG / WebP)
+  // 1. Meta WhatsApp Cloud API Webhook Verification Challenge (GET — public webhook endpoint)
+  if (path[0] === 'communications' && path[1] === 'whatsapp' && path[2] === 'webhook') {
+    const mode = req.nextUrl.searchParams.get('hub.mode');
+    const token = req.nextUrl.searchParams.get('hub.verify_token');
+    const challenge = req.nextUrl.searchParams.get('hub.challenge') || '';
+    const expectedToken =
+      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() || 'trucker-ye-webhook-verify';
+    if (mode === 'subscribe' && token === expectedToken) {
+      return new NextResponse(challenge, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+      });
+    }
+    return NextResponse.json({ detail: 'Webhook verification token mismatch.' }, { status: 403 });
+  }
+
+  // All other communications, chat attachments, and notification endpoints require authentication
+  const authUser = getRequestUser(req);
+  if (!authUser) {
+    return NextResponse.json(
+      { detail: 'Authentication required for communications and notifications.' },
+      { status: 401 }
+    );
+  }
+
+  // 2. Safe path-confined chat attachment download/preview (PDF / JPEG / PNG / WebP)
   if (path[0] === 'media' && path[1] === 'chat' && path[2]) {
     const file = readValidatedChatAttachment(path[2]);
     if (!file.ok) {
@@ -213,22 +246,6 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
         'Cache-Control': 'private, max-age=3600',
       },
     });
-  }
-
-  // 2. Meta WhatsApp Cloud API Webhook Verification Challenge (GET)
-  if (path[0] === 'communications' && path[1] === 'whatsapp' && path[2] === 'webhook') {
-    const mode = req.nextUrl.searchParams.get('hub.mode');
-    const token = req.nextUrl.searchParams.get('hub.verify_token');
-    const challenge = req.nextUrl.searchParams.get('hub.challenge') || '';
-    const expectedToken =
-      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() || 'trucker-ye-webhook-verify';
-    if (mode === 'subscribe' && token === expectedToken) {
-      return new NextResponse(challenge, {
-        status: 200,
-        headers: { 'Content-Type': 'text/plain; charset=utf-8' },
-      });
-    }
-    return NextResponse.json({ detail: 'Webhook verification token mismatch.' }, { status: 403 });
   }
 
   // 3. Per-Operation Chat Thread + Unified Attachments Vault
@@ -267,25 +284,51 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     });
   }
 
-  // 5. WhatsApp & Email Outbox Log (for admins & operations verification)
+  // 5. WhatsApp & Email Outbox Log (strictly scoped by tenant/user unless platform admin)
   if (path[0] === 'communications' && path[1] === 'outbox') {
     const operationId = req.nextUrl.searchParams.get('operation_id') || '';
     const comms = getCommsStore();
-    const items = operationId
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const baseItems = operationId
       ? comms.outbox.filter((o) => o.operationId === operationId)
-      : comms.outbox.slice(0, 50);
+      : comms.outbox;
+    const scopedItems = isAdmin
+      ? baseItems
+      : baseItems.filter((o) => {
+          if (o.recipientUserId && o.recipientUserId === authUser.id) return true;
+          if (
+            o.recipientTenantSlug &&
+            authUser.tenant_slug &&
+            o.recipientTenantSlug.toLowerCase() === authUser.tenant_slug.toLowerCase()
+          ) {
+            return true;
+          }
+          if (o.operationId) {
+            const shp = findShipmentByAnyIdentifier(o.operationId);
+            if (
+              shp &&
+              authUser.tenant_slug &&
+              (shp.shipperSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase() ||
+                shp.assignedCarrierSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase())
+            ) {
+              return true;
+            }
+          }
+          return false;
+        });
+    const items = scopedItems.slice(0, 50);
     return NextResponse.json({ outbox: items, total: items.length });
   }
 
-  // 6. Notification Engine — List Notifications & Unread Count
+  // 6. Notification Engine — List Notifications, Unread Count & Channel Delivery Summary
   if (path[0] === 'notifications' && !path[1]) {
-    const user = getRequestUser(req);
-    const readerKey = user?.id || 'guest';
+    const readerKey = authUser.id;
     const items = filterNotificationsForUser({
-      userId: user?.id,
-      tenantSlug: user?.tenant_slug,
-      role: user?.role,
-      activeRole: user?.active_role,
+      userId: authUser.id,
+      tenantId: authUser.tenant_id,
+      tenantSlug: authUser.tenant_slug,
+      role: authUser.role,
+      activeRole: authUser.active_role,
     });
     const unreadCount = items.filter((n) => !n.readByUserIds.includes(readerKey)).length;
     const highPriorityUnreadCount = items.filter(
@@ -294,21 +337,70 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
         (n.priority === 'HIGH' || n.priority === 'CRITICAL')
     ).length;
 
+    const channelSummary: Record<string, number> = {
+      DELIVERED: 0,
+      SENT: 0,
+      SANDBOX_LOGGED: 0,
+      QUEUED: 0,
+      FAILED: 0,
+    };
+    for (const item of items.slice(0, 60)) {
+      for (const del of item.channelDeliveries || []) {
+        channelSummary[del.status] = (channelSummary[del.status] || 0) + 1;
+      }
+    }
+
     return NextResponse.json({
       notifications: items.slice(0, 60),
       unreadCount,
       highPriorityUnreadCount,
       readerKey,
+      viewerScope: {
+        userId: authUser.id,
+        tenantId: authUser.tenant_id,
+        tenantSlug: authUser.tenant_slug,
+        role: authUser.role,
+        activeRole: authUser.active_role,
+        preferredLocale: authUser.locale,
+      },
+      channelSummary,
     });
   }
 
-  // 7. Real-Time SSE Stream for Notification Bell & Inbox Drawer
+  // 7. Real-Time SSE Stream for Notification Bell & Inbox Drawer (strictly scoped per viewer!)
   if (path[0] === 'notifications' && path[1] === 'stream') {
     const bus = getCommsBus();
+    const viewerScope = {
+      userId: authUser.id,
+      tenantId: authUser.tenant_id,
+      tenantSlug: authUser.tenant_slug,
+      role: authUser.role,
+      activeRole: authUser.active_role,
+    };
 
     return createSseStreamResponse(req, (sendEvent) => {
-      sendEvent('connected', { timestamp: new Date().toISOString() });
-      const onNotification = (payload: { type: string; [k: string]: unknown }) => {
+      sendEvent('connected', {
+        timestamp: new Date().toISOString(),
+        readerKey: authUser.id,
+        tenantSlug: authUser.tenant_slug,
+      });
+      const onNotification = (payload: {
+        type: string;
+        notification?: PlatformNotificationRecord;
+        readerKey?: string;
+        [k: string]: unknown;
+      }) => {
+        if (payload.type === 'notification:read-all') {
+          if (payload.readerKey === authUser.id) {
+            sendEvent(payload.type, payload);
+          }
+          return;
+        }
+        if (payload.notification) {
+          if (!canUserAccessNotification(payload.notification, viewerScope)) {
+            return;
+          }
+        }
         sendEvent(payload.type, payload);
       };
       bus.on('notifications', onNotification);
@@ -359,6 +451,38 @@ export async function handleCommsSpecialPost(
         ? (firstEntry.changes[0] as Record<string, unknown> | undefined)
         : undefined;
       const value = changes?.value as Record<string, unknown> | undefined;
+
+      // Reconcile Meta Cloud API delivery status callbacks (sent / delivered / read / failed)
+      const statuses = Array.isArray(value?.statuses)
+        ? (value.statuses as Array<Record<string, unknown>>)
+        : [];
+      if (statuses.length > 0 && !Array.isArray(value?.messages)) {
+        let reconciled = 0;
+        for (const st of statuses) {
+          const extId = String(st.id || '').trim();
+          const stName = String(st.status || '').trim();
+          const errors = Array.isArray(st.errors)
+            ? (st.errors as Array<Record<string, unknown>>)
+            : [];
+          const errTitle = errors[0]?.title ? String(errors[0].title) : undefined;
+          if (
+            extId &&
+            reconcileWhatsAppStatusCallback({
+              externalMessageId: extId,
+              rawStatus: stName,
+              errorDetail: errTitle,
+            })
+          ) {
+            reconciled += 1;
+          }
+        }
+        return NextResponse.json({
+          ok: true,
+          verification_mode: sigCheck.mode,
+          statuses_reconciled: reconciled,
+        });
+      }
+
       const contacts = Array.isArray(value?.contacts)
         ? (value.contacts[0] as Record<string, unknown> | undefined)
         : undefined;
@@ -391,18 +515,23 @@ export async function handleCommsSpecialPost(
     const targetRef = matchedShipment?.ref || targetOpId.toUpperCase();
 
     const comms = getCommsStore();
-    comms.outbox.unshift({
+    const inboundEntry = {
       id: `wain-${crypto.randomUUID().slice(0, 8)}`,
-      channel: 'WHATSAPP',
-      direction: 'INBOUND',
-      provider: sigCheck.mode === 'HMAC_VERIFIED' ? 'META_CLOUD_API' : 'SANDBOX_OUTBOX',
-      status: 'RECEIVED',
+      channel: 'WHATSAPP' as const,
+      direction: 'INBOUND' as const,
+      provider: (sigCheck.mode === 'HMAC_VERIFIED' ? 'META_CLOUD_API' : 'SANDBOX_OUTBOX') as
+        | 'META_CLOUD_API'
+        | 'SANDBOX_OUTBOX',
+      status: 'RECEIVED' as const,
       destination: fromPhone,
       operationId: targetOpId,
+      recipientTenantSlug: matchedShipment?.shipperSlug || matchedShipment?.assignedCarrierSlug,
       bodyPreviewEn: textBody,
       bodyPreviewAr: textBody,
       createdAt: new Date().toISOString(),
-    });
+    };
+    comms.outbox.unshift(inboundEntry);
+    upsertPersistedDispatchLog(inboundEntry);
 
     const ingested = appendOperationMessage({
       operationId: targetOpId,
@@ -414,17 +543,34 @@ export async function handleCommsSpecialPost(
       body: textBody,
     });
 
+    const chatHref = matchedShipment
+      ? `/shipments/${matchedShipment.id}?section=chat&threadId=${encodeURIComponent(targetOpId)}#operation-comms-hub`
+      : `/shipper-portal?tab=SHIPMENTS&operationId=${encodeURIComponent(targetOpId)}&section=chat`;
+
     dispatchPlatformNotification({
-      recipientRoleScope: 'ALL',
+      recipientTenantSlug: matchedShipment?.shipperSlug || undefined,
+      recipientRoleScope: matchedShipment?.shipperSlug ? 'ALL' : 'ADMIN',
+      idempotencyKey: `wa-in:${ingested.id}`,
       category: 'CHAT_MESSAGE',
       priority: 'HIGH',
       titleEn: `Inbound WhatsApp Message on ${targetRef}`,
       titleAr: `رسالة واتساب واردة على العملية ${targetRef}`,
       bodyEn: `${senderName}: ${textBody.slice(0, 140)}`,
       bodyAr: `${senderName}: ${textBody.slice(0, 140)}`,
-      deepLink: matchedShipment ? `/shipments/${matchedShipment.id}` : '/shipper-portal',
+      deepLink: chatHref,
       operationId: targetOpId,
-      channels: ['IN_APP'],
+      source: {
+        href: chatHref,
+        portal: matchedShipment ? 'shipments' : 'shipper-portal',
+        section: 'chat',
+        entityType: 'CHAT_THREAD',
+        entityId: targetOpId,
+        operationId: targetOpId,
+        threadId: targetOpId,
+        labelEn: `WhatsApp Thread · ${targetRef}`,
+        labelAr: `محادثة واتساب · ${targetRef}`,
+      },
+      channels: ['IN_APP', 'EMAIL'],
     });
 
     return NextResponse.json(
@@ -448,6 +594,12 @@ export async function handleCommsSpecialPost(
   ) {
     const operationId = decodeURIComponent(path[2]);
     const user = getRequestUser(req);
+    if (!user) {
+      return NextResponse.json(
+        { detail: 'Authentication required to upload chat attachments.' },
+        { status: 401 }
+      );
+    }
     try {
       const formData = await req.formData();
       const bodyText = String(formData.get('body') || '').trim();
@@ -522,10 +674,21 @@ export async function handleCommsSpecialPost(
       });
 
       const shipment = findShipmentByAnyIdentifier(operationId);
-      const deepLink = shipment ? `/shipments/${shipment.id}` : '/shipper-portal';
+      const counterpartyTenantSlug = shipment
+        ? shipment.shipperSlug?.toLowerCase() === user.tenant_slug?.toLowerCase()
+          ? shipment.assignedCarrierSlug || undefined
+          : shipment.shipperSlug || undefined
+        : user.tenant_slug || undefined;
+      const chatHref = shipment
+        ? `/shipments/${shipment.id}?section=${savedAttachments.length > 0 ? 'vault' : 'chat'}&threadId=${encodeURIComponent(operationId)}#operation-comms-hub`
+        : `/shipper-portal?tab=SHIPMENTS&operationId=${encodeURIComponent(operationId)}&section=chat`;
 
       dispatchPlatformNotification({
+        recipientTenantSlug: counterpartyTenantSlug,
         recipientRoleScope: 'ALL',
+        actorUserId: user.id,
+        excludeUserId: user.id,
+        idempotencyKey: `chat:${msg.id}`,
         category: savedAttachments.length > 0 ? 'CHAT_ATTACHMENT' : 'CHAT_MESSAGE',
         priority: savedAttachments.length > 0 ? 'HIGH' : 'NORMAL',
         titleEn:
@@ -538,9 +701,26 @@ export async function handleCommsSpecialPost(
             : `رسالة جديدة على العملية — ${operationRef}`,
         bodyEn: `${senderName}: ${msg.body.slice(0, 140)}`,
         bodyAr: `${senderName}: ${msg.body.slice(0, 140)}`,
-        deepLink,
+        deepLink: chatHref,
         operationId,
-        channels: ['IN_APP'],
+        source: {
+          href: chatHref,
+          portal: shipment ? 'shipments' : 'shipper-portal',
+          section: savedAttachments.length > 0 ? 'vault' : 'chat',
+          entityType: savedAttachments.length > 0 ? 'CHAT_ATTACHMENT' : 'CHAT_THREAD',
+          entityId: operationId,
+          operationId,
+          threadId: operationId,
+          labelEn:
+            savedAttachments.length > 0
+              ? `Media Vault · ${operationRef}`
+              : `Operation Chat · ${operationRef}`,
+          labelAr:
+            savedAttachments.length > 0
+              ? `خزنة المستندات · ${operationRef}`
+              : `محادثة العملية · ${operationRef}`,
+        },
+        channels: savedAttachments.length > 0 ? ['IN_APP', 'WHATSAPP', 'EMAIL'] : ['IN_APP', 'WHATSAPP'],
       });
 
       return NextResponse.json(
@@ -571,6 +751,12 @@ export async function handleCommsJsonPost(
   body: Record<string, unknown>
 ): Promise<NextResponse> {
   const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for communications and notification actions.' },
+      { status: 401 }
+    );
+  }
 
   // 1. JSON Text / Structured-Chip Chat Message
   if (path[0] === 'communications' && path[1] === 'threads' && path[2] && path[3] === 'messages') {
@@ -599,20 +785,46 @@ export async function handleCommsJsonPost(
     });
 
     const shipment = findShipmentByAnyIdentifier(operationId);
-    dispatchPlatformNotification({
+    const counterpartyTenantSlug = shipment
+      ? shipment.shipperSlug?.toLowerCase() === user.tenant_slug?.toLowerCase()
+        ? shipment.assignedCarrierSlug || undefined
+        : shipment.shipperSlug || undefined
+      : user.tenant_slug || undefined;
+    const isUrgentChip =
+      chipRaw?.kind === 'DETENTION_ALERT' || chipRaw?.kind === 'EPOD_READY';
+    const chatHref = shipment
+      ? `/shipments/${shipment.id}?section=chat&threadId=${encodeURIComponent(operationId)}#operation-comms-hub`
+      : `/shipper-portal?tab=SHIPMENTS&operationId=${encodeURIComponent(operationId)}&section=chat`;
+
+    const chatNotification = dispatchPlatformNotification({
+      recipientTenantSlug: counterpartyTenantSlug,
       recipientRoleScope: 'ALL',
+      actorUserId: user.id,
+      excludeUserId: user.id,
+      idempotencyKey: `chat:${msg.id}`,
       category: 'CHAT_MESSAGE',
-      priority: chipRaw?.kind === 'DETENTION_ALERT' ? 'HIGH' : 'NORMAL',
+      priority: isUrgentChip ? 'HIGH' : 'NORMAL',
       titleEn: `New Message on ${operationRef}`,
       titleAr: `رسالة جديدة على العملية ${operationRef}`,
       bodyEn: `${senderName}: ${textBody.slice(0, 140)}`,
       bodyAr: `${senderName}: ${textBody.slice(0, 140)}`,
-      deepLink: shipment ? `/shipments/${shipment.id}` : '/shipper-portal',
+      deepLink: chatHref,
       operationId,
-      channels: ['IN_APP'],
+      source: {
+        href: chatHref,
+        portal: shipment ? 'shipments' : 'shipper-portal',
+        section: 'chat',
+        entityType: 'CHAT_THREAD',
+        entityId: operationId,
+        operationId,
+        threadId: operationId,
+        labelEn: `Operation Chat · ${operationRef}`,
+        labelAr: `محادثة العملية · ${operationRef}`,
+      },
+      channels: isUrgentChip ? ['IN_APP', 'WHATSAPP', 'EMAIL'] : ['IN_APP', 'WHATSAPP'],
     });
 
-    return NextResponse.json({ message: msg }, { status: 201 });
+    return NextResponse.json({ message: msg, notification: chatNotification }, { status: 201 });
   }
 
   // 2. Mark Thread Messages Read
@@ -697,29 +909,95 @@ export async function handleCommsJsonPost(
     return NextResponse.json({ dispatch }, { status: 201 });
   }
 
-  // 5. Notification Engine — Dispatch
+  // 5. Notification Engine — Dispatch (tenant-scoped for non-admins, supports idempotency & structured source)
   if (path[0] === 'notifications' && path[1] === 'dispatch') {
     const titleEn = String(body.title_en || '').trim();
     const bodyEn = String(body.body_en || '').trim();
     if (!titleEn || !bodyEn) {
       return NextResponse.json({ detail: 'title_en and body_en are required.' }, { status: 400 });
     }
+    const isAdmin = user.role === 'SUPER_ADMIN' || user.role === 'PLATFORM_OPS';
+    const requestedTenantSlug = body.recipient_tenant_slug
+      ? String(body.recipient_tenant_slug).trim()
+      : undefined;
+    if (
+      !isAdmin &&
+      requestedTenantSlug &&
+      user.tenant_slug &&
+      requestedTenantSlug.toLowerCase() !== user.tenant_slug.toLowerCase()
+    ) {
+      return NextResponse.json(
+        { detail: 'Forbidden: cannot dispatch notifications to another tenant.' },
+        { status: 403 }
+      );
+    }
+
     const channels = Array.isArray(body.channels)
       ? (body.channels as NotificationChannel[])
       : (['IN_APP'] as NotificationChannel[]);
 
+    const rawSource =
+      body.source && typeof body.source === 'object'
+        ? (body.source as Record<string, unknown>)
+        : undefined;
+    const source: NotificationSourceMetadata | undefined = rawSource
+      ? {
+          href: String(rawSource.href || body.deep_link || '/'),
+          portal: rawSource.portal ? String(rawSource.portal) : undefined,
+          section: rawSource.section ? String(rawSource.section) : undefined,
+          tab: rawSource.tab ? String(rawSource.tab) : undefined,
+          entityType: rawSource.entity_type
+            ? String(rawSource.entity_type)
+            : rawSource.entityType
+              ? String(rawSource.entityType)
+              : undefined,
+          entityId: rawSource.entity_id
+            ? String(rawSource.entity_id)
+            : rawSource.entityId
+              ? String(rawSource.entityId)
+              : undefined,
+          operationId: rawSource.operation_id
+            ? String(rawSource.operation_id)
+            : rawSource.operationId
+              ? String(rawSource.operationId)
+              : body.operation_id
+                ? String(body.operation_id)
+                : undefined,
+          threadId: rawSource.thread_id
+            ? String(rawSource.thread_id)
+            : rawSource.threadId
+              ? String(rawSource.threadId)
+              : undefined,
+          labelEn: rawSource.label_en
+            ? String(rawSource.label_en)
+            : rawSource.labelEn
+              ? String(rawSource.labelEn)
+              : undefined,
+          labelAr: rawSource.label_ar
+            ? String(rawSource.label_ar)
+            : rawSource.labelAr
+              ? String(rawSource.labelAr)
+              : undefined,
+        }
+      : undefined;
+
     const notification = dispatchPlatformNotification({
       recipientUserId: body.recipient_user_id ? String(body.recipient_user_id) : undefined,
-      recipientTenantSlug: body.recipient_tenant_slug ? String(body.recipient_tenant_slug) : undefined,
-      recipientRoleScope: (body.recipient_role_scope as 'ALL' | 'SHIPPER' | 'CARRIER' | 'ADMIN' | 'SUPER_ADMIN') || 'ALL',
-      category: (String(body.category || 'SHIPMENT_MILESTONE').toUpperCase() as NotificationCategory),
-      priority: (String(body.priority || 'NORMAL').toUpperCase() as NotificationPriority),
+      recipientTenantId: body.recipient_tenant_id ? String(body.recipient_tenant_id) : undefined,
+      recipientTenantSlug: requestedTenantSlug || (!isAdmin ? user.tenant_slug : undefined),
+      recipientRoleScope:
+        (body.recipient_role_scope as 'ALL' | 'SHIPPER' | 'CARRIER' | 'ADMIN' | 'SUPER_ADMIN') ||
+        'ALL',
+      idempotencyKey: body.idempotency_key ? String(body.idempotency_key) : undefined,
+      category: String(body.category || 'SHIPMENT_MILESTONE').toUpperCase() as NotificationCategory,
+      priority: String(body.priority || 'NORMAL').toUpperCase() as NotificationPriority,
       titleEn,
       titleAr: String(body.title_ar || titleEn),
       bodyEn,
       bodyAr: String(body.body_ar || bodyEn),
-      deepLink: String(body.deep_link || '/'),
+      deepLink: String(body.deep_link || source?.href || '/'),
       operationId: body.operation_id ? String(body.operation_id) : undefined,
+      source,
       channels,
       whatsappPhone: body.whatsapp_phone ? String(body.whatsapp_phone) : undefined,
       emailTo: body.email_to ? String(body.email_to) : undefined,
@@ -728,35 +1006,56 @@ export async function handleCommsJsonPost(
     return NextResponse.json({ notification }, { status: 201 });
   }
 
-  // 6. Notification Engine — Mark One Read
+  // 6. Notification Engine — Mark One Read (strict identity/tenant access check + SQLite persist)
   if (path[0] === 'notifications' && path[1] === 'read') {
     const id = String(body.notification_id || body.id || '').trim();
-    const readerKey = user?.id || 'guest';
+    const readerKey = user.id;
     const comms = getCommsStore();
     const target = comms.notifications.find((n) => n.id === id);
     if (!target) {
       return NextResponse.json({ detail: 'Notification not found.' }, { status: 404 });
     }
+    const allowed = canUserAccessNotification(target, {
+      userId: user.id,
+      tenantId: user.tenant_id,
+      tenantSlug: user.tenant_slug,
+      role: user.role,
+      activeRole: user.active_role,
+    });
+    if (!allowed) {
+      return NextResponse.json(
+        { detail: 'Forbidden: notification does not belong to your identity or tenant.' },
+        { status: 403 }
+      );
+    }
     if (!target.readByUserIds.includes(readerKey)) {
       target.readByUserIds.push(readerKey);
+      updatePersistedNotificationReadBy(target.id, target.readByUserIds);
     }
-    getCommsBus().emit('notifications', { type: 'notification:updated', id: target.id, readerKey });
+    getCommsBus().emit('notifications', {
+      type: 'notification:updated',
+      id: target.id,
+      readerKey,
+      notification: target,
+    });
     return NextResponse.json({ ok: true, notification: target });
   }
 
-  // 7. Notification Engine — Mark All Read
+  // 7. Notification Engine — Mark All Read (strict scope + SQLite persist)
   if (path[0] === 'notifications' && path[1] === 'read-all') {
-    const readerKey = user?.id || 'guest';
+    const readerKey = user.id;
     const visible = filterNotificationsForUser({
-      userId: user?.id,
-      tenantSlug: user?.tenant_slug,
-      role: user?.role,
-      activeRole: user?.active_role,
+      userId: user.id,
+      tenantId: user.tenant_id,
+      tenantSlug: user.tenant_slug,
+      role: user.role,
+      activeRole: user.active_role,
     });
     let marked = 0;
     for (const n of visible) {
       if (!n.readByUserIds.includes(readerKey)) {
         n.readByUserIds.push(readerKey);
+        updatePersistedNotificationReadBy(n.id, n.readByUserIds);
         marked += 1;
       }
     }

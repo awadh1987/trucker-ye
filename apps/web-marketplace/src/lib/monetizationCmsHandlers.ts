@@ -340,6 +340,7 @@ export async function handlePlatformJsonPost(
     const validCategories: SubscriptionTierCategory[] = [
       'CARRIER_FLEET',
       'SHIPPER_ENTERPRISE',
+      'NGO_HUMANITARIAN',
       'BROKER_3PL',
       'WHITE_LABEL',
     ];
@@ -438,8 +439,8 @@ export async function handlePlatformJsonPost(
         isPopular: Boolean(tierPayload.isPopular),
         status: 'ACTIVE',
         sortOrder: Math.max(1, Math.round(Number(tierPayload.sortOrder ?? store.tiers.length + 1))),
-        featuresEn: featuresEn.length > 0 ? featuresEn : ['4-Currency Escrow & Live Telemetry'],
-        featuresAr: featuresAr.length > 0 ? featuresAr : ['ضمان مالي بأربع عملات وتتبع حي'],
+        featuresEn: featuresEn.length > 0 ? featuresEn : ['Multi-Currency Escrow & Live Telemetry'],
+        featuresAr: featuresAr.length > 0 ? featuresAr : ['ضمان مالي متعدد العملات وتتبع حي'],
         quotas,
         feePerks,
         updatedAt: nowIso,

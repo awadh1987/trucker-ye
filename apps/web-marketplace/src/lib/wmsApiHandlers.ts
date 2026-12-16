@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { getRequestUser } from './adminRbac';
 
 export const WMS_UOM_CODES = [
   'EA',
@@ -523,7 +524,14 @@ export function plan3dTrailerLoad(params: {
   };
 }
 
-export async function handleWmsGet(_req: NextRequest, path: string[]): Promise<NextResponse> {
+export async function handleWmsGet(req: NextRequest, path: string[]): Promise<NextResponse> {
+  const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for WMS endpoints.' },
+      { status: 401 }
+    );
+  }
   const sub = path.slice(1).join('/');
   const store = getWmsStore();
 
@@ -554,7 +562,7 @@ export async function handleWmsGet(_req: NextRequest, path: string[]): Promise<N
 }
 
 export async function handleWmsPost(
-  _req: NextRequest,
+  req: NextRequest,
   path: string[],
   body: Record<string, unknown>
 ): Promise<NextResponse> {
@@ -586,6 +594,13 @@ export async function handleWmsPost(
   }
 
   if (sub === 'inventory/move') {
+    const user = getRequestUser(req);
+    if (!user) {
+      return NextResponse.json(
+        { detail: 'Authentication required for WMS inventory mutations.' },
+        { status: 401 }
+      );
+    }
     const skuCode = String(body.sku || '').trim().toUpperCase();
     const actionRaw = String(body.actionType || body.action_type || 'INBOUND_RECEIVING').toUpperCase();
     const actionType: 'INBOUND_RECEIVING' | 'OUTBOUND_PICKING' =
@@ -636,6 +651,13 @@ export async function handleWmsPost(
   }
 
   if (sub === 'load-builder/plan') {
+    const user = getRequestUser(req);
+    if (!user) {
+      return NextResponse.json(
+        { detail: 'Authentication required for WMS load-builder endpoints.' },
+        { status: 401 }
+      );
+    }
     const profileRaw = String(body.trailer_profile ?? body.trailerProfile ?? 'DRY_VAN_53').toUpperCase();
     const profile: TrailerProfileCode =
       profileRaw in TRAILER_SPECS ? (profileRaw as TrailerProfileCode) : 'DRY_VAN_53';

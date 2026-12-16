@@ -158,8 +158,8 @@ export function SubscriptionTiersAdminPanel({
     setMarketplaceDiscountBps('150');
     setQuickpayDiscountBps('75');
     setAiVoiceMinutes('500');
-    setFeaturesEnText('4-Currency Escrow & US GAAP Billing\n24/7 Yemen & GCC Border Support');
-    setFeaturesArText('ضمان مالي بأربع عملات وفوترة US GAAP\nدعم منافذ اليمن والخليج على مدار الساعة');
+    setFeaturesEnText('Multi-Currency Escrow & US GAAP Billing\n24/7 Yemen & GCC Border Support');
+    setFeaturesArText('ضمان مالي متعدد العملات وفوترة US GAAP\nدعم منافذ اليمن والخليج على مدار الساعة');
     setIsDirty(true);
   };
 
@@ -433,6 +433,7 @@ export function SubscriptionTiersAdminPanel({
               >
                 <option value="CARRIER_FLEET">CARRIER_FLEET</option>
                 <option value="SHIPPER_ENTERPRISE">SHIPPER_ENTERPRISE</option>
+                <option value="NGO_HUMANITARIAN">NGO_HUMANITARIAN</option>
                 <option value="BROKER_3PL">BROKER_3PL</option>
                 <option value="WHITE_LABEL">WHITE_LABEL</option>
               </select>

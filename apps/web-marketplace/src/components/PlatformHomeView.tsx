@@ -7,49 +7,59 @@ import {
   ArrowUpRight,
   Building2,
   CheckCircle2,
+  ClipboardList,
   Compass,
+  FileCheck2,
+  Gavel,
+  HeartHandshake,
   Package,
   Scale,
   ShieldCheck,
   Truck,
 } from 'lucide-react';
-import type { HomeCmsConfig, ShipmentSummary, TruckUnitSummary } from '@trucker-os/shared-contracts';
+import {
+  formatTruckPrimaryPrice,
+  type HomeCmsConfig,
+  type ShipmentSummary,
+  type TruckUnitSummary,
+} from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
 import { MediaFrame } from './MediaFrame';
 import { CorridorRateEstimator } from './CorridorRateEstimator';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { AppDownloadSection } from './AppDownloadSection';
+import { SelfGuidedJourneyBar } from './SelfGuidedJourneyBar';
 
 const MEDIA_SHOWCASE = [
   {
     src: '/images/media_aden_port_terminal.jpg',
     slug: '/aden-port',
-    kickerEn: 'Seaport & Free Zone',
-    kickerAr: 'الموانئ والمنطقة الحرة',
-    titleEn: 'Aden & Al Hudaydah Container Turnaround',
-    titleAr: 'تفريغ ونقل الحاويات من عدن والحديدة',
-    descEn: 'Direct 40ft container chassis and flatbed dispatch from port gates to inland hubs.',
-    descAr: 'توجيه مباشر لشاحنات الحاويات 40 قدم والسطحات من بوابات الموانئ إلى المدن الداخلية.',
+    kickerEn: 'Yemen & GCC Seaports',
+    kickerAr: 'الموانئ البحرية اليمنية والخليجية',
+    titleEn: 'Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah & Jebel Ali',
+    titleAr: 'موانئ عدن والحديدة والمكلا والمخا وجدة والدمام وصلالة وجبل علي',
+    descEn: 'Direct 40ft container chassis, skeletal trailers, and flatbed dispatch connecting all Yemeni and GCC seaports to all 22 Yemeni governorates.',
+    descAr: 'توجيه مباشر لشاسيهات الحاويات والسطحات من كافة الموانئ اليمنية والخليجية إلى جميع محافظات اليمن الـ22.',
   },
   {
     src: '/images/media_reefer_cold_chain.jpg',
-    slug: '/ye-ade-88214',
-    kickerEn: 'Temperature-Controlled',
-    kickerAr: 'سلاسل التبريد',
-    titleEn: 'Cold-Chain Pharmaceuticals & Food (+4°C)',
-    titleAr: 'النقل المبرد للأدوية والمواد الغذائية (+4°C)',
-    descEn: 'Continuous 10-second reefer temperature telemetry with automated excursion alerts.',
-    descAr: 'مراقبة حرارية مستمرة كل 10 ثوانٍ مع تنبيهات فورية لأي انحراف في درجة التبريد.',
+    slug: '/ngo-portal',
+    kickerEn: 'Cold-Chain & Humanitarian Relief',
+    kickerAr: 'سلاسل التبريد والإغاثة الإنسانية',
+    titleEn: 'Medical Cold-Chain (+2°C/+8°C) & 0% Aid Commission Convoys',
+    titleAr: 'النقل المبرد للأدوية (+2°C/+8°C) وقوافل الإغاثة بعمولة 0%',
+    descEn: 'Continuous 10-second reefer temperature telemetry, UN/NGO donor & cluster tracking, and compliant >= 5 certified-truck convoy tenders.',
+    descAr: 'مراقبة حرارية مستمرة كل 10 ثوانٍ مع تتبع المانحين والقطاعات ومناقصات القوافل المؤهلة (≥ 5 شاحنات معتمدة).',
   },
   {
     src: '/images/media_border_customs_crossdock.jpg',
-    slug: '/al-wadeeah-border',
-    kickerEn: 'Cross-Border GCC',
-    kickerAr: 'العبور الحدودي للخليج',
-    titleEn: 'Al Wadeeah & Shahn Customs Cross-Docking',
-    titleAr: 'التخليص والعبور عبر منفذي الوديعة وشحن',
-    descEn: 'Verified GCC-visa drivers, pre-cleared manifests, and bilingual border check-calls.',
-    descAr: 'سائقون بتأشيرات خليجية موثقة ومستندات جاهزة للعبور السريع بين اليمن والسعودية وعمان.',
+    slug: '/customs-portal',
+    kickerEn: 'All Land Border Crossings & Customs',
+    kickerAr: 'جميع المنافذ البرية والتخليص الجمركي',
+    titleEn: 'Al-Wadeeah, Shahn, Sarfait, Al-Tuwal & Al-Batha Border Clearance',
+    titleAr: 'العبور والتخليص عبر الوديعة وشحن وصرفيت والطوال والبطحاء',
+    descEn: 'Licensed CUSTOMS_BROKER desks managing ACD, HS codes, exemptions, verified GCC-visa drivers, and bonded door-to-door transit.',
+    descAr: 'مكاتب تخليص جمركي مرخصة تدير إقرارات ACD ورموز HS والإعفاءات والعبور الجمركي المؤمّن عبر جميع المنافذ البرية.',
   },
 ];
 
@@ -98,10 +108,10 @@ const COMPLIANCE_PROOFS = [
     labelAr: 'سلفة وقود محكومة برمجياً لصالح الناقلين عند التحميل',
   },
   {
-    metric: '4 Currencies',
-    metricAr: '4 عملات',
-    labelEn: 'USD ledger base + SAR, YER (Aden) & YER (Sana’a)',
-    labelAr: 'قاعدة بالدولار مع عرض وتسوية بالسعودي وعدن وصنعاء',
+    metric: '16 Currencies',
+    metricAr: '16 عملة',
+    labelEn: 'USD base + SAR, YER (Aden & Sana’a), GCC & Global FX',
+    labelAr: 'دولار + سعودي + ريال عدن وصنعاء + الخليج وعملات عالمية',
   },
   {
     metric: '100% GAAP',
@@ -112,7 +122,17 @@ const COMPLIANCE_PROOFS = [
 ];
 
 export function PlatformHomeView() {
-  const { t, formatMoney, apiBase } = useTrucker();
+  const { t, isAr, formatMoney, apiBase, user } = useTrucker();
+  const activeTenantSlug =
+    user?.tenant_slug && user.tenant_slug.toLowerCase() !== 'platform-root'
+      ? user.tenant_slug.toLowerCase()
+      : null;
+  const procurementHref = activeTenantSlug
+    ? `https://${activeTenantSlug}.trucker-ye.online/portal?section=procurement`
+    : '/for-shippers';
+  const tendersHref = activeTenantSlug
+    ? `https://${activeTenantSlug}.trucker-ye.online/portal?section=tenders`
+    : '/enterprise';
   const [trucks, setTrucks] = useState<TruckUnitSummary[]>([]);
   const [shipments, setShipments] = useState<ShipmentSummary[]>([]);
   const [cms, setCms] = useState<HomeCmsConfig | null>(null);
@@ -123,8 +143,8 @@ export function PlatformHomeView() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data) return;
-        if (Array.isArray(data.trucks)) setTrucks(data.trucks.slice(0, 3));
-        if (Array.isArray(data.shipments)) setShipments(data.shipments.slice(0, 3));
+        if (Array.isArray(data.trucks)) setTrucks(data.trucks.slice(0, 4));
+        if (Array.isArray(data.shipments)) setShipments(data.shipments.slice(0, 5));
       })
       .catch(() => {});
 
@@ -190,8 +210,8 @@ export function PlatformHomeView() {
                 {cms?.hero
                   ? t(cms.hero.subheadlineEn, cms.hero.subheadlineAr)
                   : t(
-                      'Connect commercial fleets, importers, and cross-border brokers across Sana’a, Aden, Al Hudaydah, Taiz, Al Wadeeah, Riyadh, and Jeddah with live GPS tracking and instant 4-currency settlement.',
-                      'اربط أساطيل الشاحنات والتجار ووسطاء الشحن عبر صنعاء وعدن والحديدة وتعز ومنفذ الوديعة والرياض وجدة بتتبع GPS حي وتسوية فورية بـ 4 عملات.'
+                      'Connect shippers, warehouses, UN/NGOs, carriers, customs brokers, and 3PLs across all 22 Yemeni governorates, seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), and land borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha).',
+                      'اربط الشاحنين والمستودعات والمنظمات الأممية والإنسانية والناقلين والمخلّصين الجمركيين ومشغلي 3PL عبر جميع محافظات اليمن الـ22 والموانئ البحرية (عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي) والمنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء).'
                     )}
               </p>
             </div>
@@ -235,12 +255,12 @@ export function PlatformHomeView() {
             >
               <div className="space-y-1">
                 <div className="text-xs font-mono text-amber-300" dir="ltr">
-                  YE-ADE ↔ YE-SAH ↔ YE-WAD ↔ SA-RUH
+                  22 YE Governorates · 8+ Seaports · 5 Land Borders · 6 GCC States
                 </div>
                 <div className="text-base sm:text-lg font-bold">
                   {t(
-                    'Real-Time Dispatch, Customs Clearance & Dual-Zone Settlement',
-                    'توجيه فوري، تخليص جمركي، وتسوية مزدوجة لأسعار صرف عدن وصنعاء'
+                    'All Yemen & GCC Ports, Borders, Customs, Tenders & Dual-Zone Settlement',
+                    'جميع موانئ ومنافذ اليمن والخليج، التخليص الجمركي، المناقصات، والتسوية متعددة العملات'
                   )}
                 </div>
               </div>
@@ -276,80 +296,219 @@ export function PlatformHomeView() {
         </div>
       </section>
 
-      {/* 2. Role-Focused Landing Page Architecture (Asymmetric Bento Grid) */}
+      {/* 1B. Self-Guided Interactive Onboarding & Role Journey Bar */}
+      <SelfGuidedJourneyBar defaultPersona="shipper" />
+
+      {/* 2. Six-Pillar Ecosystem Architecture (All Target Categories) */}
       <section className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1">
             <div className="text-xs font-semibold text-amber-500">
-              {t('Three-Pillar Operating System', 'نظام التشغيل ثلاثي الركائز')}
+              {t('Six-Pillar Regional Operating System', 'نظام تشغيل إقليمي متكامل من 6 ركائز')}
             </div>
             <h2 className="text-2xl sm:text-3xl font-extrabold">
-              {t('Purpose-Built Portals for Every Participant', 'بوابات متخصصة لكل طرف في سلسلة الإمداد')}
+              {t('Purpose-Built Portals for Every Logistics, Humanitarian & Customs Participant', 'بوابات متخصصة لجميع أطراف الشحن والإغاثة والتخليص الجمركي والمشتريات')}
             </h2>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-          {/* Pillar 1 — Truckers & Fleets (Span 6) */}
-          <Link
-            href="/for-truckers"
-            className="lg:col-span-6 lightable-card rounded-2xl p-7 flex flex-col justify-between gap-6 group"
-          >
-            <div className="space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="font-mono text-xs font-bold text-amber-500">01</span>
-                <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
-              </div>
-              <h3 className="text-xl font-extrabold flex items-center gap-2.5">
-                <Truck className="w-5 h-5 text-amber-500 shrink-0" />
-                <span>{t('For Truckers, Drivers & Fleet Owners', 'للناقلين والسائقين ومالكي الأساطيل')}</span>
-              </h3>
-              <p className="text-sm theme-muted leading-relaxed">
-                {t(
-                  'Eliminate empty return trips with 1-tap availability, 40% upfront fuel advances, offline-first ePOD mobile capture, and 2.5% QuickPay payouts in USD, SAR, or YER.',
-                  'اقضِ على الرحلات الفارغة بتفعيل الجاهزية بضغطة زر، واحصل على سلفة وقود حتى 40% وإثبات تسليم رقمي يعمل بدون إنترنت وسداد سريع QuickPay.'
-                )}
-              </p>
-            </div>
-            <div className="flex items-center justify-between pt-4 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
-              <span>{t('Explore Fleet Benefits & Register', 'استكشف مزايا الناقلين وسجّل شاحنتك')}</span>
-              <span className="font-mono" dir="ltr">/for-truckers</span>
-            </div>
-          </Link>
-
-          {/* Pillar 2 — Shippers, Traders & Brokers (Span 6) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {/* Pillar 1 — Shippers, Warehouses (WHs) & Companies */}
           <Link
             href="/for-shippers"
-            className="lg:col-span-6 lightable-card rounded-2xl p-7 flex flex-col justify-between gap-6 group"
+            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
           >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
-                <span className="font-mono text-xs font-bold text-amber-500">02</span>
+                <span className="font-mono text-xs font-bold text-emerald-400">
+                  01 · {t('$0 FREE BASE', 'مجاني $0')}
+                </span>
                 <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
               </div>
-              <h3 className="text-xl font-extrabold flex items-center gap-2.5">
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
                 <Package className="w-5 h-5 text-amber-500 shrink-0" />
-                <span>{t('For Shippers, Traders & Freight Brokers', 'للتجار والمستوردين ووسطاء الشحن')}</span>
+                <span>{t('Shippers, Warehouses (WHs) & Companies', 'الشاحنون والمستودعات والشركات')}</span>
               </h3>
-              <p className="text-sm theme-muted leading-relaxed">
+              <p className="text-xs theme-muted leading-relaxed">
                 {t(
-                  'Publish cargo in seconds, compare verified carrier bids or rent trucks directly, protect every shipment with milestone escrow, and monitor live GPS & temperature telemetry.',
-                  'انشر شحناتك خلال ثوانٍ، قارن عروض الناقلين الموثقين أو استأجر الشاحنات مباشرة مع ضمان مالي كامل وتتبع حي لموقع وحرارة البضاعة.'
+                  '$0 free registration and shipment publishing with 9 flexible pricing units (trip, km, ton, kg, CBM, pallet, container, day, hourly), isolated PostgreSQL tenant DB, and optional Enterprise WMS.',
+                  'تسجيل ونشر شحنات مجاني ($0) مع 9 وحدات تسعير مرنة (رحلة، كم، طن، كجم، متر مكعب، طبلية، حاوية، يوم، ساعة) وقاعدة بيانات معزولة وخيار الترقية لـ WMS.'
                 )}
               </p>
             </div>
-            <div className="flex items-center justify-between pt-4 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
-              <span>{t('Explore Shipper Workflow & Post Load', 'استكشف مزايا الشاحنين وانشر شحنتك')}</span>
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
+              <span>{t('Shipper Workflow & Post Load', 'سير عمل الشاحن ونشر شحنة')}</span>
               <span className="font-mono" dir="ltr">/for-shippers</span>
             </div>
           </Link>
 
-          {/* Pillar 3 — Enterprise & White-Label Partners (Full-Width Asymmetric Feature Span 12) */}
-          <div className="lg:col-span-12 lightable-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch group">
+          {/* Pillar 2 — UN Agencies & Humanitarian NGOs */}
+          <Link
+            href="/ngo-portal"
+            prefetch={false}
+            className="lightable-card rounded-2xl p-6 border border-sky-500/40 bg-sky-500/5 flex flex-col justify-between gap-5 group"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-bold text-sky-400">
+                  02 · {t('$0 FREE · 0% AID FEE', 'مجاني $0 · عمولة 0%')}
+                </span>
+                <ArrowUpRight className="w-5 h-5 text-sky-400 group-hover:text-amber-500 transition-colors" />
+              </div>
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
+                <HeartHandshake className="w-5 h-5 text-sky-400 shrink-0" />
+                <span>{t('UN Agencies & Humanitarian NGOs', 'الوكالات الأممية والمنظمات الإنسانية')}</span>
+              </h3>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  '$0 free /ngo-portal with 0% aid commission, >= 5 certified trucks tender gate, FSAC/WHO/WASH/NFI donor & cluster tracking, customs exemptions, and audit-ready ePOD + سند bundles.',
+                  'بوابة إغاثة مجانية ($0) بعمولة 0% على شحنات الإغاثة، شرط ≥ 5 شاحنات معتمدة للمناقصات، إدارة المانحين والقطاعات والإعفاءات الجمركية وحزم ePOD والسندات.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-between pt-3 border-t border-sky-500/25 text-xs font-bold text-sky-400">
+              <span>{t('Open UN / NGO Humanitarian Portal', 'افتح بوابة الإغاثة الإنسانية')}</span>
+              <span className="font-mono" dir="ltr">/ngo-portal</span>
+            </div>
+          </Link>
+
+          {/* Pillar 3 — Carriers, Fleet Owners & Drivers */}
+          <Link
+            href="/for-truckers"
+            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-bold text-amber-500">
+                  03 · {t('40% FUEL ADVANCE', 'سلفة وقود 40%')}
+                </span>
+                <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
+              </div>
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
+                <Truck className="w-5 h-5 text-amber-500 shrink-0" />
+                <span>{t('Carriers, Fleet Owners & Drivers', 'الناقلون ومالكو الأساطيل والسائقون')}</span>
+              </h3>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  'Multi-model rate cards, optional 24h standby billing, offline-first driver app across all Yemen & GCC borders and mountain highways, plus سند expense reimbursement and QuickPay.',
+                  'بطاقات أسعار متعددة النماذج، رسوم انتظار 24 ساعة اختيارية، تطبيق سائقين يعمل دون إنترنت عبر جميع المنافذ والطرق، مع تعويض مصاريف السند والسداد السريع.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
+              <span>{t('Fleet Benefits & Register', 'مزايا الناقلين والتسجيل')}</span>
+              <span className="font-mono" dir="ltr">/for-truckers</span>
+            </div>
+          </Link>
+
+          {/* Pillar 4 — 3PL Operators & Licensed Customs Brokers */}
+          <Link
+            href="/customs-portal"
+            prefetch={false}
+            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-bold text-violet-400">
+                  04 · {t('CUSTOMS_BROKER & 3PL', 'تخليص جمركي و 3PL')}
+                </span>
+                <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
+              </div>
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
+                <FileCheck2 className="w-5 h-5 text-violet-400 shrink-0" />
+                <span>{t('3PL Operators & Licensed Customs Brokers', 'مشغلو 3PL والمخلّصون الجمركيون المرخصون')}</span>
+              </h3>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  'Yemen & GCC clearance desk across all seaports and land crossings with ACD filings, HS codes, tariff calculators, humanitarian exemptions, and a live client declaration queue.',
+                  'مكتب تخليص جمركي لليمن والخليج عبر جميع الموانئ والمنافذ مع إقرارات ACD ورموز HS وحاسبة التعرفة والإعفاءات وقائمة معاملات العملاء الحية.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
+              <span>{t('Open Customs Clearance Portal', 'افتح بوابة التخليص الجمركي')}</span>
+              <span className="font-mono" dir="ltr">/customs-portal</span>
+            </div>
+          </Link>
+
+          {/* Pillar 5 — End-to-End Procurement & Supply Chain */}
+          <Link
+            href={procurementHref}
+            prefetch={false}
+            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-bold text-emerald-400">
+                  05 · {t('PR → RFQ → PO → GRN', 'سلسلة الإمداد الكاملة')}
+                </span>
+                <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
+              </div>
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
+                <ClipboardList className="w-5 h-5 text-emerald-400 shrink-0" />
+                <span>{t('End-to-End Procurement & Supply Chain', 'المشتريات وسلسلة الإمداد من البداية للنهاية')}</span>
+              </h3>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  'Integrated inside every sovereign tenant workspace: PR → RFQ/Bid → PO → Customs → GRN → Proof & سند Settlement tailored to your company role.',
+                  'مدمجة مباشرة داخل مساحة كل مؤسسة معزولة: PR ← RFQ/عروض ← PO ← التخليص الجمركي ← GRN ← إثبات التسليم وتسوية السندات حسب تصنيف حسابك.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
+              <span>
+                {activeTenantSlug
+                  ? t('Open in Tenant Workspace', 'افتح داخل مساحة مؤسستك')
+                  : t('Explore Tenant Procurement', 'استكشف المشتريات المؤسسية')}
+              </span>
+              <span className="font-mono" dir="ltr">
+                {activeTenantSlug ? `${activeTenantSlug}.trucker-ye.online` : 'Tenant Workspace'}
+              </span>
+            </div>
+          </Link>
+
+          {/* Pillar 6 — Tendering & Multi-Lot Convoys */}
+          <Link
+            href={tendersHref}
+            prefetch={false}
+            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-bold text-amber-500">
+                  06 · {t('MULTI-LOT CONVOYS', 'مناقصات وقوافل')}
+                </span>
+                <ArrowUpRight className="w-5 h-5 theme-muted group-hover:text-amber-500 transition-colors" />
+              </div>
+              <h3 className="text-lg font-extrabold flex items-center gap-2">
+                <Gavel className="w-5 h-5 text-amber-500 shrink-0" />
+                <span>{t('Tendering & Multi-Lot Convoys', 'المناقصات والعطاءات والقوافل متعددة الدفعات')}</span>
+              </h3>
+              <p className="text-xs theme-muted leading-relaxed">
+                {t(
+                  'Role-classified inside your isolated tenant portal: compliant fleet bidding (>= 5 certified trucks gate for UN/NGO tenders), sealed evaluation, and convoy execution.',
+                  'مخصصة حسب هوية المؤسسة داخل بوابتك المعزولة: مناقصات الأساطيل المؤهلة (بشرط ≥ 5 شاحنات معتمدة للمنظمات)، التقييم المغلق، وإدارة القوافل.'
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-bold text-amber-500">
+              <span>
+                {activeTenantSlug
+                  ? t('Open in Tenant Workspace', 'افتح داخل مساحة مؤسستك')
+                  : t('Explore Tenant Tendering', 'استكشف المناقصات المؤسسية')}
+              </span>
+              <span className="font-mono" dir="ltr">
+                {activeTenantSlug ? `${activeTenantSlug}.trucker-ye.online` : 'Tenant Workspace'}
+              </span>
+            </div>
+          </Link>
+
+          {/* Enterprise & White-Label Infrastructure Callout (Full-Width Span 3) */}
+          <div className="md:col-span-2 lg:col-span-3 lightable-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch group">
             <div className="lg:col-span-7 p-7 sm:p-8 flex flex-col justify-between gap-5">
               <div className="space-y-3">
                 <div className="font-mono text-xs font-bold text-amber-500">
-                  03 · {t('Enterprise & White-Label Infrastructure', 'البنية التحتية للمؤسسات والشركاء')}
+                  {t('OPTIONAL ENTERPRISE & WHITE-LABEL INFRASTRUCTURE', 'البنية التحتية المؤسسية والهوية الخاصة (اختيارية)')}
                 </div>
                 <h3 className="text-2xl font-extrabold flex items-center gap-2.5">
                   <Building2 className="w-5 h-5 text-amber-500 shrink-0" />
@@ -362,18 +521,24 @@ export function PlatformHomeView() {
                 </h3>
                 <p className="text-sm theme-muted leading-relaxed max-w-2xl">
                   {t(
-                    'Deploy branded logistics portals for 3PL networks, humanitarian relief supply chains, port authorities, and Gulf trade groups — complete with ERP-ready US GAAP Trial Balance APIs, 3D load planning, and autonomous AI dispatch agents.',
-                    'أطلق بوابة لوجستية بعلامتك التجارية لشبكات 3PL وسلاسل الإمداد الإغاثية والموانئ والمجموعات التجارية الخليجية مع واجهات محاسبة US GAAP وتخطيط ثلاثي الأبعاد للحمولات.'
+                    'Deploy branded logistics portals for 3PL networks, humanitarian relief supply chains, port authorities, and Gulf trade groups across Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah & Jebel Ali — complete with ERP-ready US GAAP Trial Balance APIs and isolated tenant databases.',
+                    'أطلق بوابة لوجستية بعلامتك التجارية لشبكات 3PL وسلاسل الإمداد الإغاثية والموانئ والمجموعات التجارية عبر عدن والحديدة والمكلا والمخا وجدة والدمام وصلالة وجبل علي مع واجهات US GAAP وقواعد بيانات معزولة.'
                   )}
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-4">
+              <div className="flex flex-wrap items-center gap-3">
                 <Link
                   href="/enterprise"
                   className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap flex items-center gap-1.5 transition-colors"
                 >
-                  <span>{t('Request Enterprise Architecture Demo', 'اطلب عرضاً للحلول المؤسسية')}</span>
+                  <span>{t('Explore Enterprise & White-Label', 'استكشف الحلول المؤسسية')}</span>
                   <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+                </Link>
+                <Link
+                  href="/register?role=ngo&plan=FREE_NGO_HUMANITARIAN"
+                  className="px-4 py-2.5 rounded-xl border border-sky-500/40 text-sky-400 hover:bg-sky-500/10 font-bold text-xs whitespace-nowrap transition-colors"
+                >
+                  {t('Register UN / NGO Free ($0)', 'تسجيل منظمة مجاناً ($0)')}
                 </Link>
                 <span className="text-xs font-mono theme-muted" dir="ltr">
                   API · Webhooks · PostGIS · TimescaleDB
@@ -488,31 +653,34 @@ export function PlatformHomeView() {
               {t('Browse All Trucks', 'عرض جميع الشاحنات')}
             </Link>
           </div>
-          {trucks.map((tr) => (
-            <Link
-              key={tr.id}
-              href={`/${tr.slug}`}
-              className="lightable-card rounded-2xl p-4 flex items-center justify-between gap-4 group"
-            >
-              <div className="min-w-0">
-                <div className="font-mono text-xs text-amber-500 font-bold" dir="ltr">
-                  {tr.plate} · {tr.type}
+          {trucks.map((tr) => {
+            const priced = formatTruckPrimaryPrice(tr, formatMoney, isAr);
+            return (
+              <Link
+                key={tr.id}
+                href={`/${tr.slug}`}
+                className="lightable-card rounded-2xl p-4 flex items-center justify-between gap-4 group"
+              >
+                <div className="min-w-0">
+                  <div className="font-mono text-xs text-amber-500 font-bold" dir="ltr">
+                    {tr.plate ? `${tr.plate} · ` : ''}{tr.type}
+                  </div>
+                  <div className="font-bold truncate group-hover:text-amber-500 transition-colors">
+                    {tr.model}
+                  </div>
+                  <div className="text-xs theme-muted truncate">
+                    {t(tr.corridorLabelEn || tr.city_en || 'Yemen', tr.corridorLabelAr || tr.city_ar || 'اليمن')}
+                  </div>
                 </div>
-                <div className="font-bold truncate group-hover:text-amber-500 transition-colors">
-                  {tr.model}
+                <div className="text-end shrink-0">
+                  <div className="font-mono font-extrabold text-amber-500 text-sm" dir="ltr">
+                    {priced.headline}
+                  </div>
+                  <div className="text-[11px] theme-muted">{priced.subline || priced.modeLabel}</div>
                 </div>
-                <div className="text-xs theme-muted truncate">
-                  {t(tr.corridorLabelEn || tr.city_en || 'Yemen', tr.corridorLabelAr || tr.city_ar || 'اليمن')}
-                </div>
-              </div>
-              <div className="text-end shrink-0">
-                <div className="font-mono font-extrabold text-amber-500" dir="ltr">
-                  {formatMoney(tr.rate)}
-                </div>
-                <div className="text-[11px] theme-muted">/{t('day', 'يوم')}</div>
-              </div>
-            </Link>
-          ))}
+              </Link>
+            );
+          })}
         </div>
 
         <div className="space-y-3">

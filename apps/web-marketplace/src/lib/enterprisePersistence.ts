@@ -5,6 +5,8 @@ import type {
   ShipperProcurementPolicy,
   TenantFeatureFlags,
   TenantPublicProfile,
+  TruckPricingProfile,
+  TruckRichProfile,
 } from '@trucker-os/shared-contracts';
 
 export const TRUCKER_YE_BRAND_DEFAULTS = {
@@ -21,6 +23,39 @@ export interface PersistedTenantGovernance {
   featureFlags: TenantFeatureFlags;
 }
 
+export interface PersistedTruckClaim {
+  truckId: string;
+  plate: string;
+  tenantSlug: string;
+  tenantNameEn: string;
+  tenantNameAr: string;
+  ownerEmail: string;
+  ownerPhone: string;
+  claimedByUserId: string;
+  claimedAt: string;
+  claimedByRole: string;
+}
+
+export interface PersistedTruckProfileOverride {
+  truckId: string;
+  model?: string;
+  plate?: string;
+  type?: string;
+  payloadKg?: number;
+  driver?: string;
+  license?: string;
+  rate?: number;
+  perKmRateCents?: number;
+  status?: string;
+  gcc_cross_border_approved?: boolean;
+  has_reefer_unit?: boolean;
+  pricingProfile?: TruckPricingProfile;
+  richProfile?: TruckRichProfile;
+  archived?: boolean;
+  archivedAt?: string;
+  updatedAt: string;
+}
+
 export interface PersistedEnterpriseState {
   version: 1;
   updatedAt: string;
@@ -30,6 +65,9 @@ export interface PersistedEnterpriseState {
   tenants: Record<string, TenantPublicProfile>;
   tenantGovernance: Record<string, PersistedTenantGovernance>;
   shipperPolicies: Record<string, Partial<ShipperProcurementPolicy>>;
+  truckOwnershipClaims?: Record<string, PersistedTruckClaim>;
+  truckProfiles?: Record<string, PersistedTruckProfileOverride>;
+  deletedTruckIds?: string[];
 }
 
 function getStateFilePath(): string {
@@ -47,6 +85,9 @@ function createEmptyState(): PersistedEnterpriseState {
     tenants: {},
     tenantGovernance: {},
     shipperPolicies: {},
+    truckOwnershipClaims: {},
+    truckProfiles: {},
+    deletedTruckIds: [],
   };
 }
 
@@ -76,6 +117,17 @@ export function loadEnterpriseState(): PersistedEnterpriseState {
         parsed.shipperPolicies && typeof parsed.shipperPolicies === 'object'
           ? parsed.shipperPolicies
           : {},
+      truckOwnershipClaims:
+        parsed.truckOwnershipClaims && typeof parsed.truckOwnershipClaims === 'object'
+          ? parsed.truckOwnershipClaims
+          : {},
+      truckProfiles:
+        parsed.truckProfiles && typeof parsed.truckProfiles === 'object'
+          ? parsed.truckProfiles
+          : {},
+      deletedTruckIds: Array.isArray(parsed.deletedTruckIds)
+        ? parsed.deletedTruckIds.filter((id): id is string => typeof id === 'string')
+        : [],
     };
   } catch {
     return createEmptyState();
@@ -156,5 +208,65 @@ export function setMockDataPurgedFlag(purged: boolean): void {
   saveEnterpriseState((state) => {
     state.mockDataPurged = purged;
     state.mockDataPurgedAt = purged ? new Date().toISOString() : undefined;
+  });
+}
+
+export function persistTruckOwnershipClaim(claim: PersistedTruckClaim): void {
+  saveEnterpriseState((state) => {
+    if (!state.truckOwnershipClaims) state.truckOwnershipClaims = {};
+    state.truckOwnershipClaims[claim.truckId] = claim;
+  });
+}
+
+export function removeTruckOwnershipClaim(truckId: string): void {
+  saveEnterpriseState((state) => {
+    if (state.truckOwnershipClaims && truckId in state.truckOwnershipClaims) {
+      delete state.truckOwnershipClaims[truckId];
+    }
+  });
+}
+
+export function persistTruckProfileOverride(
+  truckId: string,
+  patch: Omit<PersistedTruckProfileOverride, 'truckId' | 'updatedAt'>
+): PersistedTruckProfileOverride {
+  const now = new Date().toISOString();
+  let merged: PersistedTruckProfileOverride = {
+    truckId,
+    ...patch,
+    updatedAt: now,
+  };
+  saveEnterpriseState((state) => {
+    if (!state.truckProfiles) state.truckProfiles = {};
+    const existing = state.truckProfiles[truckId];
+    merged = {
+      ...(existing || { truckId }),
+      ...patch,
+      richProfile:
+        patch.richProfile !== undefined
+          ? { ...(existing?.richProfile || {}), ...patch.richProfile }
+          : existing?.richProfile,
+      updatedAt: now,
+    };
+    state.truckProfiles[truckId] = merged;
+    if (Array.isArray(state.deletedTruckIds)) {
+      state.deletedTruckIds = state.deletedTruckIds.filter((id) => id !== truckId);
+    }
+  });
+  return merged;
+}
+
+export function markTruckDeleted(truckId: string): void {
+  saveEnterpriseState((state) => {
+    if (!Array.isArray(state.deletedTruckIds)) state.deletedTruckIds = [];
+    if (!state.deletedTruckIds.includes(truckId)) {
+      state.deletedTruckIds.push(truckId);
+    }
+    if (state.truckProfiles && truckId in state.truckProfiles) {
+      delete state.truckProfiles[truckId];
+    }
+    if (state.truckOwnershipClaims && truckId in state.truckOwnershipClaims) {
+      delete state.truckOwnershipClaims[truckId];
+    }
   });
 }

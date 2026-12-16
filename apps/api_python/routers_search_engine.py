@@ -190,9 +190,23 @@ async def omni_search(
     if truck_type is not None:
         truck_stmt = truck_stmt.where(Truck.truck_type == truck_type)
     if like_pattern:
+        plate_norm = (
+            search_term.replace("/", "").replace("-", "").replace("_", "").replace(" ", "")
+        )
+        plate_norm_like = f"%{plate_norm}%" if plate_norm else like_pattern
+        normalized_plate_col = func.replace(
+            func.replace(
+                func.replace(func.replace(Truck.plate_number, "/", ""), "-", ""),
+                "_",
+                "",
+            ),
+            " ",
+            "",
+        )
         truck_stmt = truck_stmt.where(
             or_(
                 Truck.plate_number.ilike(like_pattern),
+                normalized_plate_col.ilike(plate_norm_like),
                 Truck.make_model.ilike(like_pattern),
                 cast(Truck.id, String).ilike(like_pattern),
                 Tenant.name_en.ilike(like_pattern),

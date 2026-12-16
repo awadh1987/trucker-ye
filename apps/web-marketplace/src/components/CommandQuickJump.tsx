@@ -50,15 +50,60 @@ interface CommandQuickJumpProps {
 
 interface JumpEntry {
   id: string;
-  section: 'RECENT' | 'PORTAL' | 'PAGE' | 'HUB' | 'ACTION';
+  section: 'RECENT' | 'TRUCK' | 'SHIPMENT' | 'ORG' | 'PORTAL' | 'PAGE' | 'HUB' | 'ACTION';
   labelEn: string;
   labelAr: string;
   subEn: string;
   subAr: string;
   badge?: string;
+  matchedFields?: string[];
   href?: string;
   action?: () => void;
   icon: React.ReactNode;
+}
+
+type GlobalSearchTab = 'ALL' | 'TRUCKS' | 'SHIPMENTS' | 'ORGS' | 'PORTALS_HUBS';
+
+interface LiveSearchPayload {
+  trucks?: Array<{
+    vehicle_id: string;
+    slug: string;
+    plate_number: string;
+    make_model: string;
+    truck_type: string;
+    city_en?: string;
+    city_ar?: string;
+    corridor_label_en?: string;
+    corridor_label_ar?: string;
+    carrier_name_en?: string;
+    carrier_name_ar?: string;
+    isSampleDemo?: boolean;
+    unclaimedLegacy?: boolean;
+    matchedFields?: string[];
+  }>;
+  shipments?: Array<{
+    id: string;
+    slug: string;
+    ref: string;
+    titleEn: string;
+    titleAr: string;
+    route: string;
+    routeAr?: string;
+    isSampleDemo?: boolean;
+    matchedFields?: string[];
+  }>;
+  organizations?: Array<{
+    id: string;
+    slug: string;
+    nameEn: string;
+    nameAr: string;
+    tenantType: string;
+    cityEn: string;
+    cityAr: string;
+    activeTrucksCount: number;
+    ngoTenderEligible?: boolean;
+    matchedFields?: string[];
+  }>;
 }
 
 const RECENT_STORAGE_KEY = 'trucker_os_recent_jumps';
@@ -83,9 +128,12 @@ export function CommandQuickJump({
   t,
 }: CommandQuickJumpProps) {
   const router = useRouter();
-  const { user } = useTrucker();
+  const { user, apiBase } = useTrucker();
   const isAr = locale === 'ar';
   const [query, setQuery] = useState('');
+  const [entityTab, setEntityTab] = useState<GlobalSearchTab>('ALL');
+  const [liveResults, setLiveResults] = useState<LiveSearchPayload | null>(null);
+  const [searchingLive, setSearchingLive] = useState(false);
   const [highlightIdx, setHighlightIdx] = useState(0);
   const [recents, setRecents] = useState<StoredRecent[]>([]);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -94,6 +142,7 @@ export function CommandQuickJump({
   useEffect(() => {
     if (!open) return;
     setQuery('');
+    setEntityTab('ALL');
     setHighlightIdx(0);
     try {
       const raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
@@ -107,6 +156,30 @@ export function CommandQuickJump({
     const timer = setTimeout(() => inputRef.current?.focus(), 20);
     return () => clearTimeout(timer);
   }, [open]);
+
+  // Live debounced multi-entity search across trucks (incl. 1/46850 Fuso), shipments & organizations
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      setSearchingLive(true);
+      const sp = new URLSearchParams({ radius_km: '5000' });
+      if (query.trim()) sp.set('q', query.trim());
+      fetch(`${apiBase}/v2/search/multi?${sp.toString()}`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data: LiveSearchPayload | null) => {
+          if (active && data) setLiveResults(data);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (active) setSearchingLive(false);
+        });
+    }, query.trim() ? 160 : 20);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [open, query, apiBase]);
 
   const staticPortals: JumpEntry[] = useMemo(() => {
     const entries: JumpEntry[] = [
@@ -170,7 +243,7 @@ export function CommandQuickJump({
         section: 'PORTAL',
         labelEn: 'Super Admin Control Tower',
         labelAr: 'برج تحكم الإدارة العليا',
-        subEn: '4-currency FX rates, fee policies, WhatsApp 2FA & audit',
+        subEn: 'Multi-currency FX rates, fee policies, WhatsApp 2FA & audit',
         subAr: 'أسعار الصرف الرباعية، العمولات، التحقق الثنائي والسجل',
         badge: 'SUPER',
         href: '/super-admin',
@@ -205,23 +278,27 @@ export function CommandQuickJump({
       {
         id: 'page-estimator',
         section: 'PAGE',
-        labelEn: '4-Currency Corridor Rate Estimator',
-        labelAr: 'حاسبة أجور الشحن بـ 4 عملات',
+        labelEn: 'Multi-Currency Corridor Rate Estimator',
+        labelAr: 'حاسبة أجور الشحن متعددة العملات',
         subEn: '22 truck classes, auto-border customs & live quotes',
         subAr: '22 نوع شاحنة، عبور حدودي تلقائي وتسعير مباشر',
         href: '/#rate-estimator',
         icon: <Calculator className="w-4 h-4 text-amber-400" />,
       },
-      {
-        id: 'page-account',
-        section: 'PAGE',
-        labelEn: 'Account, Role Switcher & WhatsApp 2FA',
-        labelAr: 'الحساب وتبديل الأدوار والتحقق عبر واتساب',
-        subEn: 'Manage HYBRID dual-client profile and security',
-        subAr: 'إدارة ملف الحساب الهجين والأمان الثنائي',
-        href: '/account',
-        icon: <UserCircle2 className="w-4 h-4 text-slate-300" />,
-      },
+      ...(user
+        ? [
+            {
+              id: 'page-account',
+              section: 'PAGE' as const,
+              labelEn: 'Account, Role Switcher & WhatsApp 2FA',
+              labelAr: 'الحساب وتبديل الأدوار والتحقق عبر واتساب',
+              subEn: 'Manage HYBRID dual-client profile and security',
+              subAr: 'إدارة ملف الحساب الهجين والأمان الثنائي',
+              href: '/account',
+              icon: <UserCircle2 className="w-4 h-4 text-slate-300" />,
+            },
+          ]
+        : []),
       {
         id: 'page-for-truckers',
         section: 'PAGE',
@@ -253,7 +330,7 @@ export function CommandQuickJump({
         icon: <Building2 className="w-4 h-4 text-sky-400" />,
       },
     ],
-    []
+    [user]
   );
 
   const quickActions: JumpEntry[] = useMemo(() => {
@@ -266,8 +343,8 @@ export function CommandQuickJump({
         section: 'ACTION',
         labelEn: 'Ask Nova — 24/7 AI Concierge & Voice Support',
         labelAr: 'اسأل نوفا — المساعد الذكي وخدمة العملاء 24/7',
-        subEn: '4-currency quotes, live search, tracking & support tickets',
-        subAr: 'تسعير 4 عملات، بحث حي، تتبع الشحنات وفتح تذاكر الدعم',
+        subEn: 'Multi-currency quotes, live search, tracking & support tickets',
+        subAr: 'تسعير متعدد العملات، بحث حي، تتبع الشحنات وفتح تذاكر الدعم',
         badge: 'NOVA AI',
         action: () => openAiVoiceConcierge({ agent: 'NOVA' }),
         icon: <Headphones className="w-4 h-4 text-sky-400" />,
@@ -341,7 +418,7 @@ export function CommandQuickJump({
     ];
   }, [currency, locale, setCurrency, setLocale, setTheme, theme]);
 
-  const entries = useMemo(() => {
+  const allEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list: JumpEntry[] = [];
 
@@ -361,6 +438,62 @@ export function CommandQuickJump({
       }
     }
 
+    // Live Multi-Entity Trucks (normalized plate 1/46850, model Fuso, carrier, pricing, standby/sanad)
+    const liveTrucks = liveResults?.trucks || [];
+    for (const tr of liveTrucks.slice(0, q ? 12 : 4)) {
+      const platePart = tr.plate_number ? `${tr.plate_number} · ` : '';
+      list.push({
+        id: `truck-${tr.vehicle_id}`,
+        section: 'TRUCK',
+        labelEn: `${platePart}${tr.make_model}`,
+        labelAr: `${platePart}${tr.make_model}`,
+        subEn: `${tr.truck_type.replace(/_/g, ' ')} · ${tr.corridor_label_en || tr.city_en || 'Yemen & GCC'}${tr.carrier_name_en ? ` · ${tr.carrier_name_en}` : ''}`,
+        subAr: `${tr.truck_type.replace(/_/g, ' ')} · ${tr.corridor_label_ar || tr.city_ar || 'اليمن والخليج'}${tr.carrier_name_ar ? ` · ${tr.carrier_name_ar}` : ''}`,
+        badge: tr.unclaimedLegacy
+          ? 'REAL · UNCLAIMED'
+          : tr.isSampleDemo
+            ? 'DEMO'
+            : 'LIVE TRUCK',
+        matchedFields: tr.matchedFields,
+        href: `/${tr.slug}`,
+        icon: <Truck className="w-4 h-4 text-emerald-400" />,
+      });
+    }
+
+    // Live Multi-Entity Shipments
+    const liveShipments = liveResults?.shipments || [];
+    for (const sh of liveShipments.slice(0, q ? 10 : 3)) {
+      list.push({
+        id: `shp-${sh.id}`,
+        section: 'SHIPMENT',
+        labelEn: `${sh.ref} — ${sh.titleEn}`,
+        labelAr: `${sh.ref} — ${sh.titleAr}`,
+        subEn: sh.route,
+        subAr: sh.routeAr || sh.route,
+        badge: sh.isSampleDemo ? 'DEMO LOAD' : 'LIVE LOAD',
+        matchedFields: sh.matchedFields,
+        href: `/${sh.slug}`,
+        icon: <Package className="w-4 h-4 text-amber-400" />,
+      });
+    }
+
+    // Live Multi-Entity Organizations (Transporters, Shippers, NGOs, 3PLs, Customs Brokers)
+    const liveOrgs = liveResults?.organizations || [];
+    for (const org of liveOrgs.slice(0, q ? 10 : 4)) {
+      list.push({
+        id: `org-${org.id}`,
+        section: 'ORG',
+        labelEn: org.nameEn,
+        labelAr: org.nameAr,
+        subEn: `${org.tenantType.replace(/_/g, ' ')} · ${org.cityEn}${org.ngoTenderEligible ? ' · >= 5 Certified Trucks' : ''}`,
+        subAr: `${org.tenantType.replace(/_/g, ' ')} · ${org.cityAr}${org.ngoTenderEligible ? ' · ≥ 5 شاحنات معتمدة' : ''}`,
+        badge: org.tenantType,
+        matchedFields: org.matchedFields,
+        href: `/${org.slug}`,
+        icon: <Building2 className="w-4 h-4 text-sky-400" />,
+      });
+    }
+
     const matchEntry = (e: JumpEntry) => {
       if (!q) return true;
       return (
@@ -377,7 +510,7 @@ export function CommandQuickJump({
     for (const pg of staticPages) if (matchEntry(pg)) list.push(pg);
 
     // Hub search from unified 110-hub registry
-    const hubLimit = q ? 12 : 6;
+    const hubLimit = q ? 10 : 5;
     const hubs = searchGeoHubs(query).slice(0, hubLimit);
     for (const hub of hubs) {
       list.push({
@@ -395,7 +528,27 @@ export function CommandQuickJump({
 
     for (const act of quickActions) if (matchEntry(act)) list.push(act);
     return list;
-  }, [query, recents, staticPortals, staticPages, quickActions]);
+  }, [query, recents, liveResults, staticPortals, staticPages, quickActions]);
+
+  const tabCounts = useMemo(() => {
+    const trucks = allEntries.filter((e) => e.section === 'TRUCK').length;
+    const shipments = allEntries.filter((e) => e.section === 'SHIPMENT').length;
+    const orgs = allEntries.filter((e) => e.section === 'ORG').length;
+    const portalsHubs = allEntries.filter(
+      (e) => e.section === 'PORTAL' || e.section === 'PAGE' || e.section === 'HUB' || e.section === 'ACTION'
+    ).length;
+    return { all: allEntries.length, trucks, shipments, orgs, portalsHubs };
+  }, [allEntries]);
+
+  const entries = useMemo(() => {
+    if (entityTab === 'ALL') return allEntries;
+    if (entityTab === 'TRUCKS') return allEntries.filter((e) => e.section === 'TRUCK');
+    if (entityTab === 'SHIPMENTS') return allEntries.filter((e) => e.section === 'SHIPMENT');
+    if (entityTab === 'ORGS') return allEntries.filter((e) => e.section === 'ORG');
+    return allEntries.filter(
+      (e) => e.section === 'PORTAL' || e.section === 'PAGE' || e.section === 'HUB' || e.section === 'ACTION'
+    );
+  }, [allEntries, entityTab]);
 
   useEffect(() => {
     setHighlightIdx(0);
@@ -459,6 +612,9 @@ export function CommandQuickJump({
     titleAr: string;
   }[] = [
     { key: 'RECENT', titleEn: 'Recent Jumps', titleAr: 'آخر الزيارات' },
+    { key: 'TRUCK', titleEn: 'Trucks & Fleet Units (Live & Sample)', titleAr: 'الشاحنات والأساطيل (حية ونموذجية)' },
+    { key: 'SHIPMENT', titleEn: 'Shipments & Freight Loads', titleAr: 'الشحنات والعطاءات المفتوحة' },
+    { key: 'ORG', titleEn: 'Transporters, Companies, NGOs & Brokers', titleAr: 'الناقلون والشركات والمنظمات والمخلّصون' },
     { key: 'PORTAL', titleEn: 'Portals & Admin Consoles', titleAr: 'البوابات ولوحات التحكم' },
     { key: 'PAGE', titleEn: 'Marketplace & Tools', titleAr: 'السوق والأدوات' },
     { key: 'HUB', titleEn: 'Yemen & GCC Logistics Hubs (110)', titleAr: 'محاور ومنافذ اليمن والخليج (110)' },
@@ -489,15 +645,23 @@ export function CommandQuickJump({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder={t(
-              'Jump to any of 110 Yemen & GCC hubs, portal, admin console, or action...',
-              'انتقل فوراً إلى أي من 110 محور في اليمن والخليج أو بوابة أو إجراء...'
+              'Search plate (e.g. 1/46850, Fuso), shipments, carriers, companies, NGOs, customs, hubs...',
+              'ابحث برقم اللوحة (مثل 1/46850، Fuso)، الشحنات، الناقلين، الشركات، المنظمات، الجمارك، المحاور...'
             )}
             className="flex-1 bg-transparent text-sm text-slate-100 placeholder:text-slate-400 focus:outline-none min-w-0"
           />
-          {query && (
+          {searchingLive && (
+            <span className="text-[10px] font-mono text-amber-400 shrink-0">
+              {t('Searching...', 'بحث...')}
+            </span>
+          )}
+          {(query || entityTab !== 'ALL') && (
             <button
               type="button"
-              onClick={() => setQuery('')}
+              onClick={() => {
+                setQuery('');
+                setEntityTab('ALL');
+              }}
               aria-label={t('Clear search', 'مسح البحث')}
               className="px-2 py-1 rounded-md text-[11px] font-semibold text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
             >
@@ -512,6 +676,33 @@ export function CommandQuickJump({
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+
+        {/* Multi-Entity Scope Tabs */}
+        <div className="px-3 py-2 border-b border-slate-700/60 flex flex-wrap items-center gap-1.5 shrink-0 bg-slate-950/40">
+          {(
+            [
+              { id: 'ALL', en: 'All', ar: 'الكل', count: tabCounts.all },
+              { id: 'TRUCKS', en: 'Trucks', ar: 'الشاحنات', count: tabCounts.trucks },
+              { id: 'SHIPMENTS', en: 'Shipments', ar: 'الشحنات', count: tabCounts.shipments },
+              { id: 'ORGS', en: 'Transporters & Companies', ar: 'الناقلون والشركات', count: tabCounts.orgs },
+              { id: 'PORTALS_HUBS', en: 'Portals & Corridors', ar: 'البوابات والممرات', count: tabCounts.portalsHubs },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setEntityTab(tab.id)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                entityTab === tab.id
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'bg-slate-900/70 text-slate-300 hover:text-white border border-slate-700/60'
+              }`}
+            >
+              <span>{isAr ? tab.ar : tab.en}</span>
+              <span className="font-mono text-[10px] opacity-80">({tab.count})</span>
+            </button>
+          ))}
         </div>
 
         {/* Scrollable Results */}
@@ -562,6 +753,18 @@ export function CommandQuickJump({
                               <div className="text-[11px] text-slate-400 truncate">
                                 {isAr ? item.subAr : item.subEn}
                               </div>
+                              {item.matchedFields && item.matchedFields.length > 0 && (
+                                <div className="flex flex-wrap gap-1 mt-1">
+                                  {item.matchedFields.slice(0, 3).map((mf) => (
+                                    <span
+                                      key={mf}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[9px] font-mono font-bold"
+                                    >
+                                      {mf}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">

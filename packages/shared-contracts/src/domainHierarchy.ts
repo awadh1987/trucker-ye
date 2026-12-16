@@ -308,6 +308,8 @@ export function computeSubdomainRewritePath(
       return `/${slug}`;
     }
     const allowedTenantSubpaths = [
+      '/client-portal',
+      '/portal',
       '/fleet',
       '/loads',
       '/escrow',
@@ -315,6 +317,14 @@ export function computeSubdomainRewritePath(
       '/login',
       '/admin/fleet',
       '/admin/shipper',
+      '/truck-portal',
+      '/shipper-portal',
+      '/truck-admin',
+      '/shipper-admin',
+      '/ngo-portal',
+      '/customs-portal',
+      '/procurement-portal',
+      '/tenders-portal',
     ];
     if (allowedTenantSubpaths.some((p) => safePath === p || safePath.startsWith(`${p}/`))) {
       return `/${slug}${safePath}`;

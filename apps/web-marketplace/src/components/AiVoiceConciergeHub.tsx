@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CORE_YEMEN_GCC_CURRENCY_CODES,
   CURRENCY_CODES,
   CURRENCY_SPECS,
   type CurrencyCode,
@@ -136,6 +137,8 @@ export function AiVoiceConciergeHub({
 
   // Voice & TTS state
   const [isListening, setIsListening] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceUnsupported, setVoiceUnsupported] = useState(false);
   const [autoSpeak, setAutoSpeak] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
@@ -255,6 +258,7 @@ export function AiVoiceConciergeHub({
             currency,
             preferredAgent: agentToUse,
             pagePath: pathname,
+            tenantSlug: user?.tenant_slug,
             voiceMode: voiceOrigin || autoSpeak,
             history: historyPayload,
           }),
@@ -288,8 +292,8 @@ export function AiVoiceConciergeHub({
           {
             id: `err-${Date.now()}`,
             role: 'assistant',
-            textEn: `I ran into a temporary connection hiccup (${errText}). Please try again or reach our 24/7 WhatsApp desk at +967 777 100 200.`,
-            textAr: `حدث انقطاع مؤقت في الاتصال (${errText}). يُرجى المحاولة مجدداً أو التواصل مع فريق الواتساب على مدار الساعة +967 777 100 200.`,
+            textEn: `I ran into a temporary connection hiccup (${errText}). Please try again or reach our 24/7 WhatsApp desk at +967 736 735 733.`,
+            textAr: `حدث انقطاع مؤقت في الاتصال (${errText}). يُرجى المحاولة مجدداً أو التواصل مع فريق الواتساب على مدار الساعة +967 736 735 733.`,
             timestamp: new Date().toISOString(),
           },
         ]);
@@ -297,7 +301,7 @@ export function AiVoiceConciergeHub({
         setLoading(false);
       }
     },
-    [autoSpeak, currency, isAr, loading, locale, messages, pathname, selectedAgent, speakText]
+    [autoSpeak, currency, isAr, loading, locale, messages, pathname, selectedAgent, speakText, user?.tenant_slug]
   );
 
   // Listen for global open-ai-assistant events (from Navbar, CommandQuickJump, or Portals)
@@ -376,6 +380,8 @@ export function AiVoiceConciergeHub({
     }
 
     setVoiceUnsupported(false);
+    setVoiceError(null);
+    setInterimTranscript('');
     const recognition = new SpeechRec();
     recognition.lang = locale === 'ar' ? 'ar-SA' : 'en-US';
     recognition.continuous = false;
@@ -394,15 +400,41 @@ export function AiVoiceConciergeHub({
           interim += txt;
         }
       }
+      setInterimTranscript(interim.trim());
       setInputValue((finalTranscript || interim).trim());
     };
 
-    recognition.onerror = () => {
+    recognition.onerror = (event) => {
       setIsListening(false);
+      setInterimTranscript('');
+      const code = event?.error || 'unknown';
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setVoiceError(
+          t(
+            'Microphone permission was denied. Please allow microphone access in your browser settings.',
+            'تم رفض إذن الميكروفون. يُرجى السماح للمتصفح بالوصول إلى الميكروفون.'
+          )
+        );
+      } else if (code === 'no-speech') {
+        setVoiceError(
+          t(
+            'No speech detected — tap the mic and speak clearly.',
+            'لم يتم التقاط صوت — اضغط على الميكروفون وتحدث بوضوح.'
+          )
+        );
+      } else if (code !== 'aborted') {
+        setVoiceError(
+          t(
+            `Voice input interrupted (${code}). You can type or retry.`,
+            `توقف الإدخال الصوتي (${code}). يمكنك الكتابة أو المحاولة مجدداً.`
+          )
+        );
+      }
     };
 
     recognition.onend = () => {
       setIsListening(false);
+      setInterimTranscript('');
       const spoken = finalTranscript.trim();
       if (spoken) {
         sendMessage(spoken, undefined, true);
@@ -562,7 +594,7 @@ export function AiVoiceConciergeHub({
                   <p className="text-[11px] theme-muted truncate">
                     {activePersonaSpec
                       ? t(activePersonaSpec.titleEn, activePersonaSpec.titleAr)
-                      : t('Search · 4-Currency Analysis · Voice Care', 'بحث حي · تحليل 4 عملات · صوت عربي/إنجليزي')}
+                      : t('Search · Multi-Currency Analysis · Voice Care', 'بحث حي · تحليل متعدد العملات · صوت عربي/إنجليزي')}
                   </p>
                 </div>
               </div>
@@ -684,7 +716,7 @@ export function AiVoiceConciergeHub({
                     <p className="text-sm leading-relaxed">
                       {t(
                         'Hello! I can search 110 Yemen & GCC hubs, estimate rates across USD, SAR, YER (Aden) & YER (Sana’a), track shipments, run Atlas hands-free driver check-calls, audit eBOL/ePOD seals, or connect you to 24/7 human support.',
-                        'أهلاً بك! يمكنني البحث في 110 مركزاً باليمن والخليج، وتقدير الأسعار بالعملات الأربع (الدولار، الريال السعودي، ريال عدن، ريال صنعاء)، وتتبع الشحنات، وإجراء متابعة أطلس الصوتية للسائقين، وتدقيق بوالص eBOL/ePOD، أو ربطك فوراً بفريق الدعم البشري 24/7.'
+                        'أهلاً بك! يمكنني البحث في 110 مركزاً باليمن والخليج، وتقدير الأسعار بـ 16 عملة (الدولار، الريال السعودي، ريال عدن، ريال صنعاء، الدرهم الإماراتي، القطري، الكويتي، العماني، اليورو، الإسترليني وغيرها)، وتتبع الشحنات، وإجراء متابعة أطلس الصوتية للسائقين، وتدقيق بوالص eBOL/ePOD، أو ربطك فوراً بفريق الدعم البشري 24/7.'
                       )}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] theme-muted">
@@ -865,7 +897,7 @@ export function AiVoiceConciergeHub({
                       </div>
                     )}
 
-                    {/* 4-Currency Rate Analysis Card */}
+                    {/* Multi-Currency Rate Analysis Card */}
                     {!isUser && turn?.rateAnalysis && (
                       <div className="w-full max-w-[94%] theme-card rounded-2xl p-3.5 space-y-2.5 border border-amber-500/30">
                         <div className="flex items-center justify-between gap-2">
@@ -881,8 +913,10 @@ export function AiVoiceConciergeHub({
                         </div>
 
                         <div className="grid grid-cols-2 gap-2">
-                          {CURRENCY_CODES.map((code) => {
+                          {Array.from(new Set([...CORE_YEMEN_GCC_CURRENCY_CODES, currency])).map((code) => {
                             const active = code === currency;
+                            const entry = turn.rateAnalysis!.currencies[code];
+                            if (!entry) return null;
                             return (
                               <div
                                 key={code}
@@ -896,9 +930,7 @@ export function AiVoiceConciergeHub({
                                   {isAr ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].code.replace('_', ' ')}
                                 </div>
                                 <div className="text-xs font-extrabold font-mono tabular-nums mt-0.5">
-                                  {isAr
-                                    ? turn.rateAnalysis!.currencies[code].formattedAr
-                                    : turn.rateAnalysis!.currencies[code].formattedEn}
+                                  {isAr ? entry.formattedAr : entry.formattedEn}
                                 </div>
                               </div>
                             );
@@ -1039,6 +1071,58 @@ export function AiVoiceConciergeHub({
                       </div>
                     )}
 
+                    {/* Interactive Quick-Action Chips */}
+                    {!isUser && turn?.quickActions && turn.quickActions.length > 0 && (
+                      <div className="w-full max-w-[94%] flex flex-wrap gap-1.5 pt-1">
+                        {turn.quickActions.map((qa) => {
+                          if (qa.href) {
+                            if (qa.external || /^https?:\/\//i.test(qa.href)) {
+                              return (
+                                <a
+                                  key={qa.id}
+                                  href={qa.href}
+                                  onClick={() => setOpen(false)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-bold text-amber-600 dark:text-amber-300 transition-colors"
+                                >
+                                  <span>{t(qa.labelEn, qa.labelAr)}</span>
+                                  <ArrowUpRight className="w-3 h-3 shrink-0" />
+                                </a>
+                              );
+                            }
+                            return (
+                              <Link
+                                key={qa.id}
+                                href={qa.href}
+                                onClick={() => setOpen(false)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-bold text-amber-600 dark:text-amber-300 transition-colors"
+                              >
+                                <span>{t(qa.labelEn, qa.labelAr)}</span>
+                                <ArrowUpRight className="w-3 h-3 shrink-0" />
+                              </Link>
+                            );
+                          }
+                          return (
+                            <button
+                              key={qa.id}
+                              type="button"
+                              onClick={() =>
+                                sendMessage(
+                                  locale === 'ar'
+                                    ? qa.promptAr || qa.labelAr
+                                    : qa.promptEn || qa.labelEn,
+                                  qa.agent
+                                )
+                              }
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-[var(--border-subtle)] theme-surface hover:border-amber-500/60 text-[11px] font-bold cursor-pointer transition-colors"
+                            >
+                              <Sparkles className="w-3 h-3 text-amber-500 shrink-0" />
+                              <span>{t(qa.labelEn, qa.labelAr)}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
                     {/* Human Dispatch / 24/7 Customer Support Escalation Card */}
                     {!isUser && turn?.escalation && (
                       <div className="w-full max-w-[94%] rounded-2xl border border-emerald-500/35 bg-emerald-500/8 p-3 space-y-2">
@@ -1098,19 +1182,36 @@ export function AiVoiceConciergeHub({
                 </p>
               )}
 
+              {voiceError && (
+                <p className="text-[11px] text-rose-400 px-1 flex items-center justify-between gap-2">
+                  <span>{voiceError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setVoiceError(null)}
+                    className="underline text-[10px] cursor-pointer shrink-0"
+                  >
+                    {t('Dismiss', 'إغلاق')}
+                  </button>
+                </p>
+              )}
+
               {isListening && (
-                <div className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-bold flex items-center justify-between">
-                  <span className="inline-flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
-                    {t(
-                      `Listening (${locale === 'ar' ? 'Arabic' : 'English'}) — speak naturally...`,
-                      'أستمع إليك الآن بالعربية — تفضل بالحديث...'
-                    )}
+                <div className="px-3 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs font-bold flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-2 truncate">
+                    <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping shrink-0" />
+                    <span className="truncate">
+                      {interimTranscript
+                        ? interimTranscript
+                        : t(
+                            `Listening (${locale === 'ar' ? 'Arabic' : 'English'}) — speak naturally...`,
+                            'أستمع إليك الآن بالعربية — تفضل بالحديث...'
+                          )}
+                    </span>
                   </span>
                   <button
                     type="button"
                     onClick={toggleVoiceInput}
-                    className="underline text-[11px] cursor-pointer"
+                    className="underline text-[11px] cursor-pointer shrink-0"
                   >
                     {t('Done', 'إنهاء')}
                   </button>

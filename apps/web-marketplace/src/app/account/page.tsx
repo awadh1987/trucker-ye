@@ -40,6 +40,8 @@ const ROLE_META: Record<
   CARRIER: { en: 'Carrier / Fleet', ar: 'ناقل / أسطول', portalPath: '/truck-portal' },
   DRIVER: { en: 'Driver / Operator', ar: 'سائق / شاحنة', portalPath: '/truck-portal' },
   SHIPPER: { en: 'Shipper / Trader', ar: 'شاحن / تاجر', portalPath: '/shipper-portal' },
+  NGO: { en: 'UN / NGO Humanitarian', ar: 'منظمة أممية / إنسانية', portalPath: '/ngo-portal' },
+  CUSTOMS_BROKER: { en: 'Licensed Customs Broker', ar: 'مخلص جمركي مرخص', portalPath: '/customs-portal' },
   BROKER: { en: '3PL Broker', ar: 'وسيط 3PL', portalPath: '/shipper-portal' },
   ADMIN: { en: 'Platform Admin', ar: 'إدارة المنصة', portalPath: '/super-admin' },
 };

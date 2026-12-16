@@ -43,6 +43,7 @@ class CurrencySpec:
     """Immutable metadata for each supported operational currency."""
 
     code: CurrencyCode
+    group: str
     symbol_en: str
     symbol_ar: str
     name_en: str
@@ -53,13 +54,34 @@ class CurrencySpec:
 
     @property
     def minor_unit_scale(self) -> int:
-        """Number of minor units per 1 major unit (100 for USD/SAR, 1 for YER)."""
+        """Number of minor units per 1 major unit (1000 for KWD/BHD/OMR/JOD, 100 for USD/SAR/EUR, 1 for YER)."""
         return 10 ** self.minor_unit_decimals
+
+
+PG_LEGACY_ENUM_CURRENCIES: Final[frozenset[CurrencyCode]] = frozenset(
+    {
+        CurrencyCode.USD,
+        CurrencyCode.SAR,
+        CurrencyCode.YER_ADEN,
+        CurrencyCode.YER_SANAA,
+    }
+)
+
+_EXTENDED_FX_OVERRIDES: dict[CurrencyCode, tuple[Decimal, str, datetime]] = {}
+
+
+def _is_postgres_session(session: AsyncSession) -> bool:
+    try:
+        bind = session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+    except Exception:
+        return False
 
 
 CURRENCY_SPECS: Final[dict[CurrencyCode, CurrencySpec]] = {
     CurrencyCode.USD: CurrencySpec(
         code=CurrencyCode.USD,
+        group="YEMEN_GCC",
         symbol_en="$",
         symbol_ar="$",
         name_en="US Dollar",
@@ -70,6 +92,7 @@ CURRENCY_SPECS: Final[dict[CurrencyCode, CurrencySpec]] = {
     ),
     CurrencyCode.SAR: CurrencySpec(
         code=CurrencyCode.SAR,
+        group="YEMEN_GCC",
         symbol_en="SAR",
         symbol_ar="ر.س",
         name_en="Saudi Riyal",
@@ -80,6 +103,7 @@ CURRENCY_SPECS: Final[dict[CurrencyCode, CurrencySpec]] = {
     ),
     CurrencyCode.YER_ADEN: CurrencySpec(
         code=CurrencyCode.YER_ADEN,
+        group="YEMEN_GCC",
         symbol_en="YER (Aden)",
         symbol_ar="ر.ي (عدن)",
         name_en="Yemeni Rial — Aden",
@@ -90,6 +114,7 @@ CURRENCY_SPECS: Final[dict[CurrencyCode, CurrencySpec]] = {
     ),
     CurrencyCode.YER_SANAA: CurrencySpec(
         code=CurrencyCode.YER_SANAA,
+        group="YEMEN_GCC",
         symbol_en="YER (Sana'a)",
         symbol_ar="ر.ي (صنعاء)",
         name_en="Yemeni Rial — Sana'a",
@@ -97,6 +122,138 @@ CURRENCY_SPECS: Final[dict[CurrencyCode, CurrencySpec]] = {
         minor_unit_decimals=0,
         env_key="FX_RATE_USD_TO_YER_SANAA",
         default_rate_per_usd=Decimal("535.000000"),
+    ),
+    CurrencyCode.AED: CurrencySpec(
+        code=CurrencyCode.AED,
+        group="YEMEN_GCC",
+        symbol_en="AED",
+        symbol_ar="د.إ",
+        name_en="UAE Dirham",
+        name_ar="درهم إماراتي",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_AED",
+        default_rate_per_usd=Decimal("3.672500"),
+    ),
+    CurrencyCode.QAR: CurrencySpec(
+        code=CurrencyCode.QAR,
+        group="YEMEN_GCC",
+        symbol_en="QAR",
+        symbol_ar="ر.ق",
+        name_en="Qatari Riyal",
+        name_ar="ريال قطري",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_QAR",
+        default_rate_per_usd=Decimal("3.640000"),
+    ),
+    CurrencyCode.KWD: CurrencySpec(
+        code=CurrencyCode.KWD,
+        group="YEMEN_GCC",
+        symbol_en="KWD",
+        symbol_ar="د.ك",
+        name_en="Kuwaiti Dinar",
+        name_ar="دينار كويتي",
+        minor_unit_decimals=3,
+        env_key="FX_RATE_USD_TO_KWD",
+        default_rate_per_usd=Decimal("0.307000"),
+    ),
+    CurrencyCode.BHD: CurrencySpec(
+        code=CurrencyCode.BHD,
+        group="YEMEN_GCC",
+        symbol_en="BHD",
+        symbol_ar="د.ب",
+        name_en="Bahraini Dinar",
+        name_ar="دينار بحريني",
+        minor_unit_decimals=3,
+        env_key="FX_RATE_USD_TO_BHD",
+        default_rate_per_usd=Decimal("0.376000"),
+    ),
+    CurrencyCode.OMR: CurrencySpec(
+        code=CurrencyCode.OMR,
+        group="YEMEN_GCC",
+        symbol_en="OMR",
+        symbol_ar="ر.ع",
+        name_en="Omani Rial",
+        name_ar="ريال عماني",
+        minor_unit_decimals=3,
+        env_key="FX_RATE_USD_TO_OMR",
+        default_rate_per_usd=Decimal("0.385000"),
+    ),
+    CurrencyCode.EUR: CurrencySpec(
+        code=CurrencyCode.EUR,
+        group="GLOBAL",
+        symbol_en="€",
+        symbol_ar="€",
+        name_en="Euro",
+        name_ar="يورو",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_EUR",
+        default_rate_per_usd=Decimal("0.920000"),
+    ),
+    CurrencyCode.GBP: CurrencySpec(
+        code=CurrencyCode.GBP,
+        group="GLOBAL",
+        symbol_en="£",
+        symbol_ar="£",
+        name_en="British Pound",
+        name_ar="جنيه إسترليني",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_GBP",
+        default_rate_per_usd=Decimal("0.790000"),
+    ),
+    CurrencyCode.CNY: CurrencySpec(
+        code=CurrencyCode.CNY,
+        group="GLOBAL",
+        symbol_en="CNY",
+        symbol_ar="يوان",
+        name_en="Chinese Yuan",
+        name_ar="يوان صيني",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_CNY",
+        default_rate_per_usd=Decimal("7.250000"),
+    ),
+    CurrencyCode.TRY: CurrencySpec(
+        code=CurrencyCode.TRY,
+        group="GLOBAL",
+        symbol_en="TRY",
+        symbol_ar="ل.ت",
+        name_en="Turkish Lira",
+        name_ar="ليرة تركية",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_TRY",
+        default_rate_per_usd=Decimal("35.000000"),
+    ),
+    CurrencyCode.EGP: CurrencySpec(
+        code=CurrencyCode.EGP,
+        group="GLOBAL",
+        symbol_en="EGP",
+        symbol_ar="ج.م",
+        name_en="Egyptian Pound",
+        name_ar="جنيه مصري",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_EGP",
+        default_rate_per_usd=Decimal("50.500000"),
+    ),
+    CurrencyCode.JOD: CurrencySpec(
+        code=CurrencyCode.JOD,
+        group="GLOBAL",
+        symbol_en="JOD",
+        symbol_ar="د.أ",
+        name_en="Jordanian Dinar",
+        name_ar="دينار أردني",
+        minor_unit_decimals=3,
+        env_key="FX_RATE_USD_TO_JOD",
+        default_rate_per_usd=Decimal("0.709000"),
+    ),
+    CurrencyCode.INR: CurrencySpec(
+        code=CurrencyCode.INR,
+        group="GLOBAL",
+        symbol_en="INR",
+        symbol_ar="روبية",
+        name_en="Indian Rupee",
+        name_ar="روبية هندية",
+        minor_unit_decimals=2,
+        env_key="FX_RATE_USD_TO_INR",
+        default_rate_per_usd=Decimal("84.500000"),
     ),
 }
 
@@ -137,6 +294,7 @@ class FxRateDTO(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     currency_code: CurrencyCode
+    group: str = "YEMEN_GCC"
     rate_per_usd: Decimal
     symbol_en: str
     symbol_ar: str
@@ -287,6 +445,10 @@ def format_currency_from_usd_cents(
     symbol = spec.symbol_ar if locale == LocaleCode.AR else spec.symbol_en
     if currency == CurrencyCode.USD:
         return f"-${numeric_str[1:]}" if numeric_str.startswith("-") else f"${numeric_str}"
+    if currency == CurrencyCode.EUR:
+        return f"-€{numeric_str[1:]}" if numeric_str.startswith("-") else f"€{numeric_str}"
+    if currency == CurrencyCode.GBP:
+        return f"-£{numeric_str[1:]}" if numeric_str.startswith("-") else f"£{numeric_str}"
     return f"{numeric_str} {symbol}"
 
 
@@ -310,8 +472,37 @@ class MultiCurrencyFxService:
         session: AsyncSession,
         currency: CurrencyCode,
     ) -> FxRateDTO:
-        """Fetch latest FX snapshot for a currency from PostgreSQL with env fallback."""
+        """Fetch latest FX snapshot for a currency from DB with PG-enum safety and env fallback."""
         spec = CURRENCY_SPECS[currency]
+        if _is_postgres_session(session) and currency not in PG_LEGACY_ENUM_CURRENCIES:
+            override = _EXTENDED_FX_OVERRIDES.get(currency)
+            if override is not None:
+                rate_val, src_val, eff_at = override
+                return FxRateDTO(
+                    currency_code=currency,
+                    group=spec.group,
+                    rate_per_usd=rate_val,
+                    symbol_en=spec.symbol_en,
+                    symbol_ar=spec.symbol_ar,
+                    name_en=spec.name_en,
+                    name_ar=spec.name_ar,
+                    minor_unit_decimals=spec.minor_unit_decimals,
+                    source=src_val,
+                    effective_at=eff_at,
+                )
+            return FxRateDTO(
+                currency_code=currency,
+                group=spec.group,
+                rate_per_usd=get_env_fallback_rate(currency),
+                symbol_en=spec.symbol_en,
+                symbol_ar=spec.symbol_ar,
+                name_en=spec.name_en,
+                name_ar=spec.name_ar,
+                minor_unit_decimals=spec.minor_unit_decimals,
+                source="ENV_FALLBACK",
+                effective_at=datetime.now(timezone.utc),
+            )
+
         stmt = (
             select(FxRateSnapshot)
             .where(FxRateSnapshot.currency_code == currency)
@@ -322,6 +513,7 @@ class MultiCurrencyFxService:
         if snapshot is not None:
             return FxRateDTO(
                 currency_code=currency,
+                group=spec.group,
                 rate_per_usd=snapshot.rate_per_usd,
                 symbol_en=spec.symbol_en,
                 symbol_ar=spec.symbol_ar,
@@ -334,6 +526,7 @@ class MultiCurrencyFxService:
 
         return FxRateDTO(
             currency_code=currency,
+            group=spec.group,
             rate_per_usd=get_env_fallback_rate(currency),
             symbol_en=spec.symbol_en,
             symbol_ar=spec.symbol_ar,
@@ -346,7 +539,7 @@ class MultiCurrencyFxService:
 
     @staticmethod
     async def get_all_active_rates(session: AsyncSession) -> dict[CurrencyCode, FxRateDTO]:
-        """Return active FX rates for USD, SAR, YER_ADEN, and YER_SANAA."""
+        """Return active FX rates for all supported Yemen, GCC & Global currencies."""
         rates: dict[CurrencyCode, FxRateDTO] = {}
         for code in CurrencyCode:
             rates[code] = await MultiCurrencyFxService.get_latest_rate_snapshot(session, code)
@@ -367,17 +560,36 @@ class MultiCurrencyFxService:
             if currency == CurrencyCode.USD
             else rate_per_usd.quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP)
         )
+        now_utc = datetime.now(timezone.utc)
+        clean_source = source.strip() or "TREASURY_MANUAL_DESK"
+        spec = CURRENCY_SPECS[currency]
+
+        if _is_postgres_session(session) and currency not in PG_LEGACY_ENUM_CURRENCIES:
+            _EXTENDED_FX_OVERRIDES[currency] = (effective_rate, clean_source, now_utc)
+            return FxRateDTO(
+                currency_code=currency,
+                group=spec.group,
+                rate_per_usd=effective_rate,
+                symbol_en=spec.symbol_en,
+                symbol_ar=spec.symbol_ar,
+                name_en=spec.name_en,
+                name_ar=spec.name_ar,
+                minor_unit_decimals=spec.minor_unit_decimals,
+                source=clean_source,
+                effective_at=now_utc,
+            )
+
         snapshot = FxRateSnapshot(
             currency_code=currency,
             rate_per_usd=effective_rate,
-            source=source.strip() or "TREASURY_MANUAL_DESK",
-            effective_at=datetime.now(timezone.utc),
+            source=clean_source,
+            effective_at=now_utc,
         )
         session.add(snapshot)
         await session.flush()
-        spec = CURRENCY_SPECS[currency]
         return FxRateDTO(
             currency_code=currency,
+            group=spec.group,
             rate_per_usd=snapshot.rate_per_usd,
             symbol_en=spec.symbol_en,
             symbol_ar=spec.symbol_ar,

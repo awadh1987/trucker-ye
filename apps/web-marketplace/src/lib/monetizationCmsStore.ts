@@ -164,6 +164,94 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
 
   const tiers: SubscriptionTierRecord[] = [
     {
+      id: 'tier-shipper-free',
+      code: 'FREE_SHIPPER',
+      category: 'SHIPPER_ENTERPRISE',
+      nameEn: 'Free Shipper, Warehouse & Company',
+      nameAr: 'مجاني للشاحنين والمستودعات والشركات ($0)',
+      taglineEn: '$0 base access — isolated tenant PostgreSQL DB, branded home page & free shipment publishing',
+      taglineAr: 'وصول مجاني $0 — قاعدة بيانات PostgreSQL معزولة وصفحة مؤسسية مستقلة ونشر شحنات مجاني',
+      monthlyPriceCents: 0,
+      annualDiscountPct: 0,
+      trialDays: 0,
+      gracePeriodDays: 14,
+      isPopular: true,
+      status: 'ACTIVE',
+      sortOrder: 0,
+      featuresEn: [
+        'Free ($0/mo) registration for shippers, warehouses (WHs), traders & commercial companies',
+        'Dedicated isolated PostgreSQL DB (trucker_tenant_<slug>) + standalone branded home page',
+        'Publish & manage unlimited shipments, compare 9-model carrier quotes & verify ePOD/Sanad',
+      ],
+      featuresAr: [
+        'تسجيل مجاني ($0 شهرياً) للشاحنين والمستودعات (WHs) والتجار والشركات بدون أي حواجز دفع',
+        'قاعدة بيانات PostgreSQL معزولة (trucker_tenant_<slug>) + صفحة رئيسية مستقلة بهويتك',
+        'نشر وإدارة الشحنات مجاناً ومقارنة عروض الناقلين بـ 9 نماذج تسعير وتدقيق السندات و ePOD',
+      ],
+      quotas: {
+        maxTrucks: 1,
+        maxShipmentsPerMonth: -1,
+        maxTeamSeats: 3,
+        maxWarehouses: 2,
+        customSubdomain: true,
+        whiteLabelBranding: true,
+        aiVoiceConcierge: true,
+        apiWebhookAccess: false,
+        priorityQuickPay: false,
+        dedicatedCustomsDesk: false,
+      },
+      feePerks: {
+        marketplaceFeeDiscountBps: 0,
+        quickpayFeeDiscountBps: 0,
+        aiVoiceMinutesPerMonth: 60,
+      },
+      updatedAt: nowIso,
+    },
+    {
+      id: 'tier-ngo-free',
+      code: 'FREE_NGO_HUMANITARIAN',
+      category: 'NGO_HUMANITARIAN',
+      nameEn: 'Free UN & NGO Humanitarian Logistics',
+      nameAr: 'مجاني للمنظمات الأممية والإنسانية UN & NGOs ($0)',
+      taglineEn: '$0/mo + 0% commercial platform fee on humanitarian aid shipments, convoys & WHO/UNICEF cold-chain',
+      taglineAr: '$0 شهرياً + عمولة منصة 0% على شحنات الإغاثة الإنسانية والقوافل وسلاسل التبريد الطبية',
+      monthlyPriceCents: 0,
+      annualDiscountPct: 0,
+      trialDays: 0,
+      gracePeriodDays: 30,
+      isPopular: true,
+      status: 'ACTIVE',
+      sortOrder: 1,
+      featuresEn: [
+        '0% commercial platform fee on humanitarian aid shipments + $0 base subscription forever',
+        'Standalone /ngo-portal across all 6 clusters (FSAC, Health, WASH, NFI, Edu, Multi) · Tender bidders require >= 5 certified trucks',
+        'Isolated PostgreSQL DB, donor/grant/LTA-PO tracking, deconfliction permits & Sanad/ePOD audit bundle',
+      ],
+      featuresAr: [
+        'عمولة منصة تجارية 0% على شحنات الإغاثة الإنسانية واشتراك أساسي مجاني $0 مدى الحياة',
+        'بوابة مستقلة /ngo-portal لجميع القطاعات الـ 6 (FSAC، صحة، WASH، NFI، تعليم، متعدد) · يشترط للمناقصين >= 5 شاحنات معتمدة',
+        'قاعدة PostgreSQL معزولة وتوثيق المانح والمنحة و LTA/PO وتصاريح العبور وحزمة السندات و ePOD',
+      ],
+      quotas: {
+        maxTrucks: 20,
+        maxShipmentsPerMonth: -1,
+        maxTeamSeats: 25,
+        maxWarehouses: 5,
+        customSubdomain: true,
+        whiteLabelBranding: true,
+        aiVoiceConcierge: true,
+        apiWebhookAccess: true,
+        priorityQuickPay: false,
+        dedicatedCustomsDesk: true,
+      },
+      feePerks: {
+        marketplaceFeeDiscountBps: 350, // 0% effective commercial fee
+        quickpayFeeDiscountBps: 0,
+        aiVoiceMinutesPerMonth: 250,
+      },
+      updatedAt: nowIso,
+    },
+    {
       id: 'tier-carrier-starter',
       code: 'STARTER_FREE',
       category: 'CARRIER_FLEET',
@@ -177,19 +265,19 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
       gracePeriodDays: 7,
       isPopular: false,
       status: 'ACTIVE',
-      sortOrder: 1,
+      sortOrder: 2,
       featuresEn: [
-        'Up to 5 trucks & 30 marketplace loads/month across Yemen & GCC',
+        '1 active commercial truck included free (upgrade required for truck #2+)',
         'Standard 3.50% marketplace take-rate & 2.50% 48h QuickPay option',
-        '4-currency escrow (USD/SAR/YER) + 30 min/mo AI Voice Concierge',
+        'Multi-currency escrow (16 Yemen/GCC/Global) + 30 min/mo AI Voice Concierge',
       ],
       featuresAr: [
-        'حتى 5 شاحنات و30 شحنة شهرياً عبر اليمن والخليج بدون اشتراك شهري',
+        'شاحنة تجارية نشطة واحدة مجاناً (الترقية مطلوبة لإضافة الشاحنة 2 فأكثر)',
         'عمولة سوق قياسية 3.50% وخيار السداد السريع 48 ساعة بنسبة 2.50%',
-        'ضمان مالي بأربع عملات (USD/SAR/YER) + 30 دقيقة/شهر للمساعد الصوتي',
+        'ضمان مالي متعدد العملات (16 عملة يمنية وخليجية وعالمية) + 30 دقيقة/شهر للمساعد الصوتي',
       ],
       quotas: {
-        maxTrucks: 5,
+        maxTrucks: 1,
         maxShipmentsPerMonth: 30,
         maxTeamSeats: 3,
         maxWarehouses: 1,
@@ -255,31 +343,31 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
       id: 'tier-shipper-enterprise',
       code: 'SHIPPER_ENTERPRISE',
       category: 'SHIPPER_ENTERPRISE',
-      nameEn: 'Shipper Enterprise & WMS',
-      nameAr: 'باقة الشاحنين والمؤسسات والمستودعات WMS',
-      taglineEn: '1.50% Marketplace fee (-2.00%), multi-warehouse WMS, lane contracts & customs desk',
-      taglineAr: 'عمولة سوق 1.50% (خصم 2.00%) مع إدارة المستودعات WMS وعقود المسارات والتخليص',
+      nameEn: 'Shipper Enterprise & WMS (Optional Upgrade)',
+      nameAr: 'ترقية الشاحنين والمؤسسات WMS (اختيارية)',
+      taglineEn: 'Optional paid upgrade: multi-warehouse WMS, custom domain + TLS, ERP hooks & priority SLA',
+      taglineAr: 'ترقية اختيارية: مستودعات WMS متعددة، نطاق مخصص + TLS، ربط ERP، وموافقات مشتريات متقدمة',
       monthlyPriceCents: 24_900, // $249/mo
       annualDiscountPct: 25,
       trialDays: 14,
       gracePeriodDays: 14,
       isPopular: false,
       status: 'ACTIVE',
-      sortOrder: 3,
+      sortOrder: 4,
       featuresEn: [
-        'Enterprise 1.50% Marketplace Fee (-2.00% off) & 1.75% QuickPay for partner fleets',
-        'Unlimited shipments, 20 WMS warehouses, SKU Excel import & budget caps',
-        'Dedicated border customs desk (Al-Wadiah, Shahn, Al-Batha) + 1,000 AI Voice min',
+        'Optional upgrade (never required to register or post shipments) — $0 shipment posting always free',
+        'Multi-warehouse WMS (20+ hubs), custom domain + TLS, donor/ERP integration webhooks',
+        'Multi-approver procurement workflows, dedicated border customs desk & priority SLA',
       ],
       featuresAr: [
-        'عمولة سوق مؤسسية 1.50% (خصم 2.00%) وسداد سريع 1.75% لأساطيل الشركاء',
-        'شحنات غير محدودة و20 مستودع WMS واستيراد Excel الجماعي وسقوف الميزانية',
-        'مكتب تخليص جمركي لمنافذ الوديعة وشحن والبطحاء + 1,000 دقيقة مساعد صوتي',
+        'ترقية اختيارية بالكامل (لا تعيق التسجيل المجاني) — نشر الشحنات مجاني دائماً ($0)',
+        'إدارة مستودعات WMS متعددة (20+ مستودع)، نطاق خاص + TLS، وربط مباشر بأنظمة ERP',
+        'سلاسل موافقات مشتريات متعددة ومكتب تخليص جمركي مخصص واتفاقية SLA بأولوية قصوى',
       ],
       quotas: {
         maxTrucks: 25,
         maxShipmentsPerMonth: -1,
-        maxTeamSeats: 50,
+        maxTeamSeats: -1,
         maxWarehouses: 20,
         customSubdomain: true,
         whiteLabelBranding: true,
@@ -380,6 +468,50 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
         marketplaceFeeDiscountBps: 200, // Effective 1.50%
         quickpayFeeDiscountBps: 100, // Effective 1.50%
         aiVoiceMinutesPerMonth: -1, // Unlimited
+      },
+      updatedAt: nowIso,
+    },
+    {
+      id: 'tier-ngo-enterprise',
+      code: 'NGO_ENTERPRISE_UPGRADE',
+      category: 'NGO_HUMANITARIAN',
+      nameEn: 'UN & NGO Enterprise Upgrade (Optional)',
+      nameAr: 'ترقية المنظمات الأممية والإنسانية المؤسسية (اختيارية)',
+      taglineEn: 'Optional paid upgrade keeping 0% aid fee: multi-WH WMS, custom domain + TLS, donor/ERP hooks & SLA',
+      taglineAr: 'ترقية اختيارية مع بقاء عمولة 0%: مستودعات WMS متعددة، نطاق خاص + TLS، ربط ERP المانحين و SLA',
+      monthlyPriceCents: 29_900, // $299/mo optional upgrade
+      annualDiscountPct: 25,
+      trialDays: 30,
+      gracePeriodDays: 30,
+      isPopular: false,
+      status: 'ACTIVE',
+      sortOrder: 6,
+      featuresEn: [
+        '0% commercial platform fee preserved on all humanitarian aid convoys & LTA tenders',
+        'Multi-warehouse humanitarian WMS, custom agency domain + TLS & donor/ERP API webhooks',
+        'Multi-approver procurement workflows, audit exports & 99.95% priority humanitarian SLA',
+      ],
+      featuresAr: [
+        'عمولة منصة تجارية 0% محفوظة لجميع قوافل الإغاثة الإنسانية ومناقصات LTA',
+        'إدارة مستودعات إغاثية متعددة WMS ونطاق مخصص + TLS وربط برمجي مع أنظمة ERP والمانحين',
+        'مسارات موافقات مشتريات متعددة المراحل وتقارير تدقيق المانحين واتفاقية SLA بأولوية 99.95%',
+      ],
+      quotas: {
+        maxTrucks: -1,
+        maxShipmentsPerMonth: -1,
+        maxTeamSeats: -1,
+        maxWarehouses: -1,
+        customSubdomain: true,
+        whiteLabelBranding: true,
+        aiVoiceConcierge: true,
+        apiWebhookAccess: true,
+        priorityQuickPay: true,
+        dedicatedCustomsDesk: true,
+      },
+      feePerks: {
+        marketplaceFeeDiscountBps: 350, // 0% effective commercial fee
+        quickpayFeeDiscountBps: 100,
+        aiVoiceMinutesPerMonth: -1,
       },
       updatedAt: nowIso,
     },
@@ -525,8 +657,8 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
     announcement: {
       enabled: true,
       tone: 'AMBER',
-      textEn: 'Live across all 22 Yemen Governorates & 6 GCC States — Instant 4-Currency Escrow (USD · SAR · YER Aden · YER Sanaa)',
-      textAr: 'مباشر عبر جميع محافظات اليمن الـ 22 ودول الخليج الست — ضمان مالي فوري بـ 4 عملات (USD · SAR · ريال عدن · ريال صنعاء)',
+      textEn: 'Live across all 22 Yemen Governorates & 6 GCC States — Instant Multi-Currency Escrow (16 Yemen, GCC & Global Currencies)',
+      textAr: 'مباشر عبر جميع محافظات اليمن الـ 22 ودول الخليج الست — ضمان مالي فوري متعدد العملات (16 عملة يمنية وخليجية وعالمية)',
       ctaLabelEn: 'Explore Plans',
       ctaLabelAr: 'استعرض الباقات',
       ctaHref: '#subscription-plans',
@@ -538,9 +670,9 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
       headlineEn: 'Move Cargo Across 110 Yemen & GCC Hubs with Verified Escrow',
       headlineAr: 'حرّك شحناتك عبر 110 محور في اليمن والخليج بضمان مالي موثّق',
       subheadlineEn:
-        'Connect shippers, fleets, owner-operators, and 3PL brokers on one bilingual platform with live GPS telemetry, border customs automation, and US GAAP 4-currency settlements.',
+        'Connect shippers & warehouses ($0), UN/NGOs (0% aid fee), carriers, licensed customs brokers, 3PLs, procurement, and multi-lot tenders across all 22 Yemeni governorates, seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), and borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha).',
       subheadlineAr:
-        'منصة واحدة ثنائية اللغة تجمع الشاحنين والأساطيل والسائقين ومكاتب 3PL مع تتبع GPS حي وأتمتة المنافذ الحدودية وتسويات محاسبية بأربع عملات.',
+        'منصة واحدة ثنائية اللغة تجمع الشاحنين والمستودعات ($0) والمنظمات الأممية والإنسانية (عمولة إغاثة 0%) والناقلين والمخلّصين الجمركيين ومشغلي 3PL والمشتريات والمناقصات عبر المحافظات الـ22 وموانئ عدن والحديدة والمكلا والمخا وجدة والدمام وصلالة وجبل علي ومنافذ الوديعة وشحن وصرفيت والطوال والبطحاء.',
       primaryCtaEn: 'Open Freight Marketplace',
       primaryCtaAr: 'تصفح سوق الشحن المباشر',
       primaryCtaHref: '/market',
@@ -554,17 +686,17 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
     trustMetrics: [
       { id: 'tm-1', value: '110+', labelEn: 'Yemen & GCC Hubs', labelAr: 'محور وميناء ومنفذ', visible: true },
       { id: 'tm-2', value: '22 / 6', labelEn: 'Governorates & GCC States', labelAr: 'محافظة يمنية و6 دول خليجية', visible: true },
-      { id: 'tm-3', value: '4', labelEn: 'Live Settlement Currencies', labelAr: 'عملات تسوية حية', visible: true },
+      { id: 'tm-3', value: '16', labelEn: 'Yemen, GCC & Global Currencies', labelAr: 'عملة يمنية وخليجية وعالمية', visible: true },
       { id: 'tm-4', value: '100%', labelEn: 'Balanced US GAAP Escrow', labelAr: 'ضمان محاسبي متوازن', visible: true },
     ],
     gallery: [
       {
         id: 'gal-1',
         imageUrl: '/images/media_aden_port_terminal.jpg',
-        titleEn: 'Aden & Mukalla Seaport Clearances',
-        titleAr: 'التخليص والنقل من موانئ عدن والمكلا والحديدة',
-        captionEn: 'Direct container drayage, skeletal chassis & flatbeds linked to live port gate slots.',
-        captionAr: 'نقل مباشر للحاويات والمقطورات المسطحة المرتبطة بمواعيد بوابات الموانئ.',
+        titleEn: 'All Yemen & GCC Seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali)',
+        titleAr: 'جميع موانئ اليمن والخليج (عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي)',
+        captionEn: 'Direct container drayage, skeletal chassis, flatbeds & licensed customs clearance linked to live port gate slots.',
+        captionAr: 'نقل مباشر للحاويات والسطحات وتخليص جمركي مرخص مرتبط بمواعيد بوابات الموانئ البحرية.',
         tagEn: 'SEAPORTS',
         tagAr: 'الموانئ البحرية',
         visible: true,
@@ -573,10 +705,10 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
       {
         id: 'gal-2',
         imageUrl: '/images/media_border_customs_crossdock.jpg',
-        titleEn: 'Al-Wadiah, Shahn & GCC Land Borders',
-        titleAr: 'منافذ الوديعة وشحن والبطحاء الحدودية',
-        captionEn: 'Automated customs manifests, cross-docking, and multi-currency border fee estimates.',
-        captionAr: 'بيانات جمركية مؤتمتة وإعادة تحميل وتقدير فوري لرسوم العبور.',
+        titleEn: 'All Land Borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal & Al-Batha)',
+        titleAr: 'جميع المنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء)',
+        captionEn: 'Licensed CUSTOMS_BROKER clearance, ACD, HS codes, UN/NGO exemptions, and bonded cross-border transit.',
+        captionAr: 'تخليص جمركي مرخص مع إقرارات ACD ورموز HS وإعفاءات المنظمات والعبور الجمركي المؤمّن.',
         tagEn: 'LAND BORDERS',
         tagAr: 'المنافذ البرية',
         visible: true,
@@ -758,5 +890,52 @@ export function resolveTenantFeeSchedule(tenantSlug?: string | null): ResolvedFe
     activeTier: matchedTier,
     tiersCatalog: monStore.tiers,
   });
+}
+
+export interface TenantTruckQuotaInfo {
+  tierCode: string;
+  tierNameEn: string;
+  tierNameAr: string;
+  isFreeTier: boolean;
+  maxActiveTrucks: number; // -1 = unlimited
+  upgradeUrl: string;
+}
+
+const FREE_TIER_CODES = new Set(['FREE', 'STARTER_FREE', 'FREE_SHIPPER']);
+
+/**
+ * Resolves the active truck quota for a tenant.
+ * Free-tier accounts (FREE / STARTER_FREE / FREE_SHIPPER) are strictly capped at 1 active truck.
+ */
+export function resolveTenantTruckQuota(tenantSlug?: string | null): TenantTruckQuotaInfo {
+  const monStore = getMonetizationCmsStore();
+  const slugKey = (tenantSlug || '').trim();
+  const activeSub = slugKey ? monStore.tenantSubscriptions[slugKey] || null : null;
+
+  const matchedTier =
+    activeSub && (activeSub.status === 'ACTIVE' || activeSub.status === 'TRIALING')
+      ? monStore.tiers.find(
+          (t) => (t.id === activeSub.tierId || t.code === activeSub.tierCode) && t.status === 'ACTIVE'
+        ) || null
+      : monStore.tiers.find((t) => t.code === 'STARTER_FREE' && t.status === 'ACTIVE') || null;
+
+  const tierCode = matchedTier?.code || activeSub?.tierCode || 'STARTER_FREE';
+  const isFreeTier =
+    FREE_TIER_CODES.has(tierCode.toUpperCase()) ||
+    (matchedTier !== null &&
+      matchedTier.monthlyPriceCents === 0 &&
+      tierCode.toUpperCase() !== 'FREE_NGO_HUMANITARIAN');
+
+  const rawMax = matchedTier?.quotas?.maxTrucks ?? 1;
+  const maxActiveTrucks = isFreeTier ? 1 : rawMax;
+
+  return {
+    tierCode,
+    tierNameEn: matchedTier?.nameEn || 'Starter / Free Marketplace',
+    tierNameAr: matchedTier?.nameAr || 'الباقة الأساسية المجانية',
+    isFreeTier,
+    maxActiveTrucks,
+    upgradeUrl: 'https://trucker-ye.online/account?tab=billing&upgrade=fleet',
+  };
 }
 

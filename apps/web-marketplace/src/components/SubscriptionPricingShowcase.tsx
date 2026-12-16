@@ -7,6 +7,7 @@ import {
   Check,
   Crown,
   Globe,
+  HeartHandshake,
   ShieldCheck,
   Sparkles,
   Tag,
@@ -38,11 +39,54 @@ interface SubscriptionPricingShowcaseProps {
 
 const CATEGORY_TABS: { id: SubscriptionTierCategory | 'ALL'; en: string; ar: string }[] = [
   { id: 'ALL', en: 'All Plans', ar: 'جميع الباقات' },
+  { id: 'SHIPPER_ENTERPRISE', en: 'Shippers, WHs & Companies', ar: 'الشاحنون والمستودعات والشركات' },
+  { id: 'NGO_HUMANITARIAN', en: 'UN & NGO Humanitarian', ar: 'المنظمات الأممية والإنسانية' },
   { id: 'CARRIER_FLEET', en: 'Carrier & Fleet', ar: 'الناقلون والأساطيل' },
-  { id: 'SHIPPER_ENTERPRISE', en: 'Shipper & Enterprise', ar: 'الشاحنون والمؤسسات' },
   { id: 'BROKER_3PL', en: 'Broker & 3PL', ar: 'الوساطة و3PL' },
   { id: 'WHITE_LABEL', en: 'White-Label Subdomain', ar: 'الهوية الخاصة والنطاق' },
 ];
+
+function resolvePublicCta(
+  tier: SubscriptionTierRecord,
+  billingCycle: SubscriptionBillingCycle,
+  t: (en: string, ar: string) => string
+): { label: string; href: string } {
+  const isFreeTier = tier.monthlyPriceCents === 0;
+  if (tier.code === 'FREE_SHIPPER') {
+    return {
+      label: t('Register Free ($0)', 'سجّل مجاناً ($0)'),
+      href: `/register?role=shipper&plan=FREE_SHIPPER&cycle=${billingCycle}`,
+    };
+  }
+  if (tier.code === 'SHIPPER_ENTERPRISE') {
+    return {
+      label: t('Upgrade to Enterprise', 'الترقية للباقة المؤسسية'),
+      href: `/register?role=shipper&plan=SHIPPER_ENTERPRISE&cycle=${billingCycle}`,
+    };
+  }
+  if (tier.code === 'FREE_NGO_HUMANITARIAN') {
+    return {
+      label: t('Register UN / NGO Free ($0)', 'تسجيل المنظمة مجاناً ($0)'),
+      href: `/register?role=ngo&plan=FREE_NGO_HUMANITARIAN&cycle=${billingCycle}`,
+    };
+  }
+  if (tier.code === 'NGO_ENTERPRISE_UPGRADE') {
+    return {
+      label: t('Upgrade UN / NGO Workspace', 'ترقية مساحة المنظمة'),
+      href: `/register?role=ngo&plan=NGO_ENTERPRISE_UPGRADE&cycle=${billingCycle}`,
+    };
+  }
+  if (isFreeTier) {
+    return {
+      label: t('Register Free ($0)', 'سجّل مجاناً ($0)'),
+      href: `/register?plan=${encodeURIComponent(tier.code)}&cycle=${billingCycle}`,
+    };
+  }
+  return {
+    label: t('Start Free Trial', 'ابدأ التجربة المجانية'),
+    href: `/register?plan=${encodeURIComponent(tier.code)}&cycle=${billingCycle}`,
+  };
+}
 
 export function SubscriptionPricingShowcase({
   mode = 'public',
@@ -221,10 +265,25 @@ export function SubscriptionPricingShowcase({
               : t('Scale from Single Truck to Sovereign White-Label Network', 'خطط مرنة من شاحنة واحدة إلى شبكة مؤسسية بهوية خاصة')}
           </h2>
           <p className="text-xs sm:text-sm theme-muted max-w-2xl">
-            {t(
-              'Hybrid pricing that rewards scale: higher subscription tiers automatically lower your per-operation Marketplace Take-Rate (from 3.50% down to 1.50%) and 48h QuickPay fees (from 2.50% down to 1.50%) across USD, SAR, YER Aden & YER Sanaa.',
-              'تسعير هجين يكافئ النمو: الباقات الأعلى تخفض تلقائياً عمولة السوق المفتوح (من 3.50% حتى 1.50%) ورسوم السداد السريع 48 ساعة (من 2.50% حتى 1.50%) بجميع العملات الأربع.'
-            )}
+            {category === 'SHIPPER_ENTERPRISE'
+              ? t(
+                  'Shippers, warehouses & companies post unlimited shipments and tenders at $0/mo. Optional enterprise upgrades unlock multi-hub WMS, ERP webhooks, custom domain + TLS, and dedicated customs clearance desks.',
+                  'ينشر الشاحنون والمستودعات والشركات شحنات ومناقصات غير محدودة مجاناً ($0/شهر). الترقيات المؤسسية الاختيارية تضيف مستودعات WMS متعددة وربط ERP ونطاق مخصص ومكتب تخليص جمركي.'
+                )
+              : category === 'NGO_HUMANITARIAN'
+                ? t(
+                    'UN agencies and humanitarian NGOs operate at $0/mo with a 0% commercial platform fee forever across all 6 humanitarian clusters, with verified carrier eligibility (>= 5 certified trucks).',
+                    'تعمل الوكالات الأممية والمنظمات الإنسانية مجاناً ($0/شهر) وبعمولة منصة تجارية 0% مدى الحياة عبر جميع القطاعات الإنسانية الـ 6، مع اشتراط ناقلين معتمدين (>= 5 شاحنات).'
+                  )
+                : category === 'BROKER_3PL'
+                  ? t(
+                      'Purpose-built for 3PL operators and licensed customs brokers managing multi-client accounts, port/border clearance desks, and white-label API workflows.',
+                      'مصممة لمشغلي 3PL والمخلصين الجمركيين المرخصين لإدارة حسابات العملاء ومكاتب التخليص الجمركي والربط البرمجي.'
+                    )
+                  : t(
+                      'Shippers, warehouses & UN/NGOs register free ($0). For carriers & fleets, higher tiers automatically lower Marketplace Take-Rate (3.50% to 1.50%) and 48h Carrier QuickPay fees (2.50% to 1.50%) across USD, SAR, YER Aden & YER Sanaa.',
+                      'الشاحنون والمستودعات والمنظمات يسجلون مجاناً ($0). وللناقلين والأساطيل، تخفض الباقات الأعلى عمولة السوق (من 3.50% إلى 1.50%) ورسوم السداد السريع 48 ساعة (من 2.50% إلى 1.50%) بجميع العملات الأربع.'
+                    )}
           </p>
         </div>
 
@@ -347,6 +406,7 @@ export function SubscriptionPricingShowcase({
                     <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-amber-500">
                       {tier.category === 'CARRIER_FLEET' && <Truck className="w-3.5 h-3.5" />}
                       {tier.category === 'SHIPPER_ENTERPRISE' && <Building2 className="w-3.5 h-3.5" />}
+                      {tier.category === 'NGO_HUMANITARIAN' && <HeartHandshake className="w-3.5 h-3.5 text-sky-400" />}
                       {tier.category === 'BROKER_3PL' && <Zap className="w-3.5 h-3.5" />}
                       {tier.category === 'WHITE_LABEL' && <Globe className="w-3.5 h-3.5" />}
                       <span>{tier.code}</span>
@@ -386,10 +446,20 @@ export function SubscriptionPricingShowcase({
                   )}
                   {isFreeTier && (
                     <div className="text-[11px] text-emerald-400 font-semibold">
-                      {t(
-                        'Pay-as-you-go · Zero monthly fee',
-                        'ادفع حسب الاستخدام · بدون رسوم شهرية'
-                      )}
+                      {tier.code === 'FREE_NGO_HUMANITARIAN'
+                        ? t(
+                            '0% commercial platform fee on humanitarian aid · Free isolated DB',
+                            'عمولة منصة 0% على شحنات الإغاثة · قاعدة بيانات معزولة مجانية'
+                          )
+                        : tier.code === 'FREE_SHIPPER'
+                          ? t(
+                              'Free base access for Shippers, WHs & Companies · Free isolated DB',
+                              'وصول أساسي مجاني للشاحنين والمستودعات والشركات · قاعدة معزولة مجانية'
+                            )
+                          : t(
+                              'Pay-as-you-go · Zero monthly fee',
+                              'ادفع حسب الاستخدام · بدون رسوم شهرية'
+                            )}
                     </div>
                   )}
                   {quote.promoDiscountCents > 0 && appliedPromo && !isFreeTier && (
@@ -407,68 +477,351 @@ export function SubscriptionPricingShowcase({
                   </div>
                 </div>
 
-                {/* Per-Operation Fee Perks Strip (Hybrid Monetization Advantage) */}
-                <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
-                  <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
-                    {t('Per-Operation Fee Rates (GL 4020 / 4030)', 'العمولات التشغيلية للباقة (4020 / 4030)')}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
-                      <span className="text-[10px] theme-muted block">
-                        {t('Marketplace Take-Rate', 'عمولة السوق')}
-                      </span>
-                      <div className="flex items-baseline gap-1.5 font-mono">
-                        <strong className="text-sm text-[var(--text-primary)]">
-                          {(tierFee.effectiveMarketplaceBps / 100).toFixed(2)}%
-                        </strong>
-                        {tierFee.marketplaceDiscountBps > 0 && (
-                          <span className="text-[10px] font-bold text-emerald-400">
-                            -{(tierFee.marketplaceDiscountBps / 100).toFixed(2)}%
-                          </span>
-                        )}
+                {/* Persona-Accurate Operational Economics & Capacity Tiles */}
+                {tier.category === 'SHIPPER_ENTERPRISE' ? (
+                  tier.code === 'FREE_SHIPPER' || isFreeTier ? (
+                    <>
+                      <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-2">
+                        <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400">
+                          {t('Shipper & Warehouse Base ($0)', 'الباقة الأساسية للشاحنين والمستودعات ($0)')}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Shipment & Tender Posting', 'نشر الشحنات والمناقصات')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('$0 (Free)', '$0 (مجاني)')}
+                            </strong>
+                          </div>
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Settlement & سند Proof Audit', 'التسوية وتدقيق السندات (سند)')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('Included', 'مشمول')}
+                            </strong>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
-                      <span className="text-[10px] theme-muted block">
-                        {t('48h QuickPay Fee', 'السداد السريع 48 س')}
-                      </span>
-                      <div className="flex items-baseline gap-1.5 font-mono">
-                        <strong className="text-sm text-[var(--text-primary)]">
-                          {(tierFee.effectiveQuickpayBps / 100).toFixed(2)}%
-                        </strong>
-                        {tierFee.quickpayDiscountBps > 0 && (
-                          <span className="text-[10px] font-bold text-emerald-400">
-                            -{(tierFee.quickpayDiscountBps / 100).toFixed(2)}%
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] px-0.5">
-                    <span>{t('AI Voice Allowance:', 'المساعد الصوتي الذكي:')}</span>
-                    <strong className="text-[var(--text-primary)]">
-                      {tierFee.aiVoiceMinutesPerMonth < 0
-                        ? t('Unlimited', 'غير محدود')
-                        : `${tierFee.aiVoiceMinutesPerMonth} ${t('min/mo', 'دقيقة/شهر')}`}
-                    </strong>
-                  </div>
-                </div>
 
-                {/* Quotas Summary */}
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
-                  <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
-                    <span className="theme-muted block">{t('Trucks', 'الشاحنات')}</span>
-                    <strong>{tier.quotas.maxTrucks < 0 ? t('Unlimited', 'غير محدود') : tier.quotas.maxTrucks}</strong>
-                  </div>
-                  <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
-                    <span className="theme-muted block">{t('Shipments/mo', 'الشحنات/شهر')}</span>
-                    <strong>
-                      {tier.quotas.maxShipmentsPerMonth < 0
-                        ? t('Unlimited', 'غير محدود')
-                        : tier.quotas.maxShipmentsPerMonth}
-                    </strong>
-                  </div>
-                </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">{t('Warehouses / Hubs', 'المستودعات / المحاور')}</span>
+                          <strong>{t('Up to 2 Hubs', 'حتى 2 مستودع')}</strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">{t('Team & Approver Seats', 'مقاعد الفريق والموافقات')}</span>
+                          <strong>{t('3 Seats', '3 مقاعد')}</strong>
+                        </div>
+                        <div className="col-span-2 rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <span className="theme-muted">{t('Shipments & Tenders/mo', 'الشحنات والمناقصات/شهر')}</span>
+                          <strong className="text-emerald-400">{t('Unlimited', 'غير محدود')}</strong>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+                        <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
+                          {t('Enterprise Shipper & WMS Upgrade', 'ترقية الشاحنين والمستودعات المؤسسية')}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Shipment Posting', 'نشر الشحنات')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('$0 (Always Free)', '$0 (مجاني دائماً)')}
+                            </strong>
+                          </div>
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Custom Domain + TLS & Customs Desk', 'نطاق مخصص + TLS ومكتب جمركي')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('Included', 'مشمول')}
+                            </strong>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] px-0.5">
+                          <span>{t('AI Voice & Ops Support:', 'المساعد الصوتي ودعم العمليات:')}</span>
+                          <strong className="text-[var(--text-primary)]">
+                            {tierFee.aiVoiceMinutesPerMonth < 0
+                              ? t('Unlimited', 'غير محدود')
+                              : `${tierFee.aiVoiceMinutesPerMonth.toLocaleString('en-US')} ${t('min/mo', 'دقيقة/شهر')}`}
+                          </strong>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">{t('WMS Warehouses / Hubs', 'مستودعات WMS / المحاور')}</span>
+                          <strong>{t('20+ Hubs', '20+ مستودع')}</strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">{t('Approver & ERP Seats', 'مقاعد الموافقات و ERP')}</span>
+                          <strong>{t('Unlimited', 'غير محدود')}</strong>
+                        </div>
+                      </div>
+                    </>
+                  )
+                ) : tier.category === 'NGO_HUMANITARIAN' ? (
+                  tier.code === 'FREE_NGO_HUMANITARIAN' || isFreeTier ? (
+                    <>
+                      <div className="rounded-2xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+                        <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-sky-400">
+                          {t('Humanitarian Aid Operations (0% Fee)', 'عمليات الإغاثة الإنسانية (عمولة 0%)')}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Humanitarian Platform Fee', 'رسوم المنصة الإنسانية')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('0% (Free Forever)', '0% (مجانية دائماً)')}
+                            </strong>
+                          </div>
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Tender Bidder Requirement', 'شرط المتقدمين للمناقصات')}
+                            </span>
+                            <strong className="text-xs sm:text-sm font-mono text-sky-300">
+                              {t('>= 5 Certified Trucks', '>= 5 شاحنات معتمدة')}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 gap-2 text-[11px] font-mono">
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">{t('Humanitarian Clusters', 'القطاعات الإنسانية')}</span>
+                          <strong>
+                            {t(
+                              'All 6 (FSAC, Health, WASH, NFI, Edu, Multi)',
+                              'جميع الـ 6 (FSAC، صحة، WASH، NFI، تعليم، متعدد)'
+                            )}
+                          </strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5 flex items-center justify-between gap-2">
+                          <span className="theme-muted">
+                            {t('Convoys, LTA Tenders & Customs Exemptions', 'القوافل ومناقصات LTA والإعفاءات الجمركية')}
+                          </span>
+                          <strong className="text-emerald-400 shrink-0">{t('Unlimited', 'غير محدود')}</strong>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="rounded-2xl border border-sky-500/25 bg-sky-500/5 p-3 space-y-2">
+                        <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-sky-400">
+                          {t('UN / NGO Enterprise Workspace', 'مساحة العمل المؤسسية للمنظمات')}
+                        </div>
+                        <div className="grid grid-cols-2 gap-2 text-xs">
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Humanitarian Aid Commission', 'عمولة الإغاثة الإنسانية')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('0% Preserved', '0% محفوظة')}
+                            </strong>
+                          </div>
+                          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                            <span className="text-[10px] theme-muted block">
+                              {t('Custom Domain + TLS & 99.95% SLA', 'نطاق مخصص + TLS واتفاقية SLA 99.95%')}
+                            </span>
+                            <strong className="text-sm font-mono text-emerald-400">
+                              {t('Included', 'مشمول')}
+                            </strong>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">
+                            {t('Multi-Warehouse Relief Hubs', 'مستودعات الإغاثة المتعددة')}
+                          </span>
+                          <strong>{t('Unlimited Hubs', 'مستودعات غير محدودة')}</strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                          <span className="theme-muted block">
+                            {t('Donor / Grant ERP & Multi-Stage Committee', 'ربط ERP المانحين ولجان المشتريات')}
+                          </span>
+                          <strong className="text-emerald-400">{t('Included', 'مشمول')}</strong>
+                        </div>
+                      </div>
+                    </>
+                  )
+                ) : tier.category === 'BROKER_3PL' ? (
+                  <>
+                    <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+                      <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
+                        {t('3PL Brokerage & Customs Operations', 'عمليات الوساطة 3PL والتخليص الجمركي')}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('Managed Client Accounts', 'حسابات العملاء المدارة')}
+                          </span>
+                          <strong className="text-sm font-mono text-emerald-400">
+                            {t('Unlimited', 'غير محدود')}
+                          </strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('Dispatch / Customs Clearance Desks', 'مكاتب التوزيع والتخليص الجمركي')}
+                          </span>
+                          <strong className="text-sm font-mono text-emerald-400">
+                            {t('Included', 'مشمول')}
+                          </strong>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] px-0.5">
+                        <span>{t('AI Voice Allowance:', 'المساعد الصوتي الذكي:')}</span>
+                        <strong className="text-[var(--text-primary)]">
+                          {tierFee.aiVoiceMinutesPerMonth < 0
+                            ? t('Unlimited', 'غير محدود')
+                            : `${tierFee.aiVoiceMinutesPerMonth} ${t('min/mo', 'دقيقة/شهر')}`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('White-Label / API', 'الهوية الخاصة و API')}</span>
+                        <strong className="text-emerald-400">{t('Included', 'مشمول')}</strong>
+                      </div>
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('Managed Shipments/mo', 'الشحنات المدارة/شهر')}</span>
+                        <strong>
+                          {tier.quotas.maxShipmentsPerMonth < 0
+                            ? t('Unlimited', 'غير محدود')
+                            : tier.quotas.maxShipmentsPerMonth}
+                        </strong>
+                      </div>
+                    </div>
+                  </>
+                ) : tier.category === 'WHITE_LABEL' ? (
+                  <>
+                    <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+                      <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
+                        {t('Sovereign White-Label Platform', 'منصة الهوية الخاصة السيادية')}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('Branded Subdomain & Custom Domain', 'نطاق فرعي ومخصص')}
+                          </span>
+                          <strong className="text-sm font-mono text-emerald-400">
+                            {t('Included + TLS', 'مشمول + TLS')}
+                          </strong>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('White-Label / API & ERP Sync', 'الهوية الخاصة و API و ERP')}
+                          </span>
+                          <strong className="text-sm font-mono text-emerald-400">
+                            {t('Included · 99.95% SLA', 'مشمول · SLA 99.95%')}
+                          </strong>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] px-0.5">
+                        <span>{t('AI Voice Allowance:', 'المساعد الصوتي الذكي:')}</span>
+                        <strong className="text-[var(--text-primary)]">{t('Unlimited', 'غير محدود')}</strong>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('Warehouses & Desks', 'المستودعات والمكاتب')}</span>
+                        <strong>{t('Unlimited', 'غير محدود')}</strong>
+                      </div>
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('Shipments & Team Seats', 'الشحنات ومقاعد الفريق')}</span>
+                        <strong>{t('Unlimited', 'غير محدود')}</strong>
+                      </div>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {/* Carriers & Fleet Owners: Exclusive Fleet, Take-Rate, 48h QuickPay & UN/NGO Eligibility */}
+                    <div className="rounded-2xl border border-amber-500/25 bg-amber-500/5 p-3 space-y-2">
+                      <div className="text-[10px] font-mono font-bold uppercase tracking-wider text-amber-400">
+                        {t('Per-Operation Fee Rates (GL 4020 / 4030)', 'العمولات التشغيلية للباقة (4020 / 4030)')}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('Marketplace Take-Rate', 'عمولة السوق')}
+                          </span>
+                          <div className="flex items-baseline gap-1.5 font-mono">
+                            <strong className="text-sm text-[var(--text-primary)]">
+                              {(tierFee.effectiveMarketplaceBps / 100).toFixed(2)}%
+                            </strong>
+                            {tierFee.marketplaceDiscountBps > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-400">
+                                -{(tierFee.marketplaceDiscountBps / 100).toFixed(2)}%
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-2">
+                          <span className="text-[10px] theme-muted block">
+                            {t('48h Carrier QuickPay Fee', 'السداد السريع للناقل 48 س')}
+                          </span>
+                          <div className="flex items-baseline gap-1.5 font-mono">
+                            <strong className="text-sm text-[var(--text-primary)]">
+                              {(tierFee.effectiveQuickpayBps / 100).toFixed(2)}%
+                            </strong>
+                            {tierFee.quickpayDiscountBps > 0 && (
+                              <span className="text-[10px] font-bold text-emerald-400">
+                                -{(tierFee.quickpayDiscountBps / 100).toFixed(2)}%
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-secondary)] px-0.5">
+                        <span>{t('AI Voice Allowance:', 'المساعد الصوتي الذكي:')}</span>
+                        <strong className="text-[var(--text-primary)]">
+                          {tierFee.aiVoiceMinutesPerMonth < 0
+                            ? t('Unlimited', 'غير محدود')
+                            : `${tierFee.aiVoiceMinutesPerMonth} ${t('min/mo', 'دقيقة/شهر')}`}
+                        </strong>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 text-[11px] font-mono">
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('Fleet Trucks', 'شاحنات الأسطول')}</span>
+                        <strong>{tier.quotas.maxTrucks < 0 ? t('Unlimited', 'غير محدود') : tier.quotas.maxTrucks}</strong>
+                      </div>
+                      <div className="rounded-xl border border-[var(--border-subtle)] px-2.5 py-1.5">
+                        <span className="theme-muted block">{t('Shipments/mo', 'الشحنات/شهر')}</span>
+                        <strong>
+                          {tier.quotas.maxShipmentsPerMonth < 0
+                            ? t('Unlimited', 'غير محدود')
+                            : tier.quotas.maxShipmentsPerMonth}
+                        </strong>
+                      </div>
+                      <div
+                        className={`col-span-2 rounded-xl border px-2.5 py-1.5 flex items-center justify-between gap-2 ${
+                          tier.quotas.maxTrucks < 0 || tier.quotas.maxTrucks >= 5
+                            ? 'border-sky-500/35 bg-sky-500/10 text-sky-300'
+                            : 'border-[var(--border-subtle)] theme-muted'
+                        }`}
+                      >
+                        <span>{t('UN/NGO Tender Eligibility', 'أهلية مناقصات UN/NGO')}</span>
+                        <strong className="shrink-0">
+                          {tier.quotas.maxTrucks < 0 || tier.quotas.maxTrucks >= 5
+                            ? t('Eligible (>= 5 Certified Trucks)', 'مؤهل (>= 5 شاحنات معتمدة)')
+                            : t('Requires >= 5 Trucks', 'تتطلب >= 5 شاحنات')}
+                        </strong>
+                      </div>
+                    </div>
+                  </>
+                )}
 
                 {/* Feature Bullets */}
                 <ul className="space-y-2 text-xs">
@@ -512,16 +865,27 @@ export function SubscriptionPricingShowcase({
                     <span>
                       {isCurrent
                         ? t('Current Active Plan', 'باقتك الحالية النشطة')
-                        : t('Activate / Upgrade Now', 'تفعيل أو ترقية الآن')}
+                        : tier.code === 'SHIPPER_ENTERPRISE'
+                          ? t('Upgrade to Enterprise', 'الترقية للباقة المؤسسية')
+                          : tier.code === 'NGO_ENTERPRISE_UPGRADE'
+                            ? t('Upgrade UN / NGO Workspace', 'ترقية مساحة المنظمة')
+                            : isFreeTier
+                              ? t('Activate Free Plan ($0)', 'تفعيل الباقة المجانية ($0)')
+                              : t('Activate / Upgrade Now', 'تفعيل أو ترقية الآن')}
                     </span>
                   </button>
                 ) : (
-                  <Link
-                    href={`/register?plan=${encodeURIComponent(tier.code)}&cycle=${billingCycle}`}
-                    className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <span>{t('Start Free Trial', 'ابدأ التجربة المجانية')}</span>
-                  </Link>
+                  (() => {
+                    const cta = resolvePublicCta(tier, billingCycle, t);
+                    return (
+                      <Link
+                        href={cta.href}
+                        className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <span>{cta.label}</span>
+                      </Link>
+                    );
+                  })()
                 )}
               </div>
             </div>

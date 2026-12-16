@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CORE_YEMEN_GCC_CURRENCY_CODES,
   CURRENCY_CODES,
   CURRENCY_SPECS,
   type BrandedDocumentKind,
@@ -47,7 +48,7 @@ export function BrandedDocumentStudioModal({
   tenantSlug,
   onClose,
 }: BrandedDocumentStudioModalProps) {
-  const { t, locale, isAr, formatMoney, authFetch } = useTrucker();
+  const { t, locale, isAr, currency, formatMoney, authFetch } = useTrucker();
   const [kind, setKind] = useState<BrandedDocumentKind>(initialKind);
   const [doc, setDoc] = useState<BrandedDocumentPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -303,20 +304,26 @@ export function BrandedDocumentStudioModal({
                 </table>
               </div>
 
-              {/* 4-Currency Conversion Strip */}
+              {/* Multi-Currency Conversion Strip (Core Yemen & GCC + Active Currency) */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {CURRENCY_CODES.map((code) => (
+                {Array.from(new Set([...CORE_YEMEN_GCC_CURRENCY_CODES, currency])).map((code) => (
                   <div
                     key={code}
-                    className="p-3 rounded-xl border border-[var(--border-subtle)] space-y-0.5"
+                    className={`p-3 rounded-xl border space-y-0.5 ${
+                      code === currency
+                        ? 'border-amber-500/50 bg-amber-500/10'
+                        : 'border-[var(--border-subtle)]'
+                    }`}
                   >
                     <div className="text-[11px] theme-muted">
                       {isAr ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}
                     </div>
                     <div className="text-xs font-bold font-mono tabular-nums">
-                      {isAr
-                        ? doc.currencyBreakdown[code].formattedAr
-                        : doc.currencyBreakdown[code].formattedEn}
+                      {doc.currencyBreakdown[code]
+                        ? isAr
+                          ? doc.currencyBreakdown[code].formattedAr
+                          : doc.currencyBreakdown[code].formattedEn
+                        : formatMoney(doc.totalsCents.subtotalCents, code)}
                     </div>
                   </div>
                 ))}

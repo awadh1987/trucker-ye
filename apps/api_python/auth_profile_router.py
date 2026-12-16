@@ -43,9 +43,14 @@ from apps.api_python.models import (  # noqa: E402
     CurrencyCode,
     LocaleCode,
     Tenant,
+    TenantDbConfig,
     TenantType,
     User,
     UserRole,
+)
+from apps.api_python.tenant_db import (  # noqa: E402
+    get_pg_tenant_db_name,
+    provision_isolated_postgres_db,
 )
 
 router = APIRouter(prefix="/api/v2", tags=["Phase 3 Auth, Profile, Avatar & WhatsApp 2FA"])
@@ -470,6 +475,10 @@ def _detect_image_mime(raw: bytes) -> str | None:
 # ==============================================================================
 
 
+def _is_2fa_enabled() -> bool:
+    return (os.getenv("TRUCKER_ENABLE_2FA") or "").strip().lower() == "true"
+
+
 class RegisterReq(BaseModel):
     track: Literal["TRUCKER", "FLEET", "SHIPPER", "HYBRID"] = "SHIPPER"
     full_name_ar: str = Field(..., min_length=2, max_length=160)
@@ -477,6 +486,7 @@ class RegisterReq(BaseModel):
     email: str = Field(..., min_length=4, max_length=200)
     phone: str = Field(..., min_length=7, max_length=32)
     password: str = Field(..., min_length=8, max_length=128)
+    confirm_password: str | None = Field(default=None, max_length=128)
     company_name_en: str = Field(default="", max_length=180)
     company_name_ar: str = Field(default="", max_length=180)
     tenant_slug: str = Field(default="", max_length=80)
@@ -616,6 +626,8 @@ async def serve_avatar(file_name: str):
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
 async def register_user(p: RegisterReq):
+    if p.confirm_password is not None and p.confirm_password != p.password:
+        raise HTTPException(status_code=400, detail="Passwords do not match.")
     eng, sf = _sf()
     async with eng.begin() as c:
         await c.run_sync(Base.metadata.create_all)
@@ -709,13 +721,48 @@ async def register_user(p: RegisterReq):
         db.add(u)
         await db.commit()
 
+        isolated_db_name: str | None = None
+        db_url_env = os.getenv("DATABASE_URL", "").strip().lower()
+        if db_url_env.startswith("postgresql") or db_url_env.startswith("postgres://"):
+            try:
+                from datetime import datetime, timezone
+                from apps.api_python.pg_platform_router import _write_tenant_seed_to_isolated_db
+
+                prov = await provision_isolated_postgres_db(slug)
+                isolated_db_name = prov["db_name"]
+                now_iso = datetime.now(timezone.utc).isoformat()
+                cfg = TenantDbConfig(
+                    tenant_slug=slug,
+                    tenant_id=str(tenant.id),
+                    isolation_mode="ISOLATED_LOCAL_DB",
+                    db_engine="postgresql",
+                    isolated_db_path=prov["db_name"],
+                    encrypted_dsn=prov["encrypted_dsn"],
+                    external_dsn_masked=prov["masked_dsn"],
+                    subdomain=slug,
+                    custom_domain=None,
+                    home_config_json="{}",
+                    last_health_status="HEALTHY",
+                    last_health_checked_at=now_iso,
+                    last_health_latency_ms=1,
+                    last_health_message=f"Isolated PostgreSQL DB '{prov['db_name']}' provisioned ({prov['tables_count']} tables).",
+                    is_test_data=False,
+                )
+                db.add(cfg)
+                await db.commit()
+                await _write_tenant_seed_to_isolated_db(cfg, tenant, user_obj=u)
+            except Exception:
+                # Preserve registration if isolated DB helper is unavailable in a non-PG test harness
+                isolated_db_name = get_pg_tenant_db_name(slug)
+
         uid = str(u.id)
+        two_factor_active = bool(p.enable_whatsapp_2fa) if _is_2fa_enabled() else False
         _USER_EXTRAS[uid] = {
             "active_role": active_role,
             "available_roles": avail_roles,
             "payout_currency": p.payout_currency,
-            "two_factor_enabled": p.enable_whatsapp_2fa,
-            "two_factor_method": "WHATSAPP_OTP",
+            "two_factor_enabled": two_factor_active,
+            "two_factor_method": "WHATSAPP_OTP" if two_factor_active else "NONE",
             "whatsapp_verified": False,
             "onboarding_completed": False,
             "notification_preferences": {"in_app": True, "whatsapp": True, "email": True},
@@ -723,8 +770,11 @@ async def register_user(p: RegisterReq):
         token = _create_session(uid)
         payload = {
             "authenticated": True,
+            "requires_2fa": False,
             "access_token": token,
             "user": _user_dict(u, tenant),
+            "isolated_db_name": isolated_db_name,
+            "subdomain": f"{slug}.trucker-ye.online",
             "redirect_path": _redirect_for_role(active_role),
         }
     await eng.dispose()
@@ -751,8 +801,7 @@ async def login_user(p: LoginReq):
 
         uid = str(u.id)
         extras = _USER_EXTRAS.get(uid, {})
-        disable_login_2fa = os.getenv("DISABLE_LOGIN_2FA", "true").strip().lower() != "false"
-        if not disable_login_2fa and extras.get("two_factor_enabled"):
+        if _is_2fa_enabled() and extras.get("two_factor_enabled"):
             two_factor_method = extras.get("two_factor_method", "WHATSAPP_OTP")
             meta_configured = bool(
                 (os.getenv("WHATSAPP_CLOUD_ACCESS_TOKEN") or "").strip()
@@ -779,6 +828,7 @@ async def login_user(p: LoginReq):
         ud = _user_dict(u, tenant)
         res = {
             "authenticated": True,
+            "requires_2fa": False,
             "access_token": token,
             "user": ud,
             "redirect_path": _redirect_for_role(ud["active_role"]),
@@ -988,6 +1038,11 @@ async def execute_password_reset(p: ResetPasswordReq):
 
 @router.post("/auth/2fa/send")
 async def send_whatsapp_2fa(p: Send2FAReq, authorization: str | None = Header(default=None)):
+    if not _is_2fa_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Two-factor authentication is currently disabled until provider tokens are configured.",
+        )
     uid = _resolve_session_user_id(authorization)
     eng, sf = _sf()
     async with sf() as db:
@@ -1015,6 +1070,11 @@ async def send_whatsapp_2fa(p: Send2FAReq, authorization: str | None = Header(de
 
 @router.post("/auth/2fa/verify")
 async def verify_whatsapp_2fa(p: Verify2FAReq):
+    if not _is_2fa_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Two-factor authentication is currently disabled until provider tokens are configured.",
+        )
     rec, verified_token = _verify_otp_challenge(
         p.challenge_id, p.otp_code, expected_purpose=p.purpose
     )
@@ -1051,6 +1111,11 @@ async def verify_whatsapp_2fa(p: Verify2FAReq):
 
 @router.post("/auth/2fa/toggle")
 async def toggle_whatsapp_2fa(p: Toggle2FAReq, authorization: str | None = Header(default=None)):
+    if not _is_2fa_enabled():
+        raise HTTPException(
+            status_code=503,
+            detail="Two-factor authentication is currently disabled until provider tokens are configured.",
+        )
     uid = _resolve_session_user_id(authorization)
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required.")

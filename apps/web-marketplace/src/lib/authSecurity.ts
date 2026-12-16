@@ -7,10 +7,19 @@ import {
   type OtpDispatchResult,
   type OtpPurpose,
 } from '@trucker-os/shared-contracts';
+import {
+  SESSION_KEY_DOMAIN_PREFIX,
+  SESSION_TOKEN_PREFIX,
+  SESSION_TTL_SECONDS,
+  getSessionSecretMaterial,
+  type SessionCookiePayload,
+} from './sessionCookie';
 
 const globalForAuth = globalThis as unknown as {
   __truckerEphemeralSecret?: string;
   __truckerSessions?: Map<string, SessionRecord>;
+  __truckerRevokedTokens?: Set<string>;
+  __truckerUserRevokedBefore?: Map<string, number>;
   __truckerOtpChallenges?: Map<string, OtpChallengeRecord>;
   __truckerPhoneRateLimit?: Map<string, number[]>;
   __truckerVerifiedTokens?: Map<string, VerifiedActionTokenRecord>;
@@ -73,6 +82,27 @@ function getSessionsMap(): Map<string, SessionRecord> {
   return globalForAuth.__truckerSessions;
 }
 
+function getRevokedTokensSet(): Set<string> {
+  if (!globalForAuth.__truckerRevokedTokens) {
+    globalForAuth.__truckerRevokedTokens = new Set<string>();
+  }
+  return globalForAuth.__truckerRevokedTokens;
+}
+
+function getUserRevokedBeforeMap(): Map<string, number> {
+  if (!globalForAuth.__truckerUserRevokedBefore) {
+    globalForAuth.__truckerUserRevokedBefore = new Map<string, number>();
+  }
+  return globalForAuth.__truckerUserRevokedBefore;
+}
+
+function deriveSessionCookieKeyBytes(): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`${SESSION_KEY_DOMAIN_PREFIX}${getSessionSecretMaterial()}`, 'utf8')
+    .digest();
+}
+
 function getOtpMap(): Map<string, OtpChallengeRecord> {
   if (!globalForAuth.__truckerOtpChallenges) {
     globalForAuth.__truckerOtpChallenges = new Map<string, OtpChallengeRecord>();
@@ -124,6 +154,110 @@ export function verifyPasswordScrypt(password: string, storedHash: string): bool
   return false;
 }
 
+export interface SignableSessionUser {
+  id: string;
+  tenant_id: string;
+  tenant_slug: string;
+  role: string;
+  active_role: string;
+  tenant_type: string;
+  available_roles: string[];
+}
+
+export function createSignedSessionToken(user: SignableSessionUser): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload: SessionCookiePayload = {
+    uid: user.id,
+    tid: user.tenant_id || '',
+    tslug: user.tenant_slug || '',
+    role: user.role,
+    arole: user.active_role || user.role,
+    ttype: user.tenant_type || '',
+    aroles: Array.isArray(user.available_roles) ? user.available_roles.map(String) : [],
+    iat: nowSec,
+    exp: nowSec + SESSION_TTL_SECONDS,
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signingInput = `${SESSION_TOKEN_PREFIX}${payloadB64}`;
+  const sigB64 = crypto
+    .createHmac('sha256', deriveSessionCookieKeyBytes())
+    .update(signingInput, 'utf8')
+    .digest('base64url');
+  return `${signingInput}.${sigB64}`;
+}
+
+export function verifySignedSessionTokenSync(
+  rawToken: string | null | undefined
+): SessionCookiePayload | null {
+  if (!rawToken || typeof rawToken !== 'string') return null;
+  const trimmed = rawToken.trim();
+  if (!trimmed.startsWith(SESSION_TOKEN_PREFIX)) return null;
+  const parts = trimmed.split('.');
+  if (parts.length !== 3 || parts[0] !== 'ts1') return null;
+  const [, payloadB64, sigB64] = parts;
+  if (!payloadB64 || !sigB64) return null;
+
+  const signingInput = `${SESSION_TOKEN_PREFIX}${payloadB64}`;
+  const expectedSig = crypto
+    .createHmac('sha256', deriveSessionCookieKeyBytes())
+    .update(signingInput, 'utf8')
+    .digest();
+  let actualSig: Buffer;
+  try {
+    actualSig = Buffer.from(sigB64, 'base64url');
+  } catch {
+    return null;
+  }
+  if (actualSig.length !== expectedSig.length || !crypto.timingSafeEqual(actualSig, expectedSig)) {
+    return null;
+  }
+
+  const tokenHash = hmacDigest(trimmed);
+  if (getRevokedTokensSet().has(tokenHash)) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf8')
+    ) as Partial<SessionCookiePayload>;
+    if (
+      !parsed ||
+      typeof parsed.uid !== 'string' ||
+      !parsed.uid.trim() ||
+      typeof parsed.role !== 'string' ||
+      !parsed.role.trim() ||
+      typeof parsed.exp !== 'number'
+    ) {
+      return null;
+    }
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (parsed.exp <= nowSec) return null;
+
+    const revokedBefore = getUserRevokedBeforeMap().get(parsed.uid);
+    const issuedAt = typeof parsed.iat === 'number' ? parsed.iat : 0;
+    if (revokedBefore && issuedAt < revokedBefore) {
+      return null;
+    }
+
+    return {
+      uid: parsed.uid,
+      tid: typeof parsed.tid === 'string' ? parsed.tid : '',
+      tslug: typeof parsed.tslug === 'string' ? parsed.tslug : '',
+      role: parsed.role,
+      arole: typeof parsed.arole === 'string' ? parsed.arole : parsed.role,
+      ttype: typeof parsed.ttype === 'string' ? parsed.ttype : '',
+      aroles: Array.isArray(parsed.aroles)
+        ? parsed.aroles.filter((r): r is string => typeof r === 'string')
+        : [],
+      iat: issuedAt || nowSec,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export function createSessionToken(userId: string): string {
   const rawToken = `trk_${crypto.randomBytes(32).toString('base64url')}`;
   const tokenHash = hmacDigest(rawToken);
@@ -139,7 +273,12 @@ export function createSessionToken(userId: string): string {
 
 export function resolveSessionUserId(rawToken: string | null | undefined): string | null {
   if (!rawToken) return null;
-  const tokenHash = hmacDigest(rawToken.trim());
+  const trimmed = rawToken.trim();
+  if (trimmed.startsWith(SESSION_TOKEN_PREFIX)) {
+    const verified = verifySignedSessionTokenSync(trimmed);
+    return verified ? verified.uid : null;
+  }
+  const tokenHash = hmacDigest(trimmed);
   const rec = getSessionsMap().get(tokenHash);
   if (!rec) return null;
   if (Date.now() > rec.expiresAt) {
@@ -151,8 +290,10 @@ export function resolveSessionUserId(rawToken: string | null | undefined): strin
 
 export function revokeSessionToken(rawToken: string | null | undefined): void {
   if (!rawToken) return;
-  const tokenHash = hmacDigest(rawToken.trim());
+  const trimmed = rawToken.trim();
+  const tokenHash = hmacDigest(trimmed);
   getSessionsMap().delete(tokenHash);
+  getRevokedTokensSet().add(tokenHash);
 }
 
 export function revokeAllUserSessions(userId: string): number {
@@ -164,6 +305,7 @@ export function revokeAllUserSessions(userId: string): number {
       count += 1;
     }
   }
+  getUserRevokedBeforeMap().set(userId, Math.floor(Date.now() / 1000) + 1);
   return count;
 }
 
@@ -631,5 +773,132 @@ export function readValidatedDocument(
           ? 'image/webp'
           : 'image/jpeg';
   return { ok: true, buffer, mimeType };
+}
+
+// ============================================================================
+// Safe Path-Confined Truck Photos & Compliance Documents Storage
+// ============================================================================
+
+const MAX_TRUCK_MEDIA_BYTES = 6 * 1024 * 1024; // 6 MB
+const ALLOWED_TRUCK_MEDIA_MIMES: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'application/pdf': '.pdf',
+};
+
+function getTruckMediaDir(): string {
+  const configured = process.env.TRUCK_MEDIA_UPLOAD_DIR?.trim();
+  const baseDir = configured
+    ? path.resolve(configured)
+    : '/srv/trucker-ye/data/uploads/trucks';
+  fs.mkdirSync(baseDir, { recursive: true, mode: 0o755 });
+  return baseDir;
+}
+
+function detectTruckMediaMagic(buf: Buffer): string | null {
+  const docMime = detectDocumentMagic(buf);
+  if (docMime) return docMime;
+  // GIF87a / GIF89a
+  if (
+    buf.length >= 6 &&
+    (buf.subarray(0, 6).toString('ascii') === 'GIF87a' ||
+      buf.subarray(0, 6).toString('ascii') === 'GIF89a')
+  ) {
+    return 'image/gif';
+  }
+  return null;
+}
+
+export function saveValidatedTruckMedia(
+  buffer: Buffer,
+  declaredMime: string
+):
+  | { ok: true; fileName: string; fileUrl: string; mimeType: string; sizeBytes: number }
+  | { ok: false; detail: string } {
+  if (buffer.length === 0) {
+    return { ok: false, detail: 'Empty media file.' };
+  }
+  if (buffer.length > MAX_TRUCK_MEDIA_BYTES) {
+    return { ok: false, detail: 'Truck media file must be 6 MB or smaller.' };
+  }
+  const detectedMime = detectTruckMediaMagic(buffer);
+  if (!detectedMime || !(detectedMime in ALLOWED_TRUCK_MEDIA_MIMES)) {
+    return {
+      ok: false,
+      detail: 'Only valid JPEG, PNG, WebP, GIF images or PDF documents are permitted.',
+    };
+  }
+  const cleanDeclared = (declaredMime || '').trim().toLowerCase();
+  if (
+    cleanDeclared &&
+    cleanDeclared !== 'application/octet-stream' &&
+    cleanDeclared !== detectedMime &&
+    !(cleanDeclared === 'image/jpg' && detectedMime === 'image/jpeg')
+  ) {
+    return { ok: false, detail: 'Uploaded file signature does not match declared media type.' };
+  }
+
+  const ext = ALLOWED_TRUCK_MEDIA_MIMES[detectedMime];
+  const fileName = `trk_${crypto.randomBytes(12).toString('hex')}${ext}`;
+  const baseDir = getTruckMediaDir();
+  const resolvedPath = path.resolve(baseDir, fileName);
+
+  if (!resolvedPath.startsWith(baseDir + path.sep)) {
+    return { ok: false, detail: 'Invalid truck media storage path.' };
+  }
+
+  fs.writeFileSync(resolvedPath, buffer, { mode: 0o644 });
+  return {
+    ok: true,
+    fileName,
+    fileUrl: `/api/v2/media/trucks/${fileName}`,
+    mimeType: detectedMime,
+    sizeBytes: buffer.length,
+  };
+}
+
+export function readValidatedTruckMedia(
+  rawFileName: string
+): { ok: true; buffer: Buffer; mimeType: string } | { ok: false } {
+  if (!/^trk_[a-f0-9]{24}\.(jpg|png|webp|gif|pdf)$/.test(rawFileName)) {
+    return { ok: false };
+  }
+  const baseDir = getTruckMediaDir();
+  const resolvedPath = path.resolve(baseDir, rawFileName);
+  if (!resolvedPath.startsWith(baseDir + path.sep) || !fs.existsSync(resolvedPath)) {
+    return { ok: false };
+  }
+  const buffer = fs.readFileSync(resolvedPath);
+  const ext = path.extname(rawFileName).toLowerCase();
+  const mimeType =
+    ext === '.pdf'
+      ? 'application/pdf'
+      : ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.gif'
+            ? 'image/gif'
+            : 'image/jpeg';
+  return { ok: true, buffer, mimeType };
+}
+
+export function deleteValidatedTruckMedia(rawFileName: string): boolean {
+  if (!/^trk_[a-f0-9]{24}\.(jpg|png|webp|gif|pdf)$/.test(rawFileName)) {
+    return false;
+  }
+  const baseDir = getTruckMediaDir();
+  const resolvedPath = path.resolve(baseDir, rawFileName);
+  if (!resolvedPath.startsWith(baseDir + path.sep) || !fs.existsSync(resolvedPath)) {
+    return false;
+  }
+  try {
+    fs.unlinkSync(resolvedPath);
+    return true;
+  } catch {
+    return false;
+  }
 }
 

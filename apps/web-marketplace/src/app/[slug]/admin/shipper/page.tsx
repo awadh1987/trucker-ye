@@ -1,5 +1,6 @@
-import React from 'react';
-import { ShipperAdminConsole } from '../../../../components/ShipperAdminConsole';
+import { redirect } from 'next/navigation';
+
+export const dynamic = 'force-dynamic';
 
 export default async function TenantShipperAdminPage({
   params,
@@ -7,5 +8,6 @@ export default async function TenantShipperAdminPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  return <ShipperAdminConsole tenantSlug={slug} />;
+  const safeSlug = (slug || '').trim().toLowerCase();
+  redirect(`https://${safeSlug}.trucker-ye.online/portal?section=operations`);
 }

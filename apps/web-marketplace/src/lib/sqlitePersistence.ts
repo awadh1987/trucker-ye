@@ -1,11 +1,22 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type {
-  ActivePortalRole,
-  CurrencyCode,
-  TenantBrandingConfig,
-  TenantType,
+import {
+  CURRENCY_CODES,
+  type ActivePortalRole,
+  type CurrencyCode,
+  type LocaleCode,
+  type NotificationCategory,
+  type NotificationChannel,
+  type NotificationChannelDelivery,
+  type NotificationPriority,
+  type NotificationSourceMetadata,
+  type OmnichannelDispatchLog,
+  type PlatformNotificationRecord,
+  type TenantBrandingConfig,
+  type TenantKybDossier,
+  type TenantKybStatus,
+  type TenantType,
 } from '@trucker-os/shared-contracts';
 import { hashPasswordScrypt, verifyPasswordScrypt } from './authSecurity';
 
@@ -20,6 +31,8 @@ export interface SqliteTenantRow {
   default_currency: string;
   default_locale: string;
   kyc_verified: number | boolean;
+  kyb_status?: TenantKybStatus;
+  kyb_dossier?: TenantKybDossier | null;
   is_active: number | boolean;
   branding_config: string | null;
 }
@@ -40,6 +53,7 @@ export interface SqliteUserRow {
   tenant_name_ar: string;
   tenant_type: string;
   tenant_kyc_verified: number | boolean;
+  broker_profile?: Record<string, unknown> | null;
 }
 
 export interface SqliteDriverRow {
@@ -71,12 +85,15 @@ export interface SqliteTruckRow {
   availability_status: string;
   daily_rental_rate_cents: number;
   per_km_rate_cents: number;
+  pricing_profile?: Record<string, unknown> | null;
   current_latitude: number | null;
   current_longitude: number | null;
   last_gps_ping_at: string | null;
   carrier_slug: string;
   carrier_name_en: string;
   carrier_name_ar: string;
+  carrier_kyb_status?: TenantKybStatus;
+  carrier_kyc_verified?: boolean;
   driver_name_ar: string | null;
   driver_name_en: string | null;
   driver_phone: string | null;
@@ -290,6 +307,12 @@ export function mapDbTenantTypeToPortal(dbType: string, brandingRaw?: string | n
   const upper = (dbType || '').toUpperCase();
   const parsed = parseBrandingConfig(brandingRaw, 'TR');
   if (upper === 'PLATFORM_OPERATOR' || upper === 'PLATFORM') return 'PLATFORM';
+  if (upper === 'NGO_HUMANITARIAN' || upper === 'NGO' || upper === 'UN_NGO') {
+    return 'NGO_HUMANITARIAN';
+  }
+  if (upper === 'CUSTOMS_BROKER' || upper === 'CUSTOMS') {
+    return 'CUSTOMS_BROKER';
+  }
   if (upper === 'SHIPPER_ENTERPRISE' || upper === 'TRADER_WHOLESALER' || upper === 'SHIPPER') {
     return 'SHIPPER';
   }
@@ -311,8 +334,21 @@ export function mapDbRoleToPortalRoles(
   if (role === 'SUPER_ADMIN' || role === 'PLATFORM_OPS') {
     return {
       activeRole: 'ADMIN',
-      availableRoles: role === 'SUPER_ADMIN' ? ['ADMIN', 'SHIPPER', 'CARRIER'] : ['ADMIN'],
+      availableRoles:
+        role === 'SUPER_ADMIN'
+          ? ['ADMIN', 'SHIPPER', 'CARRIER', 'NGO', 'CUSTOMS_BROKER']
+          : ['ADMIN'],
     };
+  }
+  if (role === 'CUSTOMS_BROKER' || portalTenantType === 'CUSTOMS_BROKER') {
+    return { activeRole: 'CUSTOMS_BROKER', availableRoles: ['CUSTOMS_BROKER'] };
+  }
+  if (
+    role === 'NGO_ADMIN' ||
+    role === 'NGO_LOGISTICS_OFFICER' ||
+    portalTenantType === 'NGO_HUMANITARIAN'
+  ) {
+    return { activeRole: 'NGO', availableRoles: ['NGO', 'SHIPPER'] };
   }
   if (role === 'DRIVER') {
     return { activeRole: 'DRIVER', availableRoles: ['DRIVER', 'CARRIER'] };
@@ -340,8 +376,8 @@ export function mapDbRoleToPortalRoles(
 }
 
 export function mapDbCurrency(raw: string): CurrencyCode {
-  const upper = (raw || 'USD').toUpperCase();
-  if (upper === 'SAR' || upper === 'YER_ADEN' || upper === 'YER_SANAA') {
+  const upper = (raw || 'USD').toUpperCase() as CurrencyCode;
+  if ((CURRENCY_CODES as readonly string[]).includes(upper)) {
     return upper;
   }
   return 'USD';
@@ -411,6 +447,8 @@ const VALID_DB_USER_ROLES = new Set([
   'WAREHOUSE_MANAGER',
   'WAREHOUSE_SUPERVISOR',
   'WAREHOUSE_SCANNER',
+  'NGO_ADMIN',
+  'NGO_LOGISTICS_OFFICER',
 ]);
 
 const VALID_DB_TRUCK_TYPES = new Set([
@@ -428,7 +466,7 @@ const VALID_DB_TRUCK_TYPES = new Set([
   'DYNA_LIGHT_TRUCK',
 ]);
 
-const VALID_DB_CURRENCIES = new Set(['USD', 'SAR', 'YER_ADEN', 'YER_SANAA']);
+const VALID_DB_CURRENCIES = new Set<string>(CURRENCY_CODES);
 
 export function newSqliteUuid(): string {
   return crypto.randomUUID().replace(/-/g, '');
@@ -455,6 +493,9 @@ export function normalizeDbTenantType(portalTypeOrTrack: string | undefined): st
   if (upper === 'HYBRID' || upper === 'BROKER' || upper === 'FREIGHT_BROKER') return 'FREIGHT_BROKER';
   if (upper === 'PLATFORM' || upper === 'PLATFORM_OPERATOR') return 'PLATFORM_OPERATOR';
   if (upper === 'WAREHOUSE_3PL' || upper === 'WAREHOUSE_OPERATOR') return 'WAREHOUSE_OPERATOR';
+  if (upper === 'NGO_HUMANITARIAN' || upper === 'NGO' || upper === 'UN' || upper === 'HUMANITARIAN') {
+    return 'NGO_HUMANITARIAN';
+  }
   if (upper === 'TRADER_WHOLESALER') return 'TRADER_WHOLESALER';
   return 'SHIPPER_ENTERPRISE';
 }
@@ -1584,4 +1625,468 @@ export function persistPartnerInquiryStatus(idOrRef: string, status: string): bo
     return Number(r.changes) > 0;
   });
   return Boolean(res);
+}
+
+export function reassignTruckTenantInSqlite(
+  truckId: string,
+  targetTenantSlug: string
+): boolean {
+  const res = withSqliteWrite((db) => {
+    const cleanSlug = targetTenantSlug.trim().toLowerCase();
+    const tenantRow = db
+      .prepare('SELECT id FROM tenants WHERE lower(slug) = ? LIMIT 1')
+      .get(cleanSlug) as { id?: string } | undefined;
+    if (!tenantRow?.id) return false;
+    const now = sqlUtcNow();
+    const cleanId = truckId.trim().replace(/-/g, '');
+    const r = db
+      .prepare(
+        `UPDATE trucks
+         SET carrier_tenant_id = ?, updated_at = ?
+         WHERE id = ? OR replace(id, '-', '') = ?`
+      )
+      .run(tenantRow.id, now, truckId.trim(), cleanId);
+    return Number(r.changes) > 0;
+  });
+  if (res) {
+    invalidateSqliteSnapshotCache();
+  }
+  return Boolean(res);
+}
+
+export interface UpdateTruckIdentitySqliteInput {
+  id: string;
+  currentPlate?: string;
+  plate?: string;
+  model?: string;
+  type?: string;
+  payloadKg?: number;
+  year?: number;
+  cbmCapacity?: number;
+  hasReeferUnit?: boolean;
+  gccApproved?: boolean;
+  dailyRateCents?: number;
+  perKmRateCents?: number;
+  status?: string;
+  isPublicListed?: boolean;
+}
+
+export function updateTruckIdentityInSqlite(input: UpdateTruckIdentitySqliteInput): boolean {
+  const res = withSqliteWrite((db) => {
+    const now = sqlUtcNow();
+    const cleanId = input.id.trim().replace(/-/g, '');
+    const currentPlateUpper = (input.currentPlate || '').trim().toUpperCase();
+    const nextPlate = input.plate ? input.plate.trim().toUpperCase().slice(0, 40) : null;
+    const nextModel = input.model ? input.model.trim().slice(0, 120) : null;
+    const nextType = input.type ? input.type.trim().toUpperCase().slice(0, 22) : null;
+    const nextPayload =
+      typeof input.payloadKg === 'number' && Number.isFinite(input.payloadKg) && input.payloadKg > 0
+        ? Math.round(input.payloadKg)
+        : null;
+    const nextYear =
+      typeof input.year === 'number' && Number.isFinite(input.year) && input.year >= 1980 && input.year <= 2035
+        ? Math.round(input.year)
+        : null;
+    const nextCbm =
+      typeof input.cbmCapacity === 'number' && Number.isFinite(input.cbmCapacity) && input.cbmCapacity > 0
+        ? Number(input.cbmCapacity.toFixed(2))
+        : null;
+    const nextDailyRate =
+      typeof input.dailyRateCents === 'number' && Number.isFinite(input.dailyRateCents) && input.dailyRateCents >= 0
+        ? Math.round(input.dailyRateCents)
+        : null;
+    const nextPerKmRate =
+      typeof input.perKmRateCents === 'number' && Number.isFinite(input.perKmRateCents) && input.perKmRateCents >= 0
+        ? Math.round(input.perKmRateCents)
+        : null;
+    const nextReefer = typeof input.hasReeferUnit === 'boolean' ? (input.hasReeferUnit ? 1 : 0) : null;
+    const nextGcc = typeof input.gccApproved === 'boolean' ? (input.gccApproved ? 1 : 0) : null;
+    const nextStatus = input.status ? input.status.trim().toUpperCase().slice(0, 15) : null;
+    const nextPublic = typeof input.isPublicListed === 'boolean' ? (input.isPublicListed ? 1 : 0) : null;
+
+    const r = db
+      .prepare(
+        `UPDATE trucks
+         SET plate_number = COALESCE(?, plate_number),
+             make_model = COALESCE(?, make_model),
+             truck_type = COALESCE(?, truck_type),
+             payload_capacity_kg = COALESCE(?, payload_capacity_kg),
+             manufacture_year = COALESCE(?, manufacture_year),
+             cargo_volume_cbm = COALESCE(?, cargo_volume_cbm),
+             has_reefer_unit = COALESCE(?, has_reefer_unit),
+             gcc_cross_border_approved = COALESCE(?, gcc_cross_border_approved),
+             daily_rental_rate_cents = COALESCE(?, daily_rental_rate_cents),
+             per_km_rate_cents = COALESCE(?, per_km_rate_cents),
+             availability_status = COALESCE(?, availability_status),
+             is_public_listed = COALESCE(?, is_public_listed),
+             updated_at = ?
+         WHERE id = ? OR replace(id, '-', '') = ? OR (? <> '' AND UPPER(plate_number) = ?)`
+      )
+      .run(
+        nextPlate,
+        nextModel,
+        nextType,
+        nextPayload,
+        nextYear,
+        nextCbm,
+        nextReefer,
+        nextGcc,
+        nextDailyRate,
+        nextPerKmRate,
+        nextStatus,
+        nextPublic,
+        now,
+        input.id.trim(),
+        cleanId,
+        currentPlateUpper,
+        currentPlateUpper
+      );
+    return Number(r.changes) > 0;
+  });
+  if (res) {
+    invalidateSqliteSnapshotCache();
+  }
+  return Boolean(res);
+}
+
+export function deleteTruckInSqlite(truckId: string, plate?: string): boolean {
+  const res = withSqliteWrite((db) => {
+    const cleanId = truckId.trim().replace(/-/g, '');
+    const plateUpper = (plate || '').trim().toUpperCase();
+    const row = db
+      .prepare(
+        `SELECT id FROM trucks
+         WHERE id = ? OR replace(id, '-', '') = ? OR (? <> '' AND UPPER(plate_number) = ?)
+         LIMIT 1`
+      )
+      .get(truckId.trim(), cleanId, plateUpper, plateUpper) as { id?: string } | undefined;
+    if (!row?.id) return false;
+    // Remove child logs/pings/bids safely if SQLite foreign_keys isn't cascading automatically
+    db.prepare('DELETE FROM truck_availability_logs WHERE truck_id = ?').run(row.id);
+    db.prepare('DELETE FROM gps_telemetry_pings WHERE truck_id = ?').run(row.id);
+    db.prepare('DELETE FROM shipment_bids WHERE truck_id = ?').run(row.id);
+    db.prepare('UPDATE shipments SET assigned_truck_id = NULL WHERE assigned_truck_id = ?').run(row.id);
+    const r = db.prepare('DELETE FROM trucks WHERE id = ?').run(row.id);
+    return Number(r.changes) > 0;
+  });
+  if (res) {
+    invalidateSqliteSnapshotCache();
+  }
+  return Boolean(res);
+}
+
+// ============================================================================
+// Persistent Notification Engine & Omnichannel Dispatch Logs (SQLite)
+// ============================================================================
+
+const globalNotifSchema = globalThis as unknown as {
+  __truckerNotificationTablesReady?: boolean;
+};
+
+function ensureNotificationTables(db: SqliteDatabaseLike): void {
+  if (globalNotifSchema.__truckerNotificationTablesReady) return;
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS platform_notifications (
+      id TEXT PRIMARY KEY,
+      idempotency_key TEXT UNIQUE,
+      recipient_user_id TEXT,
+      recipient_tenant_id TEXT,
+      recipient_tenant_slug TEXT,
+      recipient_role_scope TEXT,
+      preferred_locale TEXT,
+      category TEXT NOT NULL,
+      priority TEXT NOT NULL,
+      title_en TEXT NOT NULL,
+      title_ar TEXT NOT NULL,
+      body_en TEXT NOT NULL,
+      body_ar TEXT NOT NULL,
+      deep_link TEXT NOT NULL,
+      operation_id TEXT,
+      actor_user_id TEXT,
+      source_json TEXT,
+      channels_json TEXT NOT NULL,
+      deliveries_json TEXT,
+      read_by_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_platform_notifications_created
+      ON platform_notifications(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_platform_notifications_tenant
+      ON platform_notifications(recipient_tenant_slug, recipient_user_id);
+
+    CREATE TABLE IF NOT EXISTS notification_dispatch_logs (
+      id TEXT PRIMARY KEY,
+      notification_id TEXT,
+      channel TEXT NOT NULL,
+      direction TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      status TEXT NOT NULL,
+      destination TEXT NOT NULL,
+      operation_id TEXT,
+      recipient_user_id TEXT,
+      recipient_tenant_slug TEXT,
+      template_type TEXT,
+      subject_en TEXT,
+      subject_ar TEXT,
+      body_preview_en TEXT,
+      body_preview_ar TEXT,
+      external_message_id TEXT,
+      error_detail TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_dispatch_logs_created
+      ON notification_dispatch_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_dispatch_logs_ext_id
+      ON notification_dispatch_logs(external_message_id);
+  `);
+  globalNotifSchema.__truckerNotificationTablesReady = true;
+}
+
+function withNotificationSqlite<T>(fn: (db: SqliteDatabaseLike) => T): T | null {
+  const dbPath = resolveSqliteDbPath();
+  const sqlite = getSqliteModule();
+  if (!dbPath || !sqlite) return null;
+
+  let db: SqliteDatabaseLike | null = null;
+  try {
+    db = new sqlite.DatabaseSync(dbPath);
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    ensureNotificationTables(db);
+    return fn(db);
+  } catch {
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      // Ignore close error
+    }
+  }
+}
+
+function safeParseJson<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function loadPersistedNotifications(limit = 300): PlatformNotificationRecord[] {
+  const rows = withNotificationSqlite((db) =>
+    db
+      .prepare(
+        `SELECT id, idempotency_key, recipient_user_id, recipient_tenant_id, recipient_tenant_slug,
+                recipient_role_scope, preferred_locale, category, priority, title_en, title_ar,
+                body_en, body_ar, deep_link, operation_id, actor_user_id, source_json,
+                channels_json, deliveries_json, read_by_json, created_at
+         FROM platform_notifications
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(limit)
+  ) as Array<Record<string, unknown>> | null;
+
+  if (!rows) return [];
+  return rows.map((row) => ({
+    id: String(row.id),
+    idempotencyKey: row.idempotency_key ? String(row.idempotency_key) : undefined,
+    recipientUserId: row.recipient_user_id ? String(row.recipient_user_id) : undefined,
+    recipientTenantId: row.recipient_tenant_id ? String(row.recipient_tenant_id) : undefined,
+    recipientTenantSlug: row.recipient_tenant_slug ? String(row.recipient_tenant_slug) : undefined,
+    recipientRoleScope: (row.recipient_role_scope
+      ? String(row.recipient_role_scope)
+      : 'ALL') as PlatformNotificationRecord['recipientRoleScope'],
+    preferredLocale:
+      row.preferred_locale === 'en' || row.preferred_locale === 'ar'
+        ? (row.preferred_locale as LocaleCode)
+        : undefined,
+    actorUserId: row.actor_user_id ? String(row.actor_user_id) : undefined,
+    category: String(row.category) as NotificationCategory,
+    priority: String(row.priority) as NotificationPriority,
+    titleEn: String(row.title_en),
+    titleAr: String(row.title_ar),
+    bodyEn: String(row.body_en),
+    bodyAr: String(row.body_ar),
+    deepLink: String(row.deep_link || '/'),
+    operationId: row.operation_id ? String(row.operation_id) : undefined,
+    source: safeParseJson<NotificationSourceMetadata | undefined>(row.source_json, undefined),
+    channelsDispatched: safeParseJson<NotificationChannel[]>(row.channels_json, ['IN_APP']),
+    channelDeliveries: safeParseJson<NotificationChannelDelivery[] | undefined>(
+      row.deliveries_json,
+      undefined
+    ),
+    readByUserIds: safeParseJson<string[]>(row.read_by_json, []),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function upsertPersistedNotification(record: PlatformNotificationRecord): void {
+  const now = new Date().toISOString();
+  withNotificationSqlite((db) => {
+    db.prepare(
+      `INSERT INTO platform_notifications (
+         id, idempotency_key, recipient_user_id, recipient_tenant_id, recipient_tenant_slug,
+         recipient_role_scope, preferred_locale, category, priority, title_en, title_ar,
+         body_en, body_ar, deep_link, operation_id, actor_user_id, source_json,
+         channels_json, deliveries_json, read_by_json, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         deliveries_json = excluded.deliveries_json,
+         read_by_json = excluded.read_by_json,
+         source_json = excluded.source_json,
+         updated_at = excluded.updated_at`
+    ).run(
+      record.id,
+      record.idempotencyKey || null,
+      record.recipientUserId || null,
+      record.recipientTenantId || null,
+      record.recipientTenantSlug || null,
+      record.recipientRoleScope || 'ALL',
+      record.preferredLocale || null,
+      record.category,
+      record.priority,
+      record.titleEn,
+      record.titleAr,
+      record.bodyEn,
+      record.bodyAr,
+      record.deepLink,
+      record.operationId || null,
+      record.actorUserId || null,
+      record.source ? JSON.stringify(record.source) : null,
+      JSON.stringify(record.channelsDispatched || ['IN_APP']),
+      record.channelDeliveries ? JSON.stringify(record.channelDeliveries) : null,
+      JSON.stringify(record.readByUserIds || []),
+      record.createdAt,
+      now
+    );
+  });
+}
+
+export function updatePersistedNotificationReadBy(id: string, readByUserIds: string[]): void {
+  const now = new Date().toISOString();
+  withNotificationSqlite((db) => {
+    db.prepare(
+      `UPDATE platform_notifications SET read_by_json = ?, updated_at = ? WHERE id = ?`
+    ).run(JSON.stringify(readByUserIds), now, id);
+  });
+}
+
+export function updatePersistedNotificationDeliveries(
+  id: string,
+  deliveries: NotificationChannelDelivery[]
+): void {
+  const now = new Date().toISOString();
+  withNotificationSqlite((db) => {
+    db.prepare(
+      `UPDATE platform_notifications SET deliveries_json = ?, updated_at = ? WHERE id = ?`
+    ).run(JSON.stringify(deliveries), now, id);
+  });
+}
+
+export function deletePersistedNotificationById(id: string): void {
+  withNotificationSqlite((db) => {
+    db.prepare(`DELETE FROM notification_dispatch_logs WHERE notification_id = ?`).run(id);
+    db.prepare(`DELETE FROM platform_notifications WHERE id = ?`).run(id);
+  });
+}
+
+export function loadPersistedDispatchLogs(limit = 200): OmnichannelDispatchLog[] {
+  const rows = withNotificationSqlite((db) =>
+    db
+      .prepare(
+        `SELECT id, notification_id, channel, direction, provider, status, destination,
+                operation_id, recipient_user_id, recipient_tenant_slug, template_type,
+                subject_en, subject_ar, body_preview_en, body_preview_ar,
+                external_message_id, error_detail, created_at
+         FROM notification_dispatch_logs
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(limit)
+  ) as Array<Record<string, unknown>> | null;
+
+  if (!rows) return [];
+  return rows.map((row) => ({
+    id: String(row.id),
+    notificationId: row.notification_id ? String(row.notification_id) : undefined,
+    channel: String(row.channel) as OmnichannelDispatchLog['channel'],
+    direction: String(row.direction) as OmnichannelDispatchLog['direction'],
+    provider: String(row.provider) as OmnichannelDispatchLog['provider'],
+    status: String(row.status) as OmnichannelDispatchLog['status'],
+    destination: String(row.destination),
+    operationId: row.operation_id ? String(row.operation_id) : undefined,
+    recipientUserId: row.recipient_user_id ? String(row.recipient_user_id) : undefined,
+    recipientTenantSlug: row.recipient_tenant_slug ? String(row.recipient_tenant_slug) : undefined,
+    templateType: row.template_type ? String(row.template_type) : undefined,
+    subjectEn: row.subject_en ? String(row.subject_en) : undefined,
+    subjectAr: row.subject_ar ? String(row.subject_ar) : undefined,
+    bodyPreviewEn: String(row.body_preview_en || ''),
+    bodyPreviewAr: String(row.body_preview_ar || ''),
+    externalMessageId: row.external_message_id ? String(row.external_message_id) : undefined,
+    errorDetail: row.error_detail ? String(row.error_detail) : undefined,
+    createdAt: String(row.created_at),
+  }));
+}
+
+export function upsertPersistedDispatchLog(entry: OmnichannelDispatchLog): void {
+  const now = new Date().toISOString();
+  withNotificationSqlite((db) => {
+    db.prepare(
+      `INSERT INTO notification_dispatch_logs (
+         id, notification_id, channel, direction, provider, status, destination,
+         operation_id, recipient_user_id, recipient_tenant_slug, template_type,
+         subject_en, subject_ar, body_preview_en, body_preview_ar,
+         external_message_id, error_detail, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         status = excluded.status,
+         external_message_id = COALESCE(excluded.external_message_id, notification_dispatch_logs.external_message_id),
+         error_detail = excluded.error_detail,
+         updated_at = excluded.updated_at`
+    ).run(
+      entry.id,
+      entry.notificationId || null,
+      entry.channel,
+      entry.direction,
+      entry.provider,
+      entry.status,
+      entry.destination,
+      entry.operationId || null,
+      entry.recipientUserId || null,
+      entry.recipientTenantSlug || null,
+      entry.templateType || null,
+      entry.subjectEn || null,
+      entry.subjectAr || null,
+      entry.bodyPreviewEn,
+      entry.bodyPreviewAr,
+      entry.externalMessageId || null,
+      entry.errorDetail || null,
+      entry.createdAt,
+      now
+    );
+  });
+}
+
+export function updatePersistedDispatchLogStatusByExternalId(
+  externalMessageId: string,
+  status: OmnichannelDispatchLog['status'],
+  errorDetail?: string
+): { notificationId?: string } | null {
+  const now = new Date().toISOString();
+  return withNotificationSqlite((db) => {
+    const existing = db
+      .prepare(
+        `SELECT id, notification_id FROM notification_dispatch_logs WHERE external_message_id = ? LIMIT 1`
+      )
+      .get(externalMessageId) as { id?: string; notification_id?: string | null } | undefined;
+    if (!existing?.id) return null;
+    db.prepare(
+      `UPDATE notification_dispatch_logs SET status = ?, error_detail = COALESCE(?, error_detail), updated_at = ? WHERE id = ?`
+    ).run(status, errorDetail || null, now, existing.id);
+    return { notificationId: existing.notification_id || undefined };
+  });
 }

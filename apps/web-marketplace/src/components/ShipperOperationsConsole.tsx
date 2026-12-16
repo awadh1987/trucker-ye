@@ -26,16 +26,24 @@ import {
   Upload,
   Wallet,
 } from 'lucide-react';
-import type {
-  BookingMode,
-  DirectTruckRentalRecord,
-  ShipmentBidRecord,
-  ShipmentSkuItem,
-  ShipmentSummary,
-  TruckUnitSummary,
-  UrgencyLevel,
+import {
+  TRUCK_PRICING_MODE_LABELS,
+  calculateShipmentTotalQuote,
+  formatShipmentPrimaryPrice,
+  formatTruckPrimaryPrice,
+  matchTrucksToShipment,
+  type BookingMode,
+  type DirectTruckRentalRecord,
+  type ShipmentBidRecord,
+  type ShipmentPricingProfile,
+  type ShipmentSkuItem,
+  type ShipmentSummary,
+  type TruckPricingMode,
+  type TruckUnitSummary,
+  type UrgencyLevel,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { canAccessShipperPortal, getPrimaryPortalForUser } from '../lib/portalVisibility';
 import { OnboardingChecklistBanner } from './OnboardingChecklistBanner';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { HubSearchCombobox } from './HubSearchCombobox';
@@ -50,6 +58,7 @@ import { LiveControlTowerPanel } from './LiveControlTowerPanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
+import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
 
 type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'ESCROW_LEDGER' | 'AI_OPS' | 'RECORDS';
 
@@ -73,6 +82,7 @@ export function ShipperOperationsConsole() {
     toUsdCents,
     authFetch,
     user,
+    authLoading,
     switchActiveRole,
   } = useTrucker();
   const router = useRouter();
@@ -91,6 +101,7 @@ export function ShipperOperationsConsole() {
   const [chatShipmentId, setChatShipmentId] = useState<string>('');
   const [docModalOpId, setDocModalOpId] = useState<string | null>(null);
   const [paymentModalOp, setPaymentModalOp] = useState<{ id: string; ref?: string } | null>(null);
+  const [expenseModalShipment, setExpenseModalShipment] = useState<ShipmentSummary | null>(null);
   const [importModalOpen, setImportModalOpen] = useState(false);
 
   // Counter-bid inline state
@@ -105,6 +116,11 @@ export function ShipperOperationsConsole() {
   const [equipmentType, setEquipmentType] = useState('FLATBED_12M');
   const [urgency, setUrgency] = useState<UrgencyLevel>('URGENT');
   const [cargoWeightKg, setCargoWeightKg] = useState('24000');
+  const [pubPricingMode, setPubPricingMode] = useState<TruckPricingMode>('PER_PALLET');
+  const [pubUnitRate, setPubUnitRate] = useState('32');
+  const [pubPalletCount, setPubPalletCount] = useState('24');
+  const [pubVolumeCbm, setPubVolumeCbm] = useState('48');
+  const [pubPartialLoad, setPubPartialLoad] = useState(false);
   const [targetRateDisplay, setTargetRateDisplay] = useState('1450');
   const [requiresTemp, setRequiresTemp] = useState(false);
   const [targetTempC, setTargetTempC] = useState('4');
@@ -171,8 +187,15 @@ export function ShipperOperationsConsole() {
   }, [authFetch, t]);
 
   useEffect(() => {
-    void loadWorkspace();
-  }, [loadWorkspace]);
+    if (!authLoading && !user) {
+      const next = typeof window !== 'undefined' ? window.location.pathname : '/shipper-portal';
+      router.replace(`/login?next=${encodeURIComponent(next)}`);
+      return;
+    }
+    if (user) {
+      void loadWorkspace();
+    }
+  }, [authLoading, user, loadWorkspace, router]);
 
   const filteredShipments = useMemo(() => {
     return shipments.filter((sh) => {
@@ -212,6 +235,104 @@ export function ShipperOperationsConsole() {
     () => estimateCorridorRoadKm(originHubCode, destHubCode),
     [originHubCode, destHubCode]
   );
+
+  const liveShipmentPricing = useMemo<ShipmentPricingProfile>(() => {
+    const weightKgNum = Math.max(100, Number(cargoWeightKg) || 24000);
+    const weightMtNum = Math.round((weightKgNum / 1000) * 1000) / 1000;
+    const palletNum = Math.max(1, Math.round(Number(pubPalletCount) || 24));
+    const cbmNum = Math.max(1, Number(pubVolumeCbm) || 48);
+    const originHub = findClientHub(originHubCode);
+    const destHub = findClientHub(destHubCode);
+    const isFlatMode =
+      pubPricingMode === 'PER_LOAD' ||
+      pubPricingMode === 'CORRIDOR_TRIP' ||
+      pubPricingMode === 'NEGOTIABLE_QUOTE';
+    const rawUnit = Number(pubUnitRate);
+    const unitUsd = Number.isFinite(rawUnit) && rawUnit > 0 ? toUsdCents(rawUnit, currency) / 100 : undefined;
+    const rawTotal = Number(targetRateDisplay);
+    const totalUsd = Number.isFinite(rawTotal) && rawTotal > 0 ? toUsdCents(rawTotal, currency) / 100 : undefined;
+    const qty =
+      pubPricingMode === 'PER_PALLET'
+        ? palletNum
+        : pubPricingMode === 'PER_MT'
+          ? weightMtNum
+          : pubPricingMode === 'PER_CBM'
+            ? cbmNum
+            : pubPricingMode === 'PER_KG'
+              ? weightKgNum
+              : pubPricingMode === 'PER_KM'
+                ? estimatedDistanceKm
+                : 1;
+
+    return {
+      pricing_mode: pubPricingMode,
+      currency,
+      unit_rate: isFlatMode ? undefined : unitUsd,
+      quantity: qty,
+      total_price: isFlatMode ? totalUsd : undefined,
+      pallet_count: palletNum,
+      volume_cbm: cbmNum,
+      weight_mt: weightMtNum,
+      weight_kg: weightKgNum,
+      origin: originHub?.name_en || originHubCode,
+      destination: destHub?.name_en || destHubCode,
+      distance_km: estimatedDistanceKm,
+      partial_load: pubPartialLoad,
+      negotiable: pubPricingMode === 'NEGOTIABLE_QUOTE' || bookingMode === 'PUBLIC_BID',
+    };
+  }, [
+    cargoWeightKg,
+    pubPalletCount,
+    pubVolumeCbm,
+    originHubCode,
+    destHubCode,
+    pubPricingMode,
+    pubUnitRate,
+    targetRateDisplay,
+    currency,
+    toUsdCents,
+    estimatedDistanceKm,
+    pubPartialLoad,
+    bookingMode,
+  ]);
+
+  const liveQuote = useMemo(
+    () => calculateShipmentTotalQuote(liveShipmentPricing),
+    [liveShipmentPricing]
+  );
+
+  const matchedTrucks = useMemo(() => {
+    const originHub = findClientHub(originHubCode);
+    const destHub = findClientHub(destHubCode);
+    const weightKgNum = Math.max(100, Number(cargoWeightKg) || 24000);
+    return matchTrucksToShipment(trucks, {
+      origin: originHub?.name_en || originHubCode,
+      destination: destHub?.name_en || destHubCode,
+      distanceKm: estimatedDistanceKm,
+      palletCount: Math.max(1, Math.round(Number(pubPalletCount) || 24)),
+      weightKg: weightKgNum,
+      weightMt: Math.round((weightKgNum / 1000) * 1000) / 1000,
+      volumeCbm: Math.max(1, Number(pubVolumeCbm) || 48),
+      targetRateUsdCents: liveQuote.totalUsdCents,
+      pricingMode: pubPricingMode,
+      partialLoad: pubPartialLoad,
+      requiredTruckType: equipmentType,
+      requiresTempControl: requiresTemp,
+    }).slice(0, 4);
+  }, [
+    trucks,
+    originHubCode,
+    destHubCode,
+    estimatedDistanceKm,
+    pubPalletCount,
+    cargoWeightKg,
+    pubVolumeCbm,
+    liveQuote.totalUsdCents,
+    pubPricingMode,
+    pubPartialLoad,
+    equipmentType,
+    requiresTemp,
+  ]);
 
   const openBidsCount = useMemo(
     () => bids.filter((b) => b.status === 'SUBMITTED' || b.status === 'COUNTERED').length,
@@ -317,9 +438,12 @@ export function ShipperOperationsConsole() {
     setFeedback(null);
     try {
       const parsedAmount = Number(targetRateDisplay);
-      const rateCents = Number.isFinite(parsedAmount) && parsedAmount > 0 ? toUsdCents(parsedAmount, currency) : 145000;
+      const fallbackRateCents =
+        Number.isFinite(parsedAmount) && parsedAmount > 0 ? toUsdCents(parsedAmount, currency) : 145000;
+      const rateCents = liveQuote.totalUsdCents > 0 ? liveQuote.totalUsdCents : fallbackRateCents;
       const originHub = findClientHub(originHubCode);
       const destHub = findClientHub(destHubCode);
+      const weightKgNum = Number(cargoWeightKg) || 24000;
       const res = await authFetch('/v2/shipments/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -333,7 +457,18 @@ export function ShipperOperationsConsole() {
           booking_mode: bookingMode,
           required_truck_type: equipmentType,
           urgency,
-          cargo_weight_kg: Number(cargoWeightKg) || 24000,
+          cargo_weight_kg: weightKgNum,
+          weight_mt: Math.round((weightKgNum / 1000) * 1000) / 1000,
+          pallet_count: Math.max(1, Math.round(Number(pubPalletCount) || 24)),
+          volume_cbm: Math.max(1, Number(pubVolumeCbm) || 48),
+          pricing_mode: pubPricingMode,
+          unit_rate: liveShipmentPricing.unit_rate,
+          quantity: liveShipmentPricing.quantity,
+          partial_load: pubPartialLoad,
+          pricing_profile: {
+            ...liveShipmentPricing,
+            total_price: Math.round(rateCents) / 100,
+          },
           target_rate_cents: rateCents,
           requires_temp_control: requiresTemp,
           target_temp_celsius: requiresTemp ? Number(targetTempC) : null,
@@ -470,6 +605,45 @@ export function ShipperOperationsConsole() {
     router.push('/truck-portal');
   };
 
+  if (authLoading || !user) {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-16 text-center text-sm theme-muted">
+        {t('Verifying authenticated session…', 'جاري التحقق من جلسة الدخول…')}
+      </div>
+    );
+  }
+
+  if (!canAccessShipperPortal(user)) {
+    const primary = getPrimaryPortalForUser(user);
+    return (
+      <div className="max-w-2xl mx-auto px-4 py-16">
+        <div className="lightable-card rounded-2xl p-6 space-y-4 border-amber-500/40 text-center">
+          <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 text-amber-400 flex items-center justify-center mx-auto">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <h1 className="text-lg font-extrabold">
+            {t('Shipper & Warehouse Workspace Only', 'بوابة الشاحن والمستودعات مخصصة لأصحاب البضائع')}
+          </h1>
+          <p className="text-xs theme-muted">
+            {t(
+              `This workspace is reserved for Shippers, Warehouses, Brokers, and UN/NGO accounts. Your account (${user.role}) operates in ${primary.en}.`,
+              `هذه البوابة مخصصة لحسابات الشاحنين والمستودعات والوسطاء والمنظمات. حسابك (${user.role}) يعمل عبر ${primary.ar}.`
+            )}
+          </p>
+          <div className="pt-1">
+            <Link
+              href={primary.href}
+              prefetch={false}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs"
+            >
+              <span>{t(`Open ${primary.en}`, `فتح ${primary.ar}`)}</span>
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <PortalSidebarShell
       portalId="shipper-portal"
@@ -531,6 +705,35 @@ export function ShipperOperationsConsole() {
       ]}
       headerActions={
         <>
+          <Link
+            href="/customs-portal"
+            className="px-3 py-2 rounded-xl border border-violet-500/40 bg-violet-500/10 hover:bg-violet-500/20 text-violet-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('Customs Portal', 'التخليص الجمركي')}</span>
+          </Link>
+          <Link
+            href={
+              user?.tenant_slug && user.tenant_slug !== 'platform-root'
+                ? `https://${user.tenant_slug}.trucker-ye.online/portal?section=procurement`
+                : '/for-shippers'
+            }
+            className="px-3 py-2 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('Procurement & PR/PO', 'المشتريات PR/PO')}</span>
+          </Link>
+          <Link
+            href={
+              user?.tenant_slug && user.tenant_slug !== 'platform-root'
+                ? `https://${user.tenant_slug}.trucker-ye.online/portal?section=tenders`
+                : '/enterprise'
+            }
+            className="px-3 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            <Gavel className="w-3.5 h-3.5 shrink-0" />
+            <span>{t('Tenant Tendering', 'المناقصات والعطاءات')}</span>
+          </Link>
           <button
             type="button"
             onClick={() => setImportModalOpen(true)}
@@ -776,14 +979,25 @@ export function ShipperOperationsConsole() {
                     </div>
 
                     <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2.5 shrink-0">
-                      <div className="text-start lg:text-end">
-                        <div className="font-mono text-lg font-extrabold text-amber-500 tabular-nums">
-                          {formatMoney(sh.rate)}
-                        </div>
-                        <div className="text-[11px] font-mono theme-muted tabular-nums" dir="ltr">
-                          {sh.trackingToken || sh.slug}
-                        </div>
-                      </div>
+                      {(() => {
+                        const shPrice = formatShipmentPrimaryPrice(sh, formatMoney, locale === 'ar');
+                        return (
+                          <div className="text-start lg:text-end">
+                            <div className="text-[10px] font-bold uppercase tracking-wide text-amber-500/90">
+                              {shPrice.modeLabel}
+                            </div>
+                            <div className="font-mono text-lg font-extrabold text-amber-500 tabular-nums">
+                              {shPrice.headline}
+                            </div>
+                            <div className="text-[11px] theme-muted max-w-[230px] truncate">
+                              {shPrice.subline}
+                            </div>
+                            <div className="text-[10px] font-mono theme-muted tabular-nums" dir="ltr">
+                              {sh.trackingToken || sh.slug}
+                            </div>
+                          </div>
+                        );
+                      })()}
 
                       <div className="flex flex-wrap items-center gap-2">
                         {!escrowFunded && (
@@ -809,6 +1023,15 @@ export function ShipperOperationsConsole() {
                         >
                           <Wallet className="w-3.5 h-3.5 shrink-0" />
                           <span>{t('Pay / Hold / Close', 'الدفع / التجميد / الإغلاق')}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setExpenseModalShipment(sh)}
+                          className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-400 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>{t('Vouchers (سند) & Proof', 'السندات والمبيت والإثباتات')}</span>
                         </button>
 
                         <button
@@ -969,28 +1192,268 @@ export function ShipperOperationsConsole() {
                 <span className="font-semibold block">{t('Total Weight (kg)', 'الوزن الإجمالي (كجم)')}</span>
                 <input
                   type="number"
-                  min={500}
+                  min={100}
                   value={cargoWeightKg}
                   onChange={(e) => setCargoWeightKg(e.target.value)}
                   className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
                   dir="ltr"
                 />
+                <span className="text-[10px] theme-muted font-mono block" dir="ltr">
+                  {((Number(cargoWeightKg) || 0) / 1000).toFixed(2)} MT
+                </span>
               </label>
 
               <label className="space-y-1.5">
-                <span className="font-semibold block">
-                  {t(`Target Rate (${currencySpec.symbolEn})`, `السعر المستهدف (${currencySpec.symbolAr})`)}
+                <span className="font-semibold block">{t('Pallets & Volume (CBM)', 'الطبالي والحجم (م³)')}</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    value={pubPalletCount}
+                    onChange={(e) => setPubPalletCount(e.target.value)}
+                    placeholder="24"
+                    aria-label={t('Pallet Count', 'عدد الطبالي')}
+                    className="theme-input w-full rounded-xl px-2.5 py-2.5 font-mono"
+                    dir="ltr"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    step="0.5"
+                    value={pubVolumeCbm}
+                    onChange={(e) => setPubVolumeCbm(e.target.value)}
+                    placeholder="48"
+                    aria-label={t('Volume CBM', 'الحجم بالمتر المكعب')}
+                    className="theme-input w-full rounded-xl px-2.5 py-2.5 font-mono"
+                    dir="ltr"
+                  />
+                </div>
+                <span className="text-[10px] theme-muted block">
+                  {t('Left: Pallets · Right: CBM (m³)', 'يسار: طبالي · يمين: م³')}
                 </span>
-                <input
-                  type="number"
-                  min={1}
-                  step="any"
-                  value={targetRateDisplay}
-                  onChange={(e) => setTargetRateDisplay(e.target.value)}
-                  className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
-                  dir="ltr"
-                />
               </label>
+            </div>
+
+            {/* Shipper Freight Pricing Model & Live Total Quote */}
+            <div className="rounded-2xl border border-amber-500/35 bg-amber-500/5 p-4 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-extrabold text-sm text-amber-500">
+                    {t('Shipper Freight Pricing Model', 'نموذج تسعير الشحنة للشاحن')}
+                  </div>
+                  <div className="text-[11px] theme-muted">
+                    {t(
+                      'Price by Pallet, MT, CBM, KG, Per Load, Corridor, Per KM, or Negotiable — matched automatically with carrier rate cards.',
+                      'سعّر شحنتك بالطبالي أو الطن المتري أو المتر المكعب أو الكيلوجرام أو الحمولة الكاملة أو المسار — ليتم ربطها تلقائياً بتسعيرة أصحاب الشاحنات.'
+                    )}
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-2 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={pubPartialLoad}
+                    onChange={(e) => setPubPartialLoad(e.target.checked)}
+                    className="w-4 h-4 accent-amber-500"
+                  />
+                  <span>{t('Partial / LTL Load', 'حمولة جزئية (LTL)')}</span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    'PER_PALLET',
+                    'PER_MT',
+                    'PER_CBM',
+                    'PER_KG',
+                    'PER_LOAD',
+                    'CORRIDOR_TRIP',
+                    'PER_KM',
+                    'NEGOTIABLE_QUOTE',
+                  ] as TruckPricingMode[]
+                ).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setPubPricingMode(mode);
+                      if (mode === 'PER_PALLET' && (!pubUnitRate || Number(pubUnitRate) > 200)) setPubUnitRate('32');
+                      if (mode === 'PER_MT') setPubUnitRate('28');
+                      if (mode === 'PER_CBM') setPubUnitRate('18');
+                      if (mode === 'PER_KG') setPubUnitRate('0.035');
+                      if (mode === 'PER_KM') setPubUnitRate('2.1');
+                    }}
+                    className={`px-3 py-1.5 rounded-lg font-bold transition-colors cursor-pointer ${
+                      pubPricingMode === mode
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'border theme-surface theme-muted hover:border-amber-500/60'
+                    }`}
+                  >
+                    {t(TRUCK_PRICING_MODE_LABELS[mode].en, TRUCK_PRICING_MODE_LABELS[mode].ar)}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                {pubPricingMode === 'PER_LOAD' ||
+                pubPricingMode === 'CORRIDOR_TRIP' ||
+                pubPricingMode === 'NEGOTIABLE_QUOTE' ? (
+                  <label className="space-y-1.5">
+                    <span className="font-semibold block">
+                      {pubPricingMode === 'NEGOTIABLE_QUOTE'
+                        ? t(`Reference Target Budget (${currencySpec.symbolEn})`, `الميزانية المرجعية (${currencySpec.symbolAr})`)
+                        : t(`Total Freight Offer (${currencySpec.symbolEn})`, `إجمالي سعر الشحنة (${currencySpec.symbolAr})`)}
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      step="any"
+                      value={targetRateDisplay}
+                      onChange={(e) => setTargetRateDisplay(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
+                      dir="ltr"
+                    />
+                  </label>
+                ) : (
+                  <label className="space-y-1.5">
+                    <span className="font-semibold block">
+                      {t(
+                        `Unit Rate (${currencySpec.symbolEn} / ${TRUCK_PRICING_MODE_LABELS[pubPricingMode].en})`,
+                        `سعر الوحدة (${currencySpec.symbolAr} / ${TRUCK_PRICING_MODE_LABELS[pubPricingMode].ar})`
+                      )}
+                    </span>
+                    <input
+                      type="number"
+                      min={0.001}
+                      step="any"
+                      value={pubUnitRate}
+                      onChange={(e) => setPubUnitRate(e.target.value)}
+                      className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
+                      dir="ltr"
+                    />
+                  </label>
+                )}
+
+                <div className="md:col-span-2 rounded-xl border theme-surface px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-bold uppercase tracking-wide theme-muted">
+                      {t('Calculated Shipment Quote', 'إجمالي تسعيرة الشحنة المحسوبة')}
+                    </div>
+                    <div className="text-xs font-semibold">
+                      {t(liveQuote.breakdownEn, liveQuote.breakdownAr)}
+                    </div>
+                  </div>
+                  <div className="font-mono text-lg font-extrabold text-amber-500 tabular-nums" dir="ltr">
+                    {formatMoney(liveQuote.totalUsdCents)}
+                  </div>
+                </div>
+              </div>
+
+              {/* Smart Matched Trucks & Rate Comparison Engine */}
+              {matchedTrucks.length > 0 && (
+                <div className="pt-3 border-t border-amber-500/20 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-xs">
+                      {t(
+                        'Smart Matched Trucks & Live Rate Comparison',
+                        'الشاحنات المطابقة ذكياً ومقارنة الأسعار الفورية'
+                      )}
+                    </span>
+                    <span className="text-[11px] theme-muted">
+                      {t(
+                        `Top ${matchedTrucks.length} carriers matched across MT, CBM, Pallet, KG & Corridor rate cards`,
+                        `أفضل ${matchedTrucks.length} شاحنات مطابقة حسب بطاقات تسعير الناقلين والسعة والمسار`
+                      )}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {matchedTrucks.map(({ truck, match }) => {
+                      const truckPrice = formatTruckPrimaryPrice(truck, formatMoney, locale === 'ar');
+                      const delta = match.budgetDeltaUsdCents;
+                      return (
+                        <div
+                          key={truck.id}
+                          className={`rounded-xl border p-3 space-y-2 ${
+                            match.compatible
+                              ? 'border-[var(--border-subtle)] theme-surface'
+                              : 'border-rose-500/40 bg-rose-500/5'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-bold text-xs truncate">
+                                {truck.model}{' '}
+                                <span className="font-mono text-[10px] theme-muted">({truck.plate})</span>
+                              </div>
+                              <div className="text-[10px] theme-muted truncate">
+                                {t(
+                                  truck.carrier_name_en || 'Verified Carrier',
+                                  truck.carrier_name_ar || 'ناقل معتمد'
+                                )}{' '}
+                                · {truckPrice.modeLabel}
+                              </div>
+                            </div>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                                match.compatible
+                                  ? 'bg-emerald-500/15 text-emerald-500'
+                                  : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                            >
+                              {match.matchScore}% {t('Match', 'تطابق')}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px]">
+                            <span className="theme-muted truncate">
+                              {t(match.breakdownEn, match.breakdownAr)}
+                            </span>
+                            <span className="font-mono font-extrabold text-amber-500 shrink-0" dir="ltr">
+                              {formatMoney(match.estimatedTotalUsdCents)}
+                            </span>
+                          </div>
+
+                          {match.warningsEn.length > 0 && (
+                            <div className="text-[10px] text-rose-400">
+                              {t(match.warningsEn[0], match.warningsAr[0])}
+                            </div>
+                          )}
+
+                          <div className="flex items-center justify-between gap-2 pt-1">
+                            <span className="text-[10px] theme-muted">
+                              {match.corridorMatched
+                                ? t('Exact corridor tariff', 'تعرفة مسار مطابقة')
+                                : delta !== null
+                                  ? delta <= 0
+                                    ? t(
+                                        `${formatMoney(Math.abs(delta))} under budget`,
+                                        `أقل من الميزانية بـ ${formatMoney(Math.abs(delta))}`
+                                      )
+                                    : t(
+                                        `+${formatMoney(delta)} vs target`,
+                                        `+${formatMoney(delta)} عن المستهدف`
+                                      )
+                                  : t(TRUCK_PRICING_MODE_LABELS[match.appliedMode].en, TRUCK_PRICING_MODE_LABELS[match.appliedMode].ar)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const estUsd = Math.round(match.estimatedTotalUsdCents / 100);
+                                setPubPricingMode('CORRIDOR_TRIP');
+                                setTargetRateDisplay(String(estUsd));
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 font-bold text-[10px] cursor-pointer"
+                            >
+                              {t('Apply Carrier Rate', 'اعتماد سعر الشاحنة')}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Urgency & Cold-Chain Control */}
@@ -1586,6 +2049,15 @@ export function ShipperOperationsConsole() {
               setPaymentModalOp(null);
               setDocModalOpId(opId);
             }}
+          />
+        )}
+
+        {expenseModalShipment && (
+          <ShipmentExpensesAndProofModal
+            shipment={expenseModalShipment}
+            mode="SHIPPER"
+            onClose={() => setExpenseModalShipment(null)}
+            onUpdated={() => void loadWorkspace()}
           />
         )}
 

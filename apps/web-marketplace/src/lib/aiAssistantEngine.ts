@@ -15,7 +15,6 @@
  * - All state-changing actions require explicit human confirmation (`POST /api/v2/ai/execute` with `confirmed: true`).
  */
 
-import { GoogleGenAI } from '@google/genai';
 import {
   CURRENCY_CODES,
   MASTER_EQUIPMENT_CATALOG,
@@ -150,6 +149,17 @@ export interface AiQuickPromptChip {
   promptAr: string;
 }
 
+export interface AiQuickActionChip {
+  id: string;
+  labelEn: string;
+  labelAr: string;
+  href?: string;
+  external?: boolean;
+  promptEn?: string;
+  promptAr?: string;
+  agent?: AiAgentId;
+}
+
 export interface AiConversationTurnInput {
   role: 'user' | 'assistant';
   text: string;
@@ -161,6 +171,7 @@ export interface AiAssistantRequest {
   currency: CurrencyCode;
   preferredAgent?: AiAgentId;
   pagePath?: string;
+  tenantSlug?: string;
   voiceMode?: boolean;
   history?: AiConversationTurnInput[];
   user: StoredUser | null;
@@ -174,6 +185,7 @@ export interface AiAssistantTurnResponse {
   voiceSpeechAr: string;
   reasoningSteps: AiReasoningStep[];
   searchMatches: AiSearchMatch[];
+  quickActions?: AiQuickActionChip[];
   rateAnalysis?: AiRateAnalysisCard;
   proposedAction?: AiProposedAction;
   escalation?: AiEscalationCard;
@@ -198,12 +210,12 @@ export const AI_AGENT_PERSONAS: Record<ResolvedAiAgentId, AiAgentPersonaSpec> = 
     toneAr: 'ودودة وهادئة وواضحة وعملية لخدمة شحن اليمن والخليج.',
     badgeColor: '#0ea5e9',
     capabilitiesEn: [
-      'Instant 4-currency corridor estimates (USD, SAR, YER Aden, YER Sana’a)',
+      'Instant multi-currency corridor estimates (16 Yemen, GCC & Global currencies)',
       'Live search across 110 Yemen & GCC hubs, shipments, trucks & /slug pages',
       '24/7 customer care, tracking help, onboarding & support tickets',
     ],
     capabilitiesAr: [
-      'تقدير فوري لتكلفة الشحن بـ 4 عملات (دولار، ريال سعودي، ريال عدن، ريال صنعاء)',
+      'تقدير فوري لتكلفة الشحن متعدد العملات (16 عملة يمنية وخليجية وعالمية)',
       'بحث حي في 110 مركزاً باليمن والخليج والشحنات والشاحنات وصفحات الشركات',
       'خدمة عملاء 24/7، تتبع الشحنات، فتح تذاكر الدعم والتحويل للواتساب',
     ],
@@ -242,12 +254,12 @@ export const AI_AGENT_PERSONAS: Record<ResolvedAiAgentId, AiAgentPersonaSpec> = 
     toneAr: 'عادل ودقيق تجارياً ومحافظ بصرامة على سرية الهوامش الداخلية.',
     badgeColor: '#f59e0b',
     capabilitiesEn: [
-      '4-currency spot-rate benchmarking across 22 commercial truck classes',
+      'Multi-currency spot-rate benchmarking across 22 commercial truck classes',
       'Enforces >=10% brokerage margin guardrails for authorized broker/ops roles',
       'Drafts fair carrier counter-offers with confirm-before-send approval',
     ],
     capabilitiesAr: [
-      'مقارنة أسعار السوق بـ 4 عملات عبر 22 نوع شاحنة تجارية',
+      'مقارنة أسعار السوق متعددة العملات عبر 22 نوع شاحنة تجارية',
       'تطبيق ضوابط هامش الوساطة (>=10%) للأدوار المصرح لها فقط',
       'صياغة عروض وعروض مضادة عادلة مع المعاينة والتأكيد قبل الإرسال',
     ],
@@ -279,7 +291,21 @@ export const AI_AGENT_PERSONAS: Record<ResolvedAiAgentId, AiAgentPersonaSpec> = 
 };
 
 const SUPPORT_EMAIL = 'support@trucker-ye.online';
-const SUPPORT_PHONE = '+967777100200';
+const SUPPORT_PHONE = process.env.SUPPORT_PHONE?.trim() || '+967736735733';
+
+/**
+ * Server-side Gemini API key lookup.
+ * Accepts opaque keys natively (including `AQ.` auth keys as well as standard keys)
+ * without prefix enforcement and never exposes keys to client bundles.
+ */
+export function resolveServerGeminiApiKey(): string | null {
+  const raw = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
+  return raw.length > 0 ? raw : null;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(resolveServerGeminiApiKey());
+}
 
 /**
  * Check if the authenticated actor is authorized to view internal brokerage margin floors/ceilings.
@@ -317,21 +343,30 @@ export function getContextualQuickPrompts(params: {
   pagePath?: string;
   role?: string;
   activeRole?: string;
+  tenantSlug?: string;
 }): AiQuickPromptChip[] {
   const path = (params.pagePath || '/').toLowerCase();
   const activeRole = (params.activeRole || params.role || '').toUpperCase();
 
   const chips: AiQuickPromptChip[] = [];
 
-  if (path.startsWith('/truck-portal') || path.startsWith('/truck-admin') || activeRole === 'DRIVER' || activeRole === 'CARRIER') {
+  if (path.startsWith('/truck-portal') || path.startsWith('/truck-admin') || path.startsWith('/portal') || activeRole === 'DRIVER' || activeRole === 'CARRIER' || activeRole === 'CARRIER_ADMIN') {
     chips.push(
       {
-        id: 'atlas-checkcall',
-        agent: 'ATLAS',
-        labelEn: 'Atlas hands-free check-call',
-        labelAr: 'متابعة أطلس الصوتية للسائق',
-        promptEn: 'Run an Atlas check-call for shipment TRK-YE-2026-1001 and check rest window safety.',
-        promptAr: 'قم بمتابعة أطلس الصوتية للشحنة TRK-YE-2026-1001 وتحقق من وقت راحة السائق.',
+        id: 'free-cap-and-tenders',
+        agent: 'NOVA',
+        labelEn: 'Free 1-truck cap & UN/NGO 5+ gate',
+        labelAr: 'حد الشاحنة المجانية ومناقصات 5+ شاحنات',
+        promptEn: 'How many active trucks are included on the Free tier, and how do I qualify for UN/NGO tenders?',
+        promptAr: 'كم شاحنة نشطة مسموح بها في الباقة المجانية، وما شروط مناقصات الأمم المتحدة والمنظمات؟',
+      },
+      {
+        id: 'kyb-approval-guide',
+        agent: 'SENTINEL',
+        labelEn: 'KYB official approval checklist',
+        labelAr: 'توثيق KYB وختم معتمد رسمياً',
+        promptEn: 'How do I submit my company legal licenses for Platform Admin KYB approval?',
+        promptAr: 'كيف أرفع السجل التجاري وتراخيص النقل للحصول على ختم معتمد رسمياً؟',
       },
       {
         id: 'carrier-rate-jeddah-aden',
@@ -340,14 +375,6 @@ export function getContextualQuickPrompts(params: {
         labelAr: 'تسعير براد جدة ← عدن',
         promptEn: 'Estimate a 24-ton reefer from Jeddah to Aden across all 4 currencies and list borders.',
         promptAr: 'احسب تكلفة براد 24 طن من جدة إلى عدن بالعملات الأربع مع المنفذ الحدودي.',
-      },
-      {
-        id: 'carrier-roadside',
-        agent: 'ATLAS',
-        labelEn: 'Report breakdown / human dispatch',
-        labelAr: 'بلاغ عطل / دعم بشري فوري',
-        promptEn: 'I need urgent roadside dispatch support for a tire issue near Al Wadeeah border.',
-        promptAr: 'أحتاج دعم طوارئ وبشري فوري بسبب عطل إطار قرب منفذ الوديعة.',
       }
     );
   } else if (path.startsWith('/shipper-portal') || path.startsWith('/shipper-admin') || activeRole === 'SHIPPER') {
@@ -618,65 +645,104 @@ function stripMarkdownForVoice(text: string): string {
 }
 
 // ============================================================================
-// Optional Server-Side Gemini 4 Humanization (Grounded in Live Tool Output)
+// Optional Server-Side Gemini Humanization (Native REST for AQ. & Standard Keys)
 // ============================================================================
 
 async function maybePolishWithGemini(params: {
   agent: AiAgentPersonaSpec;
   locale: LocaleCode;
+  currency: CurrencyCode;
   userMessage: string;
   groundedReply: string;
   voiceMode: boolean;
   confidentialityRestricted: boolean;
+  userRole?: string;
+  tenantSlug?: string | null;
+  pagePath?: string;
 }): Promise<string | null> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = resolveServerGeminiApiKey();
   if (!apiKey) return null;
 
-  try {
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-    });
+  const preferredModel = (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim();
+  const candidateModels =
+    preferredModel === 'gemini-2.0-flash'
+      ? [preferredModel]
+      : [preferredModel, 'gemini-2.0-flash'];
 
-    const systemInstruction = [
-      `You are ${params.agent.nameEn} (${params.agent.nameAr}), the ${params.agent.titleEn} on Trucker OS (trucker-ye.online) serving Yemen and all 6 GCC countries.`,
-      `Tone: ${params.agent.toneEn}`,
-      `Respond ONLY in ${params.locale === 'ar' ? 'natural, warm, professional Modern Standard Arabic with respectful Yemeni/GCC logistics vocabulary' : 'clear, warm, human English'}.`,
-      `CRITICAL GROUNDING RULE: Keep EVERY single number, currency amount (USD, SAR, YER Aden, YER Sana'a), shipment reference, hub name, and status EXACTLY consistent with the verified platform facts provided below. Never invent prices, routes, or shipment statuses.`,
-      params.confidentialityRestricted
-        ? 'STRICT CONFIDENTIALITY: Never reveal internal broker margin floors, target margins, or carrier payout ceilings.'
-        : '',
-      params.voiceMode
-        ? 'VOICE MODE: Keep response concise (2–4 natural spoken sentences), free of bullet symbols or markdown so TTS reads it smoothly.'
-        : 'Keep response warm, structured, concise (3–5 sentences max), and immediately actionable.',
-    ]
-      .filter(Boolean)
-      .join('\n');
+  const systemInstruction = [
+    `You are ${params.agent.nameEn} (${params.agent.nameAr}), the ${params.agent.titleEn} on Trucker OS (trucker-ye.online) serving Yemen and all 6 GCC countries.`,
+    `Tone: ${params.agent.toneEn}`,
+    `Respond ONLY in ${params.locale === 'ar' ? 'natural, warm, professional Modern Standard Arabic with respectful Yemeni/GCC logistics vocabulary' : 'clear, warm, human English'}.`,
+    `CURRENT TRUCKER OS ARCHITECTURE RULES (ALWAYS OBEY):`,
+    `- Free tier includes 1 active truck (1/1); adding truck #2 requires upgrading to a paid fleet tier.`,
+    `- UN/NGO humanitarian tenders require >= 5 certified trucks and carry 0% aid platform fee.`,
+    `- Tendering & Procurement are integrated inside each tenant's sovereign workspace (https://<slug>.trucker-ye.online/portal?section=tenders and ?section=procurement backed by isolated PostgreSQL DB trucker_tenant_<slug>), NOT standalone public portals.`,
+    `- Newly registered tenants start as Pending Verification (قيد المراجعة والتوثيق) until legal/government licenses are submitted (?section=kyb) and approved by Platform Admin for the public Approved (معتمد رسمياً) stamp.`,
+    `LIVE USER CONTEXT: role=${params.userRole || 'GUEST'}, tenant_slug=${params.tenantSlug || 'none'}, page=${params.pagePath || '/'}, currency=${params.currency}.`,
+    `CRITICAL GROUNDING RULE: Keep EVERY single number, currency amount, shipment reference, hub name, and status EXACTLY consistent with the verified platform facts provided below. Never invent prices, routes, or shipment statuses.`,
+    params.confidentialityRestricted
+      ? 'STRICT CONFIDENTIALITY: Never reveal internal broker margin floors, target margins, or carrier payout ceilings.'
+      : '',
+    params.voiceMode
+      ? 'VOICE MODE: Keep response concise (2–4 natural spoken sentences), free of bullet symbols or markdown so TTS reads it smoothly.'
+      : 'Keep response warm, structured, concise (3–5 sentences max), and immediately actionable.',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
-    const prompt = [
-      `User asked: ${params.userMessage}`,
-      `Verified Trucker OS live data summary:\n${params.groundedReply}`,
-      `Rewrite the verified summary into a warm, humanized response from ${params.agent.nameEn} without altering any numbers, references, or guardrails.`,
-    ].join('\n\n');
+  const prompt = [
+    `User asked: ${params.userMessage}`,
+    `Verified Trucker OS live data summary:\n${params.groundedReply}`,
+    `Rewrite the verified summary into a warm, humanized response from ${params.agent.nameEn} without altering any numbers, platform rules, references, or guardrails.`,
+  ].join('\n\n');
 
+  for (const model of candidateModels) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     try {
-      const result = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: prompt,
-        config: {
-          systemInstruction,
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemInstruction }] },
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.35,
+            maxOutputTokens: params.voiceMode ? 240 : 420,
+          },
+        }),
+        signal: controller.signal,
       });
-      const text = result.text?.trim();
-      return text && text.length > 15 ? text : null;
+      if (res.status === 404) {
+        continue;
+      }
+      if (!res.ok) {
+        return null;
+      }
+      const data = (await res.json()) as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string }> };
+        }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts
+        ?.map((p) => p.text || '')
+        .join('')
+        .trim();
+      if (text && text.length > 15) {
+        return text;
+      }
+      return null;
+    } catch {
+      return null;
     } finally {
       clearTimeout(timer);
     }
-  } catch {
-    return null;
   }
+  return null;
 }
 
 // ============================================================================
@@ -945,8 +1011,8 @@ export async function runPlatformAiAssistant(
       id: 'step-rate-calc',
       phase: 'ANALYSIS',
       status: 'done',
-      titleEn: 'Integer-Cent 4-Currency Corridor Calculation',
-      titleAr: 'حساب المسار الدقيق بالسنت عبر 4 عملات',
+      titleEn: 'Integer-Cent Multi-Currency Corridor Calculation',
+      titleAr: 'حساب المسار الدقيق بالسنت متعدد العملات',
       detailEn: `${originHub.name_en} → ${destHub.name_en} (${est.distanceKm} km, ${equipSpec.shortEn}, ${weightTons}t) = ${currencyFormatted.USD.formattedEn} / ${currencyFormatted.SAR.formattedEn} / ${currencyFormatted.YER_ADEN.formattedEn} / ${currencyFormatted.YER_SANAA.formattedEn}.`,
       detailAr: `${originHub.name_ar} ← ${destHub.name_ar} (${est.distanceKm} كم، ${equipSpec.shortAr}، ${weightTons} طن) = ${currencyFormatted.USD.formattedAr} | ${currencyFormatted.SAR.formattedAr} | ${currencyFormatted.YER_ADEN.formattedAr} | ${currencyFormatted.YER_SANAA.formattedAr}.`,
     });
@@ -1206,16 +1272,83 @@ export async function runPlatformAiAssistant(
   let replyEn = '';
   let replyAr = '';
 
+  const asksFreeTierCap =
+    /free tier|free plan|1 truck|second truck|2nd truck|truck limit|upgrade|subscription|plan|باقة|المجانية|شاحنة واحدة|الشاحنة 2|شاحنة ثانية|ترقية|اشتراك/.test(
+      lower
+    );
+  const asksTendersOrProcurement =
+    /tender|procurement|rfq|grn|po\b|pr\b|un\/ngo|ngo|5 trucks|5 certified|مناقصة|مناقصات|عطاء|عطاءات|مشتريات|سلسلة الإمداد|منظمات|أمم متحدة|5 شاحنات/.test(
+      lower
+    );
+  const asksKybVerification =
+    /kyb|kyc|commercial registration|tax card|license|approved stamp|verification|توثيق|سجل تجاري|بطاقة ضريبية|ترخيص|معتمد رسمياً|قيد المراجعة|اعتماد/.test(
+      lower
+    );
   const asksFaqEscrow =
     /escrow|fuel advance|quickpay|gaap|commission|40%|48h|ضمان|سلفة|وقود|سداد سريع|عمولة|محاسب/.test(
       lower
     );
   const asksSubdomainFaq =
-    /subdomain|domain|slug|trucker-ye\.online|نطاق|دومين|رابط فرعي|رابط خاص/.test(lower);
+    /subdomain|domain|slug|trucker-ye\.online|isolated db|trucker_tenant|نطاق|دومين|رابط فرعي|رابط خاص|قاعدة بيانات معزولة/.test(
+      lower
+    );
+
+  const activeTenantSlug = (
+    input.user?.tenant_slug ||
+    input.tenantSlug ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
+  const hasRealTenant = Boolean(activeTenantSlug && activeTenantSlug !== 'platform-root');
+  const tenantPortalBase = hasRealTenant
+    ? `https://${activeTenantSlug}.trucker-ye.online/portal`
+    : null;
+
+  if (asksFreeTierCap) {
+    reasoningSteps.push({
+      id: 'step-rule-free-cap',
+      phase: 'GUARDRAIL',
+      status: 'guardrail',
+      titleEn: 'Platform Quota Policy: Free Tier 1-Truck Cap (1/1)',
+      titleAr: 'سياسة الحصص: حد الشاحنة الواحدة في الباقة المجانية (1/1)',
+      detailEn: 'Free tier allows 1 active (non-archived) truck. Truck #2 requires upgrading to a paid fleet tier (HTTP 402 FREE_PLAN_TRUCK_LIMIT_REACHED).',
+      detailAr: 'تشمل الباقة المجانية شاحنة نشطة واحدة فقط (1/1). إضافة الشاحنة الثانية تتطلب الترقية لباقة أساطيل مدفوعة.',
+    });
+  } else if (asksTendersOrProcurement) {
+    reasoningSteps.push({
+      id: 'step-rule-tenant-tenders',
+      phase: 'ANALYSIS',
+      status: 'done',
+      titleEn: 'Sovereign Tenant Tendering & Procurement Rules',
+      titleAr: 'قواعد المناقصات والمشتريات داخل مساحة المؤسسة',
+      detailEn: 'Tendering & Procurement are integrated inside https://<slug>.trucker-ye.online/portal (?section=tenders / ?section=procurement); UN/NGO tenders require >= 5 certified trucks (0% aid fee).',
+      detailAr: 'المناقصات والمشتريات مدمجة داخل https://<slug>.trucker-ye.online/portal؛ ومناقصات المنظمات تتطلب 5+ شاحنات معتمدة بعمولة إغاثة 0%.',
+    });
+  } else if (asksKybVerification) {
+    reasoningSteps.push({
+      id: 'step-rule-kyb',
+      phase: 'GUARDRAIL',
+      status: 'guardrail',
+      titleEn: 'KYB Legal Document & Official Approval Policy',
+      titleAr: 'سياسة التوثيق القانوني (KYB) وختم الاعتماد الرسمي',
+      detailEn: 'New tenants start as Pending Verification until legal documents are submitted (?section=kyb) and approved by Platform Admin for the public Approved stamp.',
+      detailAr: 'تبدأ المؤسسة الجديدة بحالة قيد المراجعة والتوثيق حتى رفع التراخيص القانونية واعتمادها من إدارة المنصة للحصول على ختم معتمد رسمياً.',
+    });
+  }
 
   if (isEmergency) {
     replyEn = `I’m right here with you—your safety comes first. Please pull over safely away from traffic if you haven’t already. I have prepared a CRITICAL human dispatch escalation${matchedShipment ? ` for ${matchedShipment.ref}` : ''} and a direct 24/7 WhatsApp link to our Yemen & GCC operations desk (${SUPPORT_PHONE}). Confirm below to alert our Super Admin & Dispatch team immediately, or tap WhatsApp to speak with a human coordinator right now.`;
     replyAr = `أنا معك الآن وسلامتك هي الأولوية القصوى. يُرجى التوقف في مكان آمن بعيداً عن حركة السير إن لم تكن متوقفاً بالفعل. جهّزتُ لك تصعيد طوارئ عاجل لغرفة العمليات${matchedShipment ? ` للشحنة ${matchedShipment.ref}` : ''} مع رابط واتساب مباشر لفريق الطوارئ على مدار الساعة (${SUPPORT_PHONE}). اضغط «تأكيد وتنفيذ» لإرسال البلاغ فوراً أو افتح واتساب للتحدث مع منسّق بشري الآن.`;
+  } else if (asksFreeTierCap) {
+    replyEn = `On Trucker OS, the Free tier (STARTER_FREE / FREE_SHIPPER) includes 1 active truck (1/1 quota). Attempting to add a 2nd active truck (or restore an archived truck when already at 1/1) triggers the upgrade gate—simply upgrade to Fleet Pro ($149/mo, up to 60 trucks) to add Truck #2 and scale toward the >= 5 certified trucks requirement for UN/NGO tenders.${hasRealTenant ? ` You can manage your fleet and quota directly in your workspace at ${tenantPortalBase}?section=fleet.` : ''}`;
+    replyAr = `في منصة تراكر أُو إس، تشمل الباقة المجانية شاحنة نشطة واحدة فقط (1/1). عند محاولة إضافة الشاحنة رقم 2 أو استعادة شاحنة مؤرشفة مع وجود شاحنة نشطة، يتطلب النظام الترقية إلى باقة الأساطيل المدفوعة (Fleet Pro حتى 60 شاحنة) لتمكين إضافة الشاحنة الثانية والتوسع نحو 5+ شاحنات معتمدة لمناقصات المنظمات الأممية.${hasRealTenant ? ` يمكنك إدارة أسطولك وحصتك مباشرة من مساحة مؤسستك عبر ${tenantPortalBase}?section=fleet.` : ''}`;
+  } else if (asksTendersOrProcurement) {
+    replyEn = `Tendering and Procurement are integrated directly inside each company’s sovereign workspace (https://<slug>.trucker-ye.online/portal?section=tenders and ?section=procurement) backed by its isolated PostgreSQL database (trucker_tenant_<slug>)—not standalone public portals. UN & NGO humanitarian tenders carry 0% aid platform fee and strictly require >= 5 certified trucks for carriers, while shippers/NGOs manage full PR → RFQ → PO → Customs → GRN → سند workflows inside their workspace.${hasRealTenant ? ` Open yours directly at ${tenantPortalBase}?section=tenders.` : ''}`;
+    replyAr = `المناقصات والمشتريات مدمجة مباشرة داخل مساحة كل مؤسسة معزولة (https://<slug>.trucker-ye.online/portal?section=tenders و ?section=procurement) ومرتبطة بقاعدة بيانات PostgreSQL المستقلة (trucker_tenant_<slug>)، وليست بوابات عامة منفصلة. مناقصات الأمم المتحدة والمنظمات بعمولة إغاثة 0% وتشترط على الناقلين >= 5 شاحنات معتمدة، بينما يدير الشاحنون والمنظمات دورة PR ← RFQ ← PO ← التخليص ← GRN ← سند بالكامل من مساحتهم.${hasRealTenant ? ` يمكنك فتحها مباشرة عبر ${tenantPortalBase}?section=tenders.` : ''}`;
+  } else if (asksKybVerification) {
+    replyEn = `Every newly registered organization starts in Pending Verification status (قيد المراجعة والتوثيق). To earn the public Approved (معتمد رسمياً) stamp on your subdomain and marketplace listings, open the KYB & Legal Docs section inside your tenant workspace (?section=kyb), upload your role-specific licenses (Commercial Registration, Tax Card, Land Transport / Customs / MoPIC agreements), and submit your dossier for Platform Admin approval.`;
+    replyAr = `تبدأ كل مؤسسة مسجلة حديثاً بحالة «قيد المراجعة والتوثيق» ولا يظهر ختم «معتمد رسمياً» إلا بعد مراجعة إدارة المنصة. للحصول على الاعتماد الرسمي، افتح قسم «التوثيق القانوني والتراخيص» داخل لوحة مؤسستك (?section=kyb)، ارفع المستندات الرسمية المطلوبة حسب نوع حسابك (السجل التجاري، البطاقة الضريبية، ترخيص النقل البري أو التخليص الجمركي أو اتفاقية وزارة التخطيط)، ثم أرسل الملف للاعتماد.`;
   } else if (rateAnalysis) {
     const borderEn =
       rateAnalysis.isCrossBorder && rateAnalysis.bordersEn.length > 0
@@ -1241,8 +1374,8 @@ export async function runPlatformAiAssistant(
     replyEn = `Trucker OS protects every shipment with balanced integer-cent US GAAP escrow accounting across USD, SAR, YER (Aden), and YER (Sana’a). Once the shipper funds escrow, verified carriers can draw up to a 40% Fuel Advance immediately, and after signed ePOD verification carriers receive standard settlement or 48-hour QuickPay (2.5% fee). Marketplace commission is a transparent 5.0%, and every financial ledger entry enforces SUM(debit_cents) = SUM(credit_cents).`;
     replyAr = `تحمي منصة تراكر أُو إس كل شحنة بنظام ضمان مالي متوازن محاسبياً بدقة السنت عبر العملات الأربع (الدولار، الريال السعودي، ريال عدن، وريال صنعاء). بمجرد تمويل الشاحن للضمان، يمكن للناقل الموثق سحب سلفة وقود فورية حتى 40%، وبعد توقيع إثبات التسليم ePOD يحصل على التسوية النظامية أو السداد السريع خلال 48 ساعة (برسوم 2.5%). عمولة السوق الشفافة 5.0% مع توازن كامل لكل قيد محاسبي.`;
   } else if (asksSubdomainFaq) {
-    replyEn = `Trucker OS uses a unified domain & subdomain hierarchy on trucker-ye.online: market.trucker-ye.online for the marketplace, driver.trucker-ye.online for the Truck & Driver Portal, shipper.trucker-ye.online for the Shipper & Broker Portal, track.trucker-ye.online/{token} for public GPS tracking, and {tenant-slug}.trucker-ye.online for every verified company’s white-label portal—with system slugs strictly reserved against collisions.`;
-    replyAr = `تعتمد منصة تراكر أُو إس بنية نطاقات فرعية موحدة على trucker-ye.online: السوق عبر market.trucker-ye.online، بوابة السائقين والشاحنات عبر driver.trucker-ye.online، بوابة الشاحنين والوسطاء عبر shipper.trucker-ye.online، التتبع العام عبر track.trucker-ye.online/{token}، وبوابة مستقلة لكل شركة موثقة عبر {tenant-slug}.trucker-ye.online مع حماية كاملة للروابط المحجوزة.`;
+    replyEn = `Every tenant on Trucker OS gets a sovereign subdomain (https://<slug>.trucker-ye.online/) with its own standalone branded home page, dedicated Client Portal (/client-portal), unified Operations & Admin Panel (/portal?section=overview|fleet|users|operations|tenders|procurement|kyb|chat|branding), and physically isolated PostgreSQL database (trucker_tenant_<slug>).`;
+    replyAr = `تحصل كل مؤسسة في تراكر أُو إس على نطاق فرعي مستقل (https://<slug>.trucker-ye.online/) يضم موقعاً تعريفياً بهويتها، وبوابة عملاء مستقلة (/client-portal)، ولوحة إدارة وتشغيل موحدة (/portal) تشمل الأسطول والمستخدمين والمناقصات والمشتريات والتوثيق، مع قاعدة بيانات PostgreSQL معزولة تماماً (trucker_tenant_<slug>).`;
   } else if (matchedShipment && !wantsTruckSearch) {
     const valEn = formatCurrencyFromUsdCents(matchedShipment.rate, currency, 'en', store.fxRates);
     const valAr = formatCurrencyFromUsdCents(matchedShipment.rate, currency, 'ar', store.fxRates);
@@ -1261,16 +1394,107 @@ export async function runPlatformAiAssistant(
     replyAr = `أهلاً بك في تراكر أُو إس — معك ${agent.nameAr}. يمكنك سؤالي بالعربية أو الإنجليزية لحساب تكلفة أي مسار بين الـ 22 محافظة يمنية ودول الخليج الست بالعملات الأربع، أو البحث عن الشاحنات والشحنات، أو تتبع رقم شحنة TRK، أو تدقيق ePOD والضمان المالي، أو فتح تذكرة خدمة عملاء 24/7.`;
   }
 
-  // Optional server-side Gemini 4 polish (strictly grounded; silently falls back if no API key)
+  // Build interactive quick-action chips for this reply
+  const quickActions: AiQuickActionChip[] = [];
+  if (hasRealTenant && tenantPortalBase) {
+    if (asksTendersOrProcurement) {
+      quickActions.push(
+        {
+          id: 'qa-tenant-tenders',
+          labelEn: 'Open Tenant Tendering',
+          labelAr: 'افتح المناقصات في مساحتك',
+          href: `${tenantPortalBase}?section=tenders`,
+          external: true,
+        },
+        {
+          id: 'qa-tenant-proc',
+          labelEn: 'Open Tenant Procurement',
+          labelAr: 'افتح المشتريات في مساحتك',
+          href: `${tenantPortalBase}?section=procurement`,
+          external: true,
+        }
+      );
+    } else if (asksKybVerification) {
+      quickActions.push({
+        id: 'qa-tenant-kyb',
+        labelEn: 'Upload KYB Licenses',
+        labelAr: 'رفع مستندات التوثيق (KYB)',
+        href: `${tenantPortalBase}?section=kyb`,
+        external: true,
+      });
+    } else if (asksFreeTierCap) {
+      quickActions.push(
+        {
+          id: 'qa-upgrade-plans',
+          labelEn: 'Compare & Upgrade Fleet Tier',
+          labelAr: 'مقارنة وترقية باقة الأسطول',
+          href: 'https://trucker-ye.online/#subscription-plans',
+          external: true,
+        },
+        {
+          id: 'qa-tenant-fleet',
+          labelEn: 'Open Fleet Control Panel',
+          labelAr: 'افتح لوحة الشاحنات',
+          href: `${tenantPortalBase}?section=fleet`,
+          external: true,
+        }
+      );
+    } else {
+      quickActions.push({
+        id: 'qa-tenant-portal',
+        labelEn: 'Open Tenant Admin Panel',
+        labelAr: 'افتح لوحة إدارة مؤسستك',
+        href: `${tenantPortalBase}?section=overview`,
+        external: true,
+      });
+    }
+  } else {
+    if (asksFreeTierCap) {
+      quickActions.push({
+        id: 'qa-plans',
+        labelEn: 'View Subscription Plans',
+        labelAr: 'استعراض الباقات والأسعار',
+        href: '/#subscription-plans',
+      });
+    }
+    quickActions.push({
+      id: 'qa-login',
+      labelEn: 'Sign In to Tenant Workspace',
+      labelAr: 'دخول مساحة المؤسسة',
+      href: '/login',
+    });
+  }
+  quickActions.push(
+    {
+      id: 'qa-market',
+      labelEn: 'Open Live Market',
+      labelAr: 'افتح السوق الحي',
+      href: '/market',
+    },
+    {
+      id: 'qa-quote-prefill',
+      labelEn: 'Quote Aden → Sana’a',
+      labelAr: 'تسعير عدن ← صنعاء',
+      promptEn: 'Estimate 22 tons on a 12m flatbed from Aden Port to Sanaa in USD, SAR, and YER.',
+      promptAr: 'احسب شحنة 22 طن على سطحة 12 متر من ميناء عدن إلى صنعاء بالدولار والسعودي واليمني.',
+      agent: 'MERCURY',
+    }
+  );
+
+  // Optional server-side Gemini polish (supports AQ. & standard keys; silently falls back if unset/unavailable)
   let geminiEnhanced = false;
-  if (process.env.GEMINI_API_KEY?.trim()) {
+  if (isGeminiConfigured()) {
     const polished = await maybePolishWithGemini({
       agent,
       locale,
+      currency,
       userMessage: rawMessage,
       groundedReply: locale === 'ar' ? replyAr : replyEn,
       voiceMode: Boolean(input.voiceMode),
       confidentialityRestricted: !allowConfidentialMargins,
+      userRole: input.user?.role || input.user?.active_role,
+      tenantSlug: hasRealTenant ? activeTenantSlug : null,
+      pagePath: input.pagePath,
     });
     if (polished) {
       geminiEnhanced = true;
@@ -1290,6 +1514,7 @@ export async function runPlatformAiAssistant(
     voiceSpeechAr: stripMarkdownForVoice(replyAr),
     reasoningSteps,
     searchMatches: searchMatches.slice(0, 6),
+    quickActions: quickActions.slice(0, 4),
     rateAnalysis,
     proposedAction,
     escalation,

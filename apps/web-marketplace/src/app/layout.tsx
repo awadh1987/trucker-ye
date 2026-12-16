@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
+import { cookies, headers } from 'next/headers';
 import { IBM_Plex_Sans_Arabic, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/font/google';
+import { resolveHostContext, type ThemeMode } from '@trucker-os/shared-contracts';
 import './globals.css';
 import { TruckerProvider } from '../context/TruckerContext';
 
@@ -31,7 +33,7 @@ export const metadata: Metadata = {
     template: '%s | Trucker OS',
   },
   description:
-    'منصة الشحن والنقل الذكية لليمن والخليج (صنعاء، عدن، الحديدة، تعز، الوديعة، الرياض، جدة). تتبع حي للشاحنات، ضمان مالي، وتسوية بـ 4 عملات.',
+    'منصة الشحن والنقل الذكية لليمن والخليج (جميع المحافظات الـ22 وموانئ ومنافذ اليمن والخليج). تتبع حي للشاحنات، ضمان مالي، وتسوية متعددة العملات.',
   applicationName: 'Trucker OS',
   alternates: {
     canonical: 'https://trucker-ye.online',
@@ -73,21 +75,47 @@ const WEB_APP_JSON_LD = {
     'Bilingual Arabic/English freight marketplace, TMS, WMS, and US GAAP multi-currency settlement platform for Yemen and GCC corridors.',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const hdrs = await headers();
+  const cookieStore = await cookies();
+  const rawThemeCookie = (cookieStore.get('trucker_theme')?.value || '').trim().toLowerCase();
+  const initialTheme: ThemeMode =
+    rawThemeCookie === 'light' || rawThemeCookie === 'desert' || rawThemeCookie === 'dark'
+      ? rawThemeCookie
+      : 'dark';
+  const hostModeHeader = hdrs.get('x-trucker-host-mode') || '';
+  const subdomainHeader = hdrs.get('x-trucker-tenant-subdomain') || hdrs.get('x-tenant-slug') || '';
+  const hostCtx = resolveHostContext(hdrs.get('x-forwarded-host') || hdrs.get('host'));
+  const resolvedSubdomain = subdomainHeader || hostCtx.tenantSlug || null;
+  const isStandaloneTenantHost =
+    hostModeHeader === 'TENANT_WHITE_LABEL' ||
+    hostModeHeader === 'CUSTOM_DOMAIN' ||
+    hostCtx.kind === 'TENANT_WHITE_LABEL' ||
+    hostCtx.kind === 'CUSTOM_DOMAIN' ||
+    Boolean(resolvedSubdomain);
+
   return (
     <html
       lang="ar"
       dir="rtl"
-      data-theme="dark"
+      data-theme={initialTheme}
       className={`${plusJakartaSans.variable} ${ibmPlexArabic.variable} ${jetbrainsMono.variable}`}
       suppressHydrationWarning
     >
       <body>
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(WEB_APP_JSON_LD) }}
-        />
-        <TruckerProvider>{children}</TruckerProvider>
+        {!isStandaloneTenantHost && (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{ __html: JSON.stringify(WEB_APP_JSON_LD) }}
+          />
+        )}
+        <TruckerProvider
+          initialStandaloneTenantHost={isStandaloneTenantHost}
+          initialTenantSubdomain={resolvedSubdomain}
+          initialTheme={initialTheme}
+        >
+          {children}
+        </TruckerProvider>
       </body>
     </html>
   );

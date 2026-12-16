@@ -9,20 +9,32 @@ import {
   buildEscrowSettlementJournal,
   buildFuelAdvanceJournal,
   calculateEscrowSplit,
+  calculateShipmentExpenseSettlement,
+  calculateShipmentTotalQuote,
+  calculateStandbyCharge,
   calculateTierAwareOperationFees,
+  canonicalizePricingMode,
   convertFromUsdCents,
   estimateCorridorFreight,
+  evaluateProofBundle,
   findHubByCode,
+  getDefaultStandby24hRate,
   getYemenGovernoratesSummary,
+  getKybDocumentChecklist,
   isReservedSlug,
   isReservedSubdomain,
   isValidDnsLabel,
+  matchTrucksToShipment,
+  normalizeShipmentPricingProfile,
   normalizeSlug,
+  normalizeTruckPricingProfile,
   searchGeoHubs,
   type ActivePortalRole,
   type BackhaulMatchSummary,
   type BookingMode,
   type CurrencyCode,
+  type CustomsBrokerProfile,
+  type CustomsCorridorRegime,
   type DirectTruckRentalRecord,
   type DocumentCategory,
   type EnterprisePartnerLead,
@@ -31,32 +43,44 @@ import {
   type LocaleCode,
   type MarketplaceNegotiation,
   type NegotiationKind,
+  type OfficialVoucherCategory,
+  type OfficialVoucherStatus,
   type OtpPurpose,
   type PostedJournalEntry,
   type RegistrationTrack,
   type ShipmentBidRecord,
   type ShipmentDocumentRecord,
+  type ShipmentOfficialVoucher,
+  type ShipmentProofBundle,
   type ShipmentSkuItem,
+  type ShipmentStandbyLog,
+  type StandbyLocationStage,
   type TelemetryHealthStatus,
   type TelemetryPingRecord,
   type TenantPublicProfile,
   type TenantType,
   type TruckAvailabilityStatus,
   type TruckComplianceItem,
+  type TruckMediaCategory,
+  type TruckMediaItem,
+  type TruckRichProfile,
   type UrgencyLevel,
 } from '@trucker-os/shared-contracts';
 import {
   consumeVerifiedActionToken,
-  createSessionToken,
+  createSignedSessionToken,
+  deleteValidatedTruckMedia,
   hashPasswordScrypt,
   issueWhatsAppOtpChallenge,
   readValidatedAvatar,
   readValidatedDocument,
+  readValidatedTruckMedia,
   resolveSessionUserId,
   revokeAllUserSessions,
   revokeSessionToken,
   saveValidatedAvatar,
   saveValidatedDocument,
+  saveValidatedTruckMedia,
   verifyPasswordScrypt,
   verifyWhatsAppOtpChallenge,
 } from '@/lib/authSecurity';
@@ -64,9 +88,13 @@ import {
   buildDefaultComplianceItems,
   getStore,
   haversineKm,
+  isSampleDemoShipment,
+  isSampleDemoTruck,
+  normalizePlateKey,
   REGIONAL_HUBS,
   resolveRedirectPathForRole,
   sanitizeUser,
+  SEEDED_PLACEHOLDER_TENANT_SLUGS,
   syncMockStoreFromPostgresAsync,
   syncMockStoreFromSqlite,
   type StoredUser,
@@ -88,6 +116,14 @@ import {
 import { dispatchPlatformNotification, sendOperationalEmail } from '@/lib/commsEngine';
 import { handleAiGet, handleAiPost } from '@/lib/aiApiHandlers';
 import { handleGovernanceGet, handleGovernancePost } from '@/lib/governanceApiHandlers';
+import {
+  handleCustomsGet,
+  handleCustomsPost,
+  isAuthorizedBrokerForShipment,
+  isCustomsBrokerUser,
+} from '@/lib/customsApiHandlers';
+import { handleProcurementGet, handleProcurementPost } from '@/lib/procurementApiHandlers';
+import { handleTendersGet, handleTendersPost } from '@/lib/tendersApiHandlers';
 import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
 import { handleAccountingGet, handleAccountingPost } from '@/lib/accountingApiHandlers';
 import {
@@ -95,18 +131,26 @@ import {
   handlePlatformJsonPost,
   handlePlatformSpecialPost,
 } from '@/lib/monetizationCmsHandlers';
-import { resolveTenantFeeSchedule } from '@/lib/monetizationCmsStore';
 import {
   clearFailedLoginAttempts,
+  getMonetizationCmsStore,
   readIdempotencyCache,
   readValidatedCmsImage,
   recordFailedLoginAttempt,
+  resolveTenantFeeSchedule,
+  resolveTenantTruckQuota,
   writeIdempotencyCache,
 } from '@/lib/monetizationCmsStore';
 import { appendAdminAuditLog } from '@/lib/adminStore';
 import { extractClientIp, requirePlatformAdminAccess } from '@/lib/adminRbac';
-import { persistPartnerLead } from '@/lib/enterprisePersistence';
 import {
+  markTruckDeleted,
+  persistPartnerLead,
+  persistTruckOwnershipClaim,
+  persistTruckProfileOverride,
+} from '@/lib/enterprisePersistence';
+import {
+  deleteTruckInSqlite,
   newSqliteUuid,
   persistDriverAndTruck,
   persistFleetTruckUpsert,
@@ -115,8 +159,16 @@ import {
   persistUserLastLogin,
   persistUserPasswordReset,
   persistUserProfileUpdate,
+  reassignTruckTenantInSqlite,
+  updateTruckIdentityInSqlite,
   verifySqliteUserPassword,
 } from '@/lib/sqlitePersistence';
+import {
+  runMultiEntitySearch,
+  type MultiEntityScope,
+  type SearchCapabilityFilter,
+  type SearchSortOption,
+} from '@/lib/multiEntitySearch';
 import {
   ensureTenantIsolatedDbReady,
   getTenantDbConfigBySlug,
@@ -129,9 +181,12 @@ import {
 } from '@/lib/tenantDbManager';
 import { resolveTenantContext, resolveTenantContextAsync } from '@/lib/tenantResolution';
 import {
+  pgFetchKybQueue,
+  pgFetchTenantIsolatedData,
   pgRegisterTenant,
   pgUpdateTenantConfig,
   pgVerifyUserPassword,
+  pgWriteTenantEntity,
 } from '@/lib/pgPlatformBridge';
 
 export const dynamic = 'force-dynamic';
@@ -142,6 +197,10 @@ type RouteContext = {
 };
 
 const SESSION_COOKIE_NAME = 'trucker_sid';
+
+function isTwoFactorFeatureEnabled(): boolean {
+  return (process.env.TRUCKER_ENABLE_2FA || '').trim().toLowerCase() === 'true';
+}
 
 function extractSessionToken(req: NextRequest): string | null {
   const authHeader = req.headers.get('authorization') || '';
@@ -160,31 +219,86 @@ function getAuthenticatedUser(req: NextRequest): StoredUser | null {
   return getStore().users.find((u) => u.id === userId) || null;
 }
 
-function attachSessionCookie(res: NextResponse, token: string): NextResponse {
-  const isSecure =
-    process.env.NODE_ENV === 'production' ||
-    process.env.APP_ENV === 'production' ||
-    Boolean(process.env.APP_URL?.startsWith('https://'));
+function isHttpsRequest(req: NextRequest): boolean {
+  const fwdProto = (req.headers.get('x-forwarded-proto') || '').split(',')[0].trim().toLowerCase();
+  if (fwdProto === 'https') return true;
+  if (fwdProto === 'http') return false;
+  return req.nextUrl.protocol === 'https:';
+}
+
+function getRequestHostname(req: NextRequest): string {
+  return (req.headers.get('x-forwarded-host') || req.headers.get('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase()
+    .replace(/:\d+$/, '');
+}
+
+function getSessionCookieDomain(req: NextRequest): string | null {
+  const host = getRequestHostname(req);
+  if (host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online')) {
+    return '.trucker-ye.online';
+  }
+  return null;
+}
+
+function resolvePostAuthRedirect(req: NextRequest, user: StoredUser): string {
+  const role = (user.role || '').toUpperCase();
+  const slug = normalizeSlug(user.tenant_slug || '');
+  if (
+    role === 'SUPER_ADMIN' ||
+    role === 'PLATFORM_OPS' ||
+    !slug ||
+    slug === 'org-0ad023' ||
+    isReservedSubdomain(slug)
+  ) {
+    return resolveRedirectPathForRole(user.active_role);
+  }
+  const host = getRequestHostname(req);
+  if (host === `${slug}.trucker-ye.online`) {
+    return '/portal';
+  }
+  if (host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online')) {
+    return `https://${slug}.trucker-ye.online/portal`;
+  }
+  return `/${slug}/portal`;
+}
+
+function attachSessionCookie(req: NextRequest, res: NextResponse, token: string): NextResponse {
   const parts = [
     `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     'Path=/',
     'HttpOnly',
+    'SameSite=Lax',
     `Max-Age=${60 * 60 * 24 * 7}`,
   ];
-  if (isSecure) {
-    parts.push('Secure', 'SameSite=None', 'Partitioned');
-  } else {
-    parts.push('SameSite=Lax');
+  const cookieDomain = getSessionCookieDomain(req);
+  if (cookieDomain) {
+    parts.push(`Domain=${cookieDomain}`);
+  }
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
   }
   res.headers.append('Set-Cookie', parts.join('; '));
   return res;
 }
 
-function clearSessionCookie(res: NextResponse): NextResponse {
-  res.headers.append(
-    'Set-Cookie',
-    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Max-Age=0; SameSite=Lax`
-  );
+function clearSessionCookie(req: NextRequest, res: NextResponse): NextResponse {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    'Max-Age=0',
+  ];
+  const cookieDomain = getSessionCookieDomain(req);
+  if (cookieDomain) {
+    parts.push(`Domain=${cookieDomain}`);
+  }
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.headers.append('Set-Cookie', parts.join('; '));
   return res;
 }
 
@@ -200,7 +314,12 @@ function verifySameOriginOrHeader(req: NextRequest): boolean {
   if (!host) return true;
   try {
     const parsedOrigin = new URL(origin);
-    return parsedOrigin.host === host;
+    if (parsedOrigin.host === host) return true;
+    const origHost = parsedOrigin.hostname.toLowerCase();
+    const reqHost = host.split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
+    const isTruckerOrig = origHost === 'trucker-ye.online' || origHost.endsWith('.trucker-ye.online');
+    const isTruckerReq = reqHost === 'trucker-ye.online' || reqHost.endsWith('.trucker-ye.online');
+    return isTruckerOrig && isTruckerReq;
   } catch {
     return false;
   }
@@ -222,6 +341,45 @@ function isValidCurrency(val: string): val is CurrencyCode {
   return (CURRENCY_CODES as readonly string[]).includes(val);
 }
 
+function countTenantActiveTrucks(
+  store: ReturnType<typeof getStore>,
+  tenantSlug: string,
+  excludeTruckId?: string
+): number {
+  const normSlug = normalizeSlug(tenantSlug);
+  return store.trucks.filter(
+    (tr) =>
+      !isSampleDemoTruck(tr) &&
+      !tr.deleted &&
+      !tr.archived &&
+      tr.status !== 'ARCHIVED' &&
+      normalizeSlug(tr.carrier_slug || '') === normSlug &&
+      (!excludeTruckId || tr.id !== excludeTruckId)
+  ).length;
+}
+
+function buildTruckQuotaLimitResponse(tenantSlug: string, activeCount: number): NextResponse | null {
+  const quota = resolveTenantTruckQuota(tenantSlug);
+  if (quota.maxActiveTrucks !== -1 && activeCount >= quota.maxActiveTrucks) {
+    return NextResponse.json(
+      {
+        code: 'FREE_PLAN_TRUCK_LIMIT_REACHED',
+        error: 'FREE_PLAN_TRUCK_LIMIT_REACHED',
+        detail:
+          'Free tier includes 1 active truck. Upgrade to Fleet Pro to add truck #2 and scale toward 5+ certified trucks for UN/NGO tenders.',
+        detail_ar:
+          'الباقة المجانية تشمل شاحنة نشطة واحدة فقط. يرجى الترقية إلى باقة الأساطيل لإضافة الشاحنة 2 والتوسع نحو 5+ شاحنات معتمدة لمناقصات المنظمات.',
+        active_trucks_count: activeCount,
+        max_active_trucks: quota.maxActiveTrucks,
+        tier_code: quota.tierCode,
+        upgrade_url: quota.upgradeUrl,
+      },
+      { status: 402 }
+    );
+  }
+  return null;
+}
+
 export async function GET(req: NextRequest, context: RouteContext) {
   const { path } = await context.params;
   const route = path.join('/');
@@ -229,7 +387,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
   await syncMockStoreFromPostgresAsync(store);
 
   // Phase 5: Role-Enforced Multi-Tier Admin APIs (Fleet, Shipper, Platform, Super Admin)
-  if (path[0] === 'admin') {
+  if (path[0] === 'admin' && path[1] !== 'kyb') {
     return handleAdminGet(req, path);
   }
 
@@ -255,6 +413,21 @@ export async function GET(req: NextRequest, context: RouteContext) {
   // Operations Governance: Payments, Holds/Refunds, Documents, Email/Auto-Replies, Users/Items, Import
   if (path[0] === 'governance') {
     return handleGovernanceGet(req, path);
+  }
+
+  // End-to-End Customs Clearance & Licensed CUSTOMS_BROKER Queue
+  if (path[0] === 'customs') {
+    return handleCustomsGet(req, path);
+  }
+
+  // End-to-End Supply Chain & Procurement (PR -> RFQ/Bid -> PO/LTA -> GRN -> Settlement)
+  if (path[0] === 'procurement') {
+    return handleProcurementGet(req, path);
+  }
+
+  // End-to-End Tendering Portal & UN/NGO Tendering Control Panel (>= 5 Certified Trucks)
+  if (path[0] === 'tenders') {
+    return handleTendersGet(req, path);
   }
 
   // Monetization (Plans/Billing), Home CMS & Session Watchdog Security Config
@@ -294,8 +467,28 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  // Safe uploaded eBOL/ePOD evidence & signature serving with nosniff header
+  // Safe uploaded truck photo / compliance document serving
+  if (path[0] === 'media' && path[1] === 'trucks' && path[2]) {
+    const result = readValidatedTruckMedia(path[2]);
+    if (!result.ok) {
+      return NextResponse.json({ detail: 'Truck media file not found.' }, { status: 404 });
+    }
+    return new NextResponse(new Uint8Array(result.buffer), {
+      status: 200,
+      headers: {
+        'Content-Type': result.mimeType,
+        'X-Content-Type-Options': 'nosniff',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
+  // Safe uploaded eBOL/ePOD evidence & signature serving with nosniff header (authenticated only)
   if (path[0] === 'media' && path[1] === 'docs' && path[2]) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
     const result = readValidatedDocument(path[2]);
     if (!result.ok) {
       return NextResponse.json({ detail: 'Document not found.' }, { status: 404 });
@@ -371,7 +564,10 @@ export async function GET(req: NextRequest, context: RouteContext) {
       const spec = CURRENCY_SPECS[code];
       payload[code] = {
         currency_code: code,
-        rate_per_usd: store.fxRates[code],
+        group: spec.group,
+        group_label_en: spec.groupLabelEn,
+        group_label_ar: spec.groupLabelAr,
+        rate_per_usd: store.fxRates[code] ?? spec.defaultRatePerUsd,
         symbol_en: spec.symbolEn,
         symbol_ar: spec.symbolAr,
         name_en: spec.nameEn,
@@ -382,6 +578,277 @@ export async function GET(req: NextRequest, context: RouteContext) {
       };
     }
     return NextResponse.json(payload);
+  }
+
+  if (route === 'tenant-portal/quota') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    const targetSlug = resolved.tenant?.slug || authUser.tenant_slug;
+    if (!targetSlug) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === targetSlug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Forbidden: Cross-tenant access blocked.' }, { status: 403 });
+    }
+    const quota = resolveTenantTruckQuota(targetSlug);
+    const activeCount = countTenantActiveTrucks(store, targetSlug);
+    return NextResponse.json({
+      tenant_slug: targetSlug,
+      tier_code: quota.tierCode,
+      tier_name_en: quota.tierNameEn,
+      tier_name_ar: quota.tierNameAr,
+      is_free_tier: quota.isFreeTier,
+      active_trucks_count: activeCount,
+      max_active_trucks: quota.maxActiveTrucks,
+      limit_reached: quota.maxActiveTrucks !== -1 && activeCount >= quota.maxActiveTrucks,
+      upgrade_url: quota.upgradeUrl,
+    });
+  }
+
+  if (route === 'tenant-portal/kyb') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Forbidden: Cross-tenant access blocked.' }, { status: 403 });
+    }
+    const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    const kybStatus = iso?.kyb_status || resolved.tenant.kyb_status || (resolved.tenant.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+    return NextResponse.json({
+      tenant_slug: resolved.tenant.slug,
+      tenant_type: resolved.tenant.tenant_type,
+      kyc_verified: Boolean(iso?.kyc_verified ?? resolved.tenant.kyc_verified),
+      kyb_status: kybStatus,
+      kyb_dossier: iso?.kyb_dossier || resolved.tenant.kyb_dossier || { kyb_status: kybStatus, documents: [] },
+      checklist: getKybDocumentChecklist(resolved.tenant.tenant_type),
+    });
+  }
+
+  if (route === 'admin/kyb/queue') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    if (authUser.role !== 'SUPER_ADMIN' && authUser.role !== 'PLATFORM_OPS') {
+      return NextResponse.json({ detail: 'Platform Admin privileges required.' }, { status: 403 });
+    }
+    const items = await pgFetchKybQueue();
+    return NextResponse.json({ items });
+  }
+
+  if (route === 'tenant-portal/users') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Forbidden: Cross-tenant access blocked.' }, { status: 403 });
+    }
+    const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    return NextResponse.json({
+      tenant_slug: resolved.tenant.slug,
+      db_name: iso?.db_name || resolved.dbRouting?.isolated_db_path || null,
+      users: iso?.users || [],
+    });
+  }
+
+  if (route === 'tenant-portal/public') {
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      previewSubdomain: req.nextUrl.searchParams.get('subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug'),
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    return NextResponse.json({
+      resolvedBy: resolved.resolvedBy,
+      dataSource: resolved.dataSource,
+      tenant: {
+        id: resolved.tenant.id,
+        slug: resolved.tenant.slug,
+        name_en: resolved.tenant.name_en,
+        name_ar: resolved.tenant.name_ar,
+        tenant_type: resolved.tenant.tenant_type,
+        city_en: resolved.tenant.city_en,
+        city_ar: resolved.tenant.city_ar,
+        country_iso2: resolved.tenant.country_iso2,
+        kyc_verified: resolved.tenant.kyc_verified,
+        rating: resolved.tenant.rating,
+        completed_trips: resolved.tenant.completed_trips,
+        corridors_en: resolved.tenant.corridors_en,
+        corridors_ar: resolved.tenant.corridors_ar,
+        branding: resolved.tenant.branding,
+        subdomain: resolved.tenant.subdomain || resolved.tenant.slug,
+      },
+      trucks: resolved.trucks.map((tr) => ({
+        id: tr.id,
+        slug: tr.slug,
+        plate: tr.plate,
+        model: tr.model,
+        type: tr.type,
+        payloadKg: tr.payloadKg,
+        status: tr.status,
+        gcc_cross_border_approved: tr.gcc_cross_border_approved,
+        has_reefer_unit: tr.has_reefer_unit,
+        rate: tr.rate,
+        perKmRateCents: tr.perKmRateCents,
+      })),
+      isolated_db_active: iso?.source === 'ISOLATED_LOCAL_DB' || iso?.source === 'EXTERNAL_CUSTOM_SERVER_DB',
+    });
+  }
+
+  if (route === 'tenant-portal/track') {
+    const refQuery = (req.nextUrl.searchParams.get('ref') || '').trim().toUpperCase();
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug'),
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    if (!refQuery) {
+      return NextResponse.json({ detail: 'Tracking reference or سند code is required.' }, { status: 400 });
+    }
+    const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    const isoShipment = (iso?.shipments || []).find(
+      (sh) => sh.reference_code.toUpperCase() === refQuery
+    );
+    if (isoShipment) {
+      return NextResponse.json({
+        found: true,
+        kind: 'SHIPMENT',
+        tenant_slug: resolved.tenant.slug,
+        reference_code: isoShipment.reference_code,
+        title_en: isoShipment.title_en,
+        title_ar: isoShipment.title_ar,
+        status: isoShipment.status,
+        origin_en: isoShipment.origin_address_en,
+        origin_ar: isoShipment.origin_address_ar,
+        destination_en: isoShipment.destination_address_en,
+        destination_ar: isoShipment.destination_address_ar,
+        cargo_weight_kg: isoShipment.cargo_weight_kg,
+        quoted_amount_cents: isoShipment.target_rate_cents,
+        epod_verified: Boolean(isoShipment.proof_bundle),
+        vouchers_count: Array.isArray(isoShipment.official_vouchers)
+          ? isoShipment.official_vouchers.length
+          : 0,
+        proof_bundle: isoShipment.proof_bundle || null,
+        official_vouchers: isoShipment.official_vouchers || [],
+      });
+    }
+    const isoReq = (iso?.client_requests || []).find(
+      (r) => r.reference_code.toUpperCase() === refQuery
+    );
+    if (isoReq) {
+      return NextResponse.json({
+        found: true,
+        kind: 'CLIENT_REQUEST',
+        tenant_slug: resolved.tenant.slug,
+        reference_code: isoReq.reference_code,
+        client_name: isoReq.client_name,
+        status: isoReq.status,
+        volume: isoReq.volume,
+        notes: isoReq.notes,
+        created_at: isoReq.created_at,
+        epod_verified: false,
+      });
+    }
+    const storeShipment = resolved.shipments.find(
+      (sh) =>
+        sh.ref.toUpperCase() === refQuery ||
+        sh.slug.toUpperCase() === refQuery ||
+        (sh.officialVouchers || []).some((v) => String(v.voucherNumber || '').toUpperCase() === refQuery)
+    );
+    if (storeShipment) {
+      return NextResponse.json({
+        found: true,
+        kind: 'SHIPMENT',
+        tenant_slug: resolved.tenant.slug,
+        reference_code: storeShipment.ref,
+        title_en: storeShipment.titleEn,
+        title_ar: storeShipment.titleAr,
+        status: storeShipment.status,
+        origin_en: storeShipment.route,
+        origin_ar: storeShipment.routeAr || storeShipment.route,
+        destination_en: '',
+        destination_ar: '',
+        cargo_weight_kg: storeShipment.cargoWeightKg || 0,
+        quoted_amount_cents: storeShipment.rate,
+        epod_verified: Boolean(storeShipment.proofBundle),
+        vouchers_count: Array.isArray(storeShipment.officialVouchers)
+          ? storeShipment.officialVouchers.length
+          : 0,
+        proof_bundle: storeShipment.proofBundle || null,
+        official_vouchers: storeShipment.officialVouchers || [],
+      });
+    }
+    return NextResponse.json(
+      { found: false, detail: 'No matching shipment, client request, or سند voucher found for this organization.' },
+      { status: 404 }
+    );
   }
 
   if (route === 'tenants/resolve') {
@@ -409,16 +876,40 @@ export async function GET(req: NextRequest, context: RouteContext) {
       });
     }
 
-    const diagnostics = getTenantIsolatedDbDiagnostics(resolved.tenant.slug);
+    const authUser = getAuthenticatedUser(req);
+    const isAuthedForTenant = Boolean(
+      authUser &&
+        (authUser.role === 'SUPER_ADMIN' ||
+          authUser.role === 'PLATFORM_OPS' ||
+          authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase())
+    );
+    const diagnostics = isAuthedForTenant ? getTenantIsolatedDbDiagnostics(resolved.tenant.slug) : null;
+    const publicDbRouting = isAuthedForTenant
+      ? resolved.dbRouting
+      : resolved.dbRouting
+        ? {
+            ...resolved.dbRouting,
+            isolated_db_path: undefined,
+            external_dsn_masked: undefined,
+            last_health_message: undefined,
+          }
+        : null;
+    const publicTenant = isAuthedForTenant
+      ? resolved.tenant
+      : {
+          ...resolved.tenant,
+          contact_phone: '',
+          db_routing: publicDbRouting || undefined,
+        };
     return NextResponse.json({
       resolvedBy: resolved.resolvedBy,
       hostMode: resolved.hostContext.kind,
-      tenant: resolved.tenant,
+      tenant: publicTenant,
       homeConfig: resolved.homeConfig,
-      dbRouting: resolved.dbRouting,
+      dbRouting: publicDbRouting,
       dataSource: resolved.dataSource,
-      trucks: resolved.trucks,
-      shipments: resolved.shipments,
+      trucks: isAuthedForTenant ? resolved.trucks : [],
+      shipments: isAuthedForTenant ? resolved.shipments : [],
       stats: {
         trucksCount: resolved.trucks.length,
         shipmentsCount: resolved.shipments.length,
@@ -433,6 +924,16 @@ export async function GET(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'marketplace/overview') {
+    const authUser = getAuthenticatedUser(req);
+    const sanitizePublicTruck = (tr: (typeof store.trucks)[number]) =>
+      authUser
+        ? tr
+        : {
+            ...tr,
+            plate: '',
+            driver: '',
+            license: '',
+          };
     const explicitTenantSlug =
       req.nextUrl.searchParams.get('tenant_slug') || req.headers.get('x-tenant-slug');
     const resolved = await resolveTenantContextAsync({
@@ -442,6 +943,42 @@ export async function GET(req: NextRequest, context: RouteContext) {
       previewSubdomain: req.nextUrl.searchParams.get('subdomain'),
       explicitSlug: explicitTenantSlug,
     });
+
+    const splitMarketEntities = (
+      truckList: typeof store.trucks,
+      shipmentList: typeof store.shipments
+    ) => {
+      const sanitizedTrucks = truckList.map((tr) => ({
+        ...sanitizePublicTruck(tr),
+        isSampleDemo: isSampleDemoTruck(tr),
+      }));
+      const taggedShipments = shipmentList.map((sh) => ({
+        ...sh,
+        isSampleDemo: isSampleDemoShipment(sh),
+      }));
+      const realTrucks = sanitizedTrucks.filter(
+        (tr) => !tr.isSampleDemo && !tr.deleted && !tr.archived
+      );
+      const sampleTrucks = sanitizedTrucks.filter((tr) => tr.isSampleDemo);
+      const realShipments = taggedShipments.filter(
+        (sh) => !sh.isSampleDemo && !sh.deleted && !sh.archived
+      );
+      const sampleShipments = taggedShipments.filter((sh) => sh.isSampleDemo);
+      return {
+        trucks: sanitizedTrucks,
+        shipments: taggedShipments,
+        realTrucks,
+        realShipments,
+        sampleTrucks,
+        sampleShipments,
+        counts: {
+          realTrucks: realTrucks.length,
+          realShipments: realShipments.length,
+          sampleTrucks: sampleTrucks.length,
+          sampleShipments: sampleShipments.length,
+        },
+      };
+    };
 
     if (resolved.tenant && resolved.resolvedBy !== 'PLATFORM_DEFAULT') {
       const tenantTargetIds = new Set([
@@ -453,36 +990,66 @@ export async function GET(req: NextRequest, context: RouteContext) {
         ...resolved.trucks.map((tr) => tr.slug),
         ...resolved.shipments.map((sh) => sh.slug),
       ]);
+      const partitioned = splitMarketEntities(resolved.trucks, resolved.shipments);
       return NextResponse.json({
-        trucks: resolved.trucks,
-        shipments: resolved.shipments,
+        ...partitioned,
         hubs: REGIONAL_HUBS,
-        tenants: [resolved.tenant],
-        negotiations: store.negotiations.filter(
-          (n) => tenantTargetIds.has(n.targetId) || tenantTargetSlugs.has(n.targetSlug)
-        ),
+        tenants: [
+          authUser
+            ? resolved.tenant
+            : { ...resolved.tenant, contact_phone: '' },
+        ],
+        negotiations: authUser
+          ? store.negotiations.filter(
+              (n) => tenantTargetIds.has(n.targetId) || tenantTargetSlugs.has(n.targetSlug)
+            )
+          : [],
         fxRates: store.fxRates,
         tenantScope: {
           slug: resolved.tenant.slug,
           resolvedBy: resolved.resolvedBy,
           dataSource: resolved.dataSource,
-          dbRouting: resolved.dbRouting,
+          dbRouting: authUser ? resolved.dbRouting : null,
         },
       });
     }
 
+    const partitioned = splitMarketEntities(store.trucks, store.shipments);
     return NextResponse.json({
-      trucks: store.trucks,
-      shipments: store.shipments,
+      ...partitioned,
       hubs: REGIONAL_HUBS,
-      tenants: store.tenants,
-      negotiations: store.negotiations,
+      tenants: authUser
+        ? store.tenants
+        : store.tenants.map((tn) => ({ ...tn, contact_phone: '' })),
+      negotiations: authUser ? store.negotiations : [],
       fxRates: store.fxRates,
     });
   }
 
   if (route === 'marketplace/negotiations') {
-    return NextResponse.json(store.negotiations);
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const isGlobal = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const mySlug = (authUser.tenant_slug || '').toLowerCase();
+    const realNegotiations = store.negotiations.filter((n) => {
+      if (isSampleDemoTruck({ id: n.targetId }) || isSampleDemoShipment({ id: n.targetId })) {
+        return false;
+      }
+      if (isGlobal) return true;
+      const targetTruck = store.trucks.find((tr) => tr.id === n.targetId || tr.slug === n.targetSlug);
+      const targetShipment = store.shipments.find((sh) => sh.id === n.targetId || sh.slug === n.targetSlug);
+      return (
+        (n.proposerName && authUser.full_name_en && n.proposerName === authUser.full_name_en) ||
+        (n.proposerPhone && authUser.phone && n.proposerPhone === authUser.phone) ||
+        (targetTruck && (targetTruck.carrier_slug || '').toLowerCase() === mySlug) ||
+        (targetShipment &&
+          ((targetShipment.shipperSlug || '').toLowerCase() === mySlug ||
+            (targetShipment.assignedCarrierSlug || '').toLowerCase() === mySlug))
+      );
+    });
+    return NextResponse.json(realNegotiations);
   }
 
   if (route === 'partners/inquiries') {
@@ -500,19 +1067,78 @@ export async function GET(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'fleet/registered-units') {
-    const carrierSlug = req.nextUrl.searchParams.get('carrier_slug')?.trim().toLowerCase();
-    const list = carrierSlug
-      ? store.trucks.filter((tr) => tr.carrier_slug?.toLowerCase() === carrierSlug)
-      : store.trucks;
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to view registered fleet units.' },
+        { status: 401 }
+      );
+    }
+    const isGlobal = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const requestedSlug = req.nextUrl.searchParams.get('carrier_slug')?.trim().toLowerCase();
+    const excludeArchived = req.nextUrl.searchParams.get('exclude_archived') === 'true';
+    const isCarrierOnly =
+      !isGlobal &&
+      (authUser.tenant_type === 'CARRIER' || authUser.role === 'CARRIER_ADMIN' || authUser.role === 'DRIVER');
+    if (isCarrierOnly && requestedSlug && requestedSlug !== authUser.tenant_slug.toLowerCase()) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Cross-tenant fleet listing is blocked.' },
+        { status: 403 }
+      );
+    }
+    const effectiveSlug = isCarrierOnly ? authUser.tenant_slug.toLowerCase() : requestedSlug;
+    // Strip mockStore sample/demo trucks & deleted units from authenticated portals
+    const realUnits = store.trucks.filter(
+      (tr) => !isSampleDemoTruck(tr) && !tr.deleted && (!excludeArchived || !tr.archived)
+    );
+    const list = effectiveSlug
+      ? realUnits.filter((tr) => tr.carrier_slug?.toLowerCase() === effectiveSlug)
+      : realUnits;
     return NextResponse.json(list);
   }
 
   if (route === 'fleet/rentals') {
-    return NextResponse.json(store.rentals);
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const isGlobal = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const mySlug = (authUser.tenant_slug || '').toLowerCase();
+    const realRentals = store.rentals.filter((r) => {
+      if (r.id === 'rnt-201' || isSampleDemoTruck({ id: r.truckId })) return false;
+      if (isGlobal) return true;
+      return (
+        (r.carrierSlug || '').toLowerCase() === mySlug ||
+        (r.shipperSlug || '').toLowerCase() === mySlug
+      );
+    });
+    return NextResponse.json(realRentals);
   }
 
   if (route === 'fleet/bids') {
-    const enriched = store.bids.map((bid) => {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const isGlobal = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const mySlug = (authUser.tenant_slug || '').toLowerCase();
+    const seededBidIds = new Set(['bid-101', 'bid-102', 'bid-103']);
+    const realBids = store.bids.filter((bid) => {
+      if (
+        seededBidIds.has(bid.id) ||
+        isSampleDemoShipment({ id: bid.shipmentId }) ||
+        isSampleDemoTruck({ id: bid.truckId })
+      ) {
+        return false;
+      }
+      if (isGlobal) return true;
+      const sh = store.shipments.find((s) => s.id === bid.shipmentId);
+      return (
+        (bid.carrierSlug || '').toLowerCase() === mySlug ||
+        (sh?.shipperSlug || '').toLowerCase() === mySlug
+      );
+    });
+    const enriched = realBids.map((bid) => {
       const sh = store.shipments.find((s) => s.id === bid.shipmentId);
       return {
         ...bid,
@@ -527,9 +1153,39 @@ export async function GET(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'shipments/live') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const isGlobal = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const mySlug = (authUser.tenant_slug || '').toLowerCase();
     const shipperSlug = req.nextUrl.searchParams.get('shipper_slug')?.trim().toLowerCase();
     const carrierSlug = req.nextUrl.searchParams.get('carrier_slug')?.trim().toLowerCase();
-    let list = store.shipments;
+    // Never return mockStore sample/demo shipments inside authenticated portals
+    let list = store.shipments.filter((sh) => !isSampleDemoShipment(sh) && !sh.deleted);
+    if (!isGlobal) {
+      const isCarrierSide =
+        authUser.tenant_type === 'CARRIER' ||
+        authUser.role === 'CARRIER_ADMIN' ||
+        authUser.role === 'DRIVER';
+      if (isCarrierSide) {
+        // Carriers see real open loads they can bid on + loads assigned to their own fleet
+        list = list.filter(
+          (sh) =>
+            !sh.archived &&
+            (sh.status === 'OPEN_FOR_BIDS' ||
+              (sh.assignedCarrierSlug || '').toLowerCase() === mySlug)
+        );
+      } else {
+        // Shippers, NGOs, Brokers, Warehouses see their own tenant's real shipments
+        list = list.filter(
+          (sh) =>
+            (sh.shipperSlug || '').toLowerCase() === mySlug ||
+            (sh.assignedCarrierSlug || '').toLowerCase() === mySlug ||
+            (sh.customs_clearance?.assigned_broker_tenant_slug || '').toLowerCase() === mySlug
+        );
+      }
+    }
     if (shipperSlug) {
       list = list.filter((s) => s.shipperSlug?.toLowerCase() === shipperSlug);
     }
@@ -539,7 +1195,35 @@ export async function GET(req: NextRequest, context: RouteContext) {
     return NextResponse.json(list);
   }
 
+  if (path[0] === 'shipments' && path[1] && path[2] === 'expenses' && path.length === 3) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to inspect shipment expenses.' }, { status: 401 });
+    }
+    const shipment = findShipmentByAnyIdentifier(path[1]);
+    if (!shipment) {
+      return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    const vouchers = shipment.officialVouchers || [];
+    const standbyLogs = shipment.standbyLogs || [];
+    const proofBundle = evaluateProofBundle(shipment.proofBundle);
+    const summary = calculateShipmentExpenseSettlement(shipment.rate, vouchers, standbyLogs, proofBundle);
+    return NextResponse.json({
+      shipmentId: shipment.id,
+      ref: shipment.ref,
+      baseFreightCents: shipment.rate,
+      officialVouchers: vouchers,
+      standbyLogs,
+      proofBundle,
+      summary,
+    });
+  }
+
   if (path[0] === 'shipments' && path[1] && path.length === 2) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
     const detail = buildShipmentOperationDetail(path[1], { publicMask: false });
     if (!detail) {
       return NextResponse.json({ detail: 'Shipment operation not found.' }, { status: 404 });
@@ -558,7 +1242,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
 
   if (route === 'telemetry/control-tower') {
     const authUser = getAuthenticatedUser(req);
-    const isAuthenticated = Boolean(authUser);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to access live telemetry control tower.' },
+        { status: 401 }
+      );
+    }
+    const isAuthenticated = true;
     const carrierFilter = req.nextUrl.searchParams.get('carrier_slug')?.trim().toLowerCase() || '';
     const shipperFilter = req.nextUrl.searchParams.get('shipper_slug')?.trim().toLowerCase() || '';
     const statusFilter = req.nextUrl.searchParams.get('status')?.trim().toUpperCase() || '';
@@ -575,11 +1265,26 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const maskDriverForGuest = (rawDriver: string) =>
       isAuthenticated ? rawDriver : rawDriver.replace(/\(\+[\d\s-]+\)/g, '(Verified Driver)');
 
+    const isGlobalControl = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const myControlSlug = (authUser.tenant_slug || '').toLowerCase();
     const units = store.trucks
-      .filter((tr) => !tr.deleted && !tr.archived)
+      .filter((tr) => !isSampleDemoTruck(tr) && !tr.deleted && !tr.archived)
+      .filter((tr) => {
+        if (isGlobalControl) return true;
+        if ((tr.carrier_slug || '').toLowerCase() === myControlSlug) return true;
+        const linked = store.shipments.find(
+          (sh) =>
+            !isSampleDemoShipment(sh) &&
+            !activeTerminalStatuses.has(sh.status) &&
+            (sh.assignedTruckId === tr.id ||
+              (tr.assignedShipmentRef && sh.ref === tr.assignedShipmentRef))
+        );
+        return Boolean(linked && (linked.shipperSlug || '').toLowerCase() === myControlSlug);
+      })
       .map((tr) => {
         const linkedShipment = store.shipments.find(
           (sh) =>
+            !isSampleDemoShipment(sh) &&
             !activeTerminalStatuses.has(sh.status) &&
             (sh.assignedTruckId === tr.id ||
               (tr.assignedShipmentRef && sh.ref === tr.assignedShipmentRef))
@@ -786,6 +1491,13 @@ export async function GET(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'accounting/journals') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to inspect accounting journals.' },
+        { status: 401 }
+      );
+    }
     const totalDebitCents = store.journalEntries.reduce((acc, je) => acc + je.totalDebitCents, 0);
     const totalCreditCents = store.journalEntries.reduce((acc, je) => acc + je.totalCreditCents, 0);
     return NextResponse.json({
@@ -831,14 +1543,60 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  if (route === 'search/omni') {
+  if (route === 'fleet/claim-lookup') {
     const sp = req.nextUrl.searchParams;
-    const q = (sp.get('q') || '').trim().toLowerCase();
+    const rawPlate = (sp.get('plate') || sp.get('q') || '').trim();
+    const rawId = (sp.get('truck_id') || '').trim();
+    const plateKey = normalizePlateKey(rawPlate);
+    if (!plateKey && !rawId) {
+      return NextResponse.json(
+        { found: false, detail: 'Provide a plate number or truck_id to look up.' },
+        { status: 400 }
+      );
+    }
+    const truck = store.trucks.find((tr) => {
+      if (isSampleDemoTruck(tr)) return false;
+      if (rawId && (tr.id === rawId || tr.slug === rawId)) return true;
+      if (!plateKey) return false;
+      const trKey = normalizePlateKey(tr.plate);
+      return trKey === plateKey || trKey.includes(plateKey) || normalizeSlug(tr.slug) === normalizeSlug(rawPlate);
+    });
+    if (!truck) {
+      return NextResponse.json({ found: false }, { status: 200 });
+    }
+    const isUnclaimed =
+      truck.unclaimedLegacy === true ||
+      (!truck.claimedAt && SEEDED_PLACEHOLDER_TENANT_SLUGS.has((truck.carrier_slug || '').toLowerCase()));
+    return NextResponse.json({
+      found: true,
+      truckId: truck.id,
+      slug: truck.slug,
+      plate: truck.plate,
+      model: truck.model,
+      type: truck.type,
+      status: truck.status,
+      isSampleDemo: false,
+      unclaimedLegacy: isUnclaimed,
+      alreadyClaimed: !isUnclaimed,
+      carrierNameEn: truck.carrier_name_en || '',
+      carrierNameAr: truck.carrier_name_ar || '',
+    });
+  }
+
+  if (route === 'search/omni' || route === 'search/multi') {
+    const sp = req.nextUrl.searchParams;
+    const q = (sp.get('q') || '').trim();
     const hubCode = (sp.get('hub_code') || '').trim().toUpperCase();
     const countryParam = (sp.get('country') || 'ALL').trim().toUpperCase();
     const categoryParam = (sp.get('hub_category') || sp.get('category') || 'ALL').trim().toUpperCase();
-    const radiusKm = Number(sp.get('radius_km') || '650') || 650;
-    const centerHub = findHubByCode(hubCode) || findHubByCode('YE-ADE') || REGIONAL_HUBS[0];
+    const radiusKm = Number(sp.get('radius_km') || '5000') || 5000;
+    const entityParam = (sp.get('entity') || 'all').trim().toLowerCase();
+    const pricingMode = (sp.get('pricing_mode') || 'ALL').trim().toUpperCase();
+    const currencyParam = (sp.get('currency') || 'ALL').trim().toUpperCase();
+    const equipmentParam = (sp.get('equipment') || 'ALL').trim().toUpperCase();
+    const capabilityParam = (sp.get('capability') || 'ALL').trim().toLowerCase();
+    const sortParam = (sp.get('sort') || 'relevance').trim().toLowerCase();
+    const realOnly = sp.get('real_only') === '1' || sp.get('real_only') === 'true';
 
     const validCountries = new Set(['YE', 'SA', 'AE', 'OM', 'KW', 'QA', 'BH']);
     const validCategories = new Set([
@@ -849,82 +1607,38 @@ export async function GET(req: NextRequest, context: RouteContext) {
       'GOVERNORATE_CAPITAL',
       'COMMERCIAL_HUB',
     ]);
-    const countryFilter = validCountries.has(countryParam) ? (countryParam as GccYemenCountryIso2) : 'ALL';
-    const categoryFilter = validCategories.has(categoryParam) ? (categoryParam as HubCategory) : 'ALL';
+    const validEntities = new Set(['all', 'trucks', 'shipments', 'organizations', 'portals', 'corridors']);
+    const validCapabilities = new Set([
+      'ALL',
+      'standby_24h',
+      'sanad_fees',
+      'ngo_5_trucks',
+      'gcc_approved',
+      'unclaimed_legacy',
+    ]);
+    const validSorts = new Set(['relevance', 'rate_asc', 'rate_desc', 'weight_desc']);
 
-    const hubs = searchGeoHubs(q, {
-      country: countryFilter,
-      category: categoryFilter,
+    const authUser = getAuthenticatedUser(req);
+    const result = runMultiEntitySearch({
+      q,
+      entity: (validEntities.has(entityParam) ? entityParam : 'all') as MultiEntityScope,
+      hubCode: hubCode || undefined,
+      country: validCountries.has(countryParam) ? (countryParam as GccYemenCountryIso2) : 'ALL',
+      hubCategory: validCategories.has(categoryParam) ? (categoryParam as HubCategory) : 'ALL',
+      radiusKm,
+      equipment: equipmentParam,
+      pricingMode,
+      currency: currencyParam,
+      capability: (validCapabilities.has(capabilityParam) ? capabilityParam : 'ALL') as SearchCapabilityFilter,
+      realOnly,
+      sort: (validSorts.has(sortParam) ? sortParam : 'relevance') as SearchSortOption,
+      authenticated: Boolean(authUser),
+      trucks: store.trucks,
+      shipments: store.shipments,
+      tenants: store.tenants,
     });
 
-    const trucks = store.trucks
-      .map((tr) => {
-        const dist = Number(
-          haversineKm(centerHub.latitude, centerHub.longitude, tr.latitude, tr.longitude).toFixed(1)
-        );
-        return {
-          vehicle_id: tr.id,
-          slug: tr.slug,
-          plate_number: tr.plate,
-          make_model: tr.model,
-          truck_type: tr.type,
-          availability_status: tr.status,
-          latitude: tr.latitude,
-          longitude: tr.longitude,
-          distance_km: dist,
-          daily_rental_rate_cents: tr.rate,
-          driver_name: tr.driver,
-          city_en: tr.city_en,
-          city_ar: tr.city_ar,
-        };
-      })
-      .filter((tr) => {
-        const matchesQuery =
-          !q ||
-          tr.plate_number.toLowerCase().includes(q) ||
-          tr.make_model.toLowerCase().includes(q) ||
-          tr.truck_type.toLowerCase().includes(q) ||
-          tr.driver_name.toLowerCase().includes(q) ||
-          (tr.city_en || '').toLowerCase().includes(q) ||
-          (tr.city_ar || '').includes(q);
-        const matchesCountry =
-          countryFilter === 'ALL' ||
-          (countryFilter === 'YE'
-            ? tr.latitude < 19.2 && tr.longitude < 54.5
-            : tr.distance_km <= Math.max(radiusKm, 1200));
-        return matchesQuery && matchesCountry && tr.distance_km <= radiusKm;
-      });
-
-    const shipments = store.shipments.filter((sh) => {
-      const origin = findHubByCode(sh.originHubCode);
-      const dest = findHubByCode(sh.destinationHubCode);
-      const matchesCountry =
-        countryFilter === 'ALL' ||
-        origin?.country_iso2 === countryFilter ||
-        dest?.country_iso2 === countryFilter;
-      const matchesCategory =
-        categoryFilter === 'ALL' ||
-        origin?.hub_category === categoryFilter ||
-        dest?.hub_category === categoryFilter;
-      const matchesHub =
-        !hubCode || sh.originHubCode === hubCode || sh.destinationHubCode === hubCode;
-      const matchesQuery =
-        !q ||
-        sh.ref.toLowerCase().includes(q) ||
-        sh.titleEn.toLowerCase().includes(q) ||
-        sh.titleAr.includes(q) ||
-        sh.route.toLowerCase().includes(q);
-      return matchesCountry && matchesCategory && matchesHub && matchesQuery;
-    });
-
-    return NextResponse.json({
-      query: q,
-      center_hub: centerHub,
-      total_hubs: hubs.length,
-      trucks,
-      hubs,
-      shipments,
-    });
+    return NextResponse.json(result);
   }
 
   if (route === 'enterprise/tenant-config') {
@@ -1065,8 +1779,288 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
   }
 
+  // Authenticated Tenant KYB Legal / Official Document Upload (multipart/form-data OR JSON)
+  if (route === 'tenant-portal/kyb/document') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const contentType = (req.headers.get('content-type') || '').toLowerCase();
+    let docType = '';
+    let docNumber = '';
+    let issuingAuthority = '';
+    let issueDate = '';
+    let expiryDate = '';
+    let fileUrl = '';
+    let fileName = '';
+    let explicitSlug = '';
+    try {
+      if (contentType.includes('multipart/form-data')) {
+        const fd = await req.formData();
+        explicitSlug = String(fd.get('tenant_slug') || '').trim();
+        docType = String(fd.get('doc_type') || '').trim().toUpperCase();
+        docNumber = String(fd.get('document_number') || '').trim();
+        issuingAuthority = String(fd.get('issuing_authority') || '').trim();
+        issueDate = String(fd.get('issue_date') || '').trim();
+        expiryDate = String(fd.get('expiry_date') || '').trim();
+        const fileEntry = fd.get('file') ?? fd.get('document');
+        if (fileEntry && typeof fileEntry !== 'string') {
+          const buf = Buffer.from(await fileEntry.arrayBuffer());
+          const saved = saveValidatedTruckMedia(buf, fileEntry.type || '');
+          if (!saved.ok) {
+            return NextResponse.json({ detail: saved.detail }, { status: 400 });
+          }
+          fileUrl = `/api/v2/media/trucks/${saved.fileName}`;
+          fileName = fileEntry.name || saved.fileName;
+        }
+      } else {
+        const jsonBody = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        explicitSlug = String(jsonBody.tenant_slug || '').trim();
+        docType = String(jsonBody.doc_type || '').trim().toUpperCase();
+        docNumber = String(jsonBody.document_number || '').trim();
+        issuingAuthority = String(jsonBody.issuing_authority || '').trim();
+        issueDate = String(jsonBody.issue_date || '').trim();
+        expiryDate = String(jsonBody.expiry_date || '').trim();
+        fileUrl = String(jsonBody.file_url || '').trim();
+        fileName = String(jsonBody.file_name || '').trim();
+      }
+    } catch {
+      return NextResponse.json({ detail: 'Invalid KYB document payload.' }, { status: 400 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug: explicitSlug || req.headers.get('x-tenant-slug') || authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant KYB modification forbidden.' }, { status: 403 });
+    }
+    if (!docType || !docNumber) {
+      return NextResponse.json({ detail: 'Document type and license/certificate number are required.' }, { status: 400 });
+    }
+    const docId = newSqliteUuid();
+    const ok = await pgWriteTenantEntity(resolved.tenant.slug, 'kyb_document', {
+      id: docId,
+      doc_type: docType,
+      document_number: docNumber,
+      issuing_authority: issuingAuthority || 'Official Authority',
+      issue_date: issueDate || undefined,
+      expiry_date: expiryDate || undefined,
+      file_url: fileUrl,
+      file_name: fileName || undefined,
+    });
+    const refreshed = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    return NextResponse.json(
+      {
+        ok,
+        document_id: docId,
+        file_url: fileUrl,
+        kyb_dossier: refreshed?.kyb_dossier || null,
+      },
+      { status: 201 }
+    );
+  }
+
+  // Authenticated Tenant Organization Logo Upload (multipart/form-data)
+  if (route === 'tenant-portal/logo') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    try {
+      const formData = await req.formData();
+      const file = formData.get('file') ?? formData.get('logo');
+      const formSlug = String(formData.get('tenant_slug') || '').trim();
+      const resolved = await resolveTenantContextAsync({
+        host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+        customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+        subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+        explicitSlug: formSlug || req.headers.get('x-tenant-slug') || authUser.tenant_slug,
+      });
+      if (!resolved.tenant) {
+        return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      }
+      const isAllowed =
+        authUser.role === 'SUPER_ADMIN' ||
+        authUser.role === 'PLATFORM_OPS' ||
+        authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+      if (!isAllowed) {
+        return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+      }
+      if (!file || typeof file === 'string') {
+        return NextResponse.json({ detail: 'No logo file attached.' }, { status: 400 });
+      }
+      const saved = saveValidatedAvatar(Buffer.from(await file.arrayBuffer()), file.type || '');
+      if (!saved.ok) {
+        return NextResponse.json({ detail: saved.detail }, { status: 400 });
+      }
+      const logoUrl = `/api/v2/media/avatars/${saved.fileName}`;
+      await pgWriteTenantEntity(resolved.tenant.slug, 'tenant_profile', { logo_url: logoUrl });
+      const memTenant = store.tenants.find(
+        (tn) => normalizeSlug(tn.slug) === normalizeSlug(resolved.tenant!.slug)
+      );
+      if (memTenant) {
+        memTenant.branding = { ...(memTenant.branding || { primary_color: '#d97706', accent_color: '#10b981', logo_initials: memTenant.name_en.slice(0, 2).toUpperCase() }), logo_url: logoUrl };
+      }
+      return NextResponse.json({ ok: true, logo_url: logoUrl, tenant_slug: resolved.tenant.slug });
+    } catch {
+      return NextResponse.json({ detail: 'Invalid logo upload payload.' }, { status: 400 });
+    }
+  }
+
+  // Authenticated Truck Photo / Compliance Document Upload (multipart/form-data OR JSON base64)
+  if (path[0] === 'fleet' && path[1] === 'units' && path[2] && path[3] === 'media' && path.length === 4) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to upload truck media.' }, { status: 401 });
+    }
+    const truck = store.trucks.find((tr) => tr.id === path[2] || tr.slug === path[2]);
+    if (!truck) {
+      return NextResponse.json({ detail: 'Truck unit not found.' }, { status: 404 });
+    }
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        { error: 'SAMPLE_LISTING_READ_ONLY', detail: 'Sample showcase trucks cannot be modified.' },
+        { status: 400 }
+      );
+    }
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const isOwner =
+      (truck.carrier_slug || '').toLowerCase() === (authUser.tenant_slug || '').toLowerCase();
+    if (!isAdmin && !isOwner) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the truck owner or platform admin can manage truck media.' },
+        { status: 403 }
+      );
+    }
+
+    const validMediaCats: TruckMediaCategory[] = [
+      'PHOTO',
+      'PLATE',
+      'DOCUMENT',
+      'INSURANCE',
+      'REGISTRATION',
+    ];
+    let fileBuffer: Buffer | null = null;
+    let declaredMime = '';
+    let rawCat = 'PHOTO';
+    let label = '';
+    let isPrimary = false;
+
+    const contentType = (req.headers.get('content-type') || '').toLowerCase();
+    try {
+      if (contentType.includes('multipart/form-data')) {
+        const formData = await req.formData();
+        const fileEntry = formData.get('file') ?? formData.get('photo');
+        if (!fileEntry || typeof fileEntry === 'string') {
+          return NextResponse.json({ detail: 'No media file attached.' }, { status: 400 });
+        }
+        fileBuffer = Buffer.from(await fileEntry.arrayBuffer());
+        declaredMime = fileEntry.type || '';
+        rawCat = String(formData.get('category') || 'PHOTO').toUpperCase();
+        label = String(formData.get('label') || fileEntry.name || '').trim().slice(0, 120);
+        const rawPrimary = String(formData.get('is_primary') || '').toLowerCase();
+        isPrimary = rawPrimary === 'true' || rawPrimary === '1';
+      } else {
+        const jsonBody = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+        const rawData = String(jsonBody.data_url || jsonBody.base64 || '').trim();
+        if (!rawData) {
+          return NextResponse.json(
+            { detail: 'Expected multipart file or JSON data_url/base64 payload.' },
+            { status: 400 }
+          );
+        }
+        const dataUrlMatch = /^data:([^;]+);base64,(.+)$/i.exec(rawData);
+        if (dataUrlMatch) {
+          declaredMime = dataUrlMatch[1];
+          fileBuffer = Buffer.from(dataUrlMatch[2], 'base64');
+        } else {
+          declaredMime = String(jsonBody.mime_type || '');
+          fileBuffer = Buffer.from(rawData, 'base64');
+        }
+        rawCat = String(jsonBody.category || 'PHOTO').toUpperCase();
+        label = String(jsonBody.label || jsonBody.file_name || '').trim().slice(0, 120);
+        isPrimary = Boolean(jsonBody.is_primary);
+      }
+    } catch {
+      return NextResponse.json({ detail: 'Failed to parse truck media upload.' }, { status: 400 });
+    }
+
+    if (!fileBuffer || fileBuffer.length === 0) {
+      return NextResponse.json({ detail: 'Empty truck media payload.' }, { status: 400 });
+    }
+
+    const saved = saveValidatedTruckMedia(fileBuffer, declaredMime);
+    if (!saved.ok) {
+      return NextResponse.json({ detail: saved.detail }, { status: 400 });
+    }
+
+    const category: TruckMediaCategory = validMediaCats.includes(rawCat as TruckMediaCategory)
+      ? (rawCat as TruckMediaCategory)
+      : 'PHOTO';
+    const isImage = saved.mimeType.startsWith('image/');
+    const existingRich: TruckRichProfile = { ...(truck.richProfile || {}) };
+    const existingMedia: TruckMediaItem[] = Array.isArray(existingRich.media)
+      ? [...existingRich.media]
+      : [];
+    const shouldBePrimary =
+      isImage && (isPrimary || !existingRich.primary_photo_url);
+
+    if (shouldBePrimary) {
+      for (const m of existingMedia) {
+        m.isPrimary = false;
+      }
+    }
+
+    const newItem: TruckMediaItem = {
+      id: `tm_${crypto.randomBytes(8).toString('hex')}`,
+      url: saved.fileUrl,
+      category,
+      label: label || (category === 'PHOTO' ? 'Truck Photo' : category),
+      fileName: saved.fileName,
+      mimeType: saved.mimeType,
+      sizeBytes: saved.sizeBytes,
+      uploadedAt: new Date().toISOString(),
+      isPrimary: shouldBePrimary,
+    };
+    existingMedia.unshift(newItem);
+
+    const photoUrls = existingMedia
+      .filter((m) => m.mimeType.startsWith('image/'))
+      .map((m) => m.url);
+    const primaryPhotoUrl = shouldBePrimary
+      ? saved.fileUrl
+      : existingRich.primary_photo_url || photoUrls[0];
+
+    const nextRich: TruckRichProfile = {
+      ...existingRich,
+      media: existingMedia,
+      photo_urls: photoUrls,
+      primary_photo_url: primaryPhotoUrl,
+    };
+    truck.richProfile = nextRich;
+    if (primaryPhotoUrl) {
+      truck.imageUrl = primaryPhotoUrl;
+    }
+
+    persistTruckProfileOverride(truck.id, { richProfile: nextRich });
+    return NextResponse.json({ media_item: newItem, truck }, { status: 201 });
+  }
+
   // Multipart eBOL / ePOD document & digital signature upload handler (before JSON parsing)
   if (path[0] === 'shipments' && path[1] && path[2] === 'documents') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to upload shipment documents.' }, { status: 401 });
+    }
     const shipment = findShipmentByAnyIdentifier(path[1]);
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
@@ -1084,6 +2078,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       const validCats: DocumentCategory[] = [
         'EBOL',
         'EPOD',
+        'DELIVERY_NOTE',
+        'SIGNED_WAYBILL',
+        'OFFICIAL_VOUCHER_SANAD',
         'SEAL_PHOTO',
         'LOADING_PHOTO',
         'UNLOADING_PHOTO',
@@ -1151,6 +2148,41 @@ export async function POST(req: NextRequest, context: RouteContext) {
       };
       store.documents.unshift(doc);
 
+      if (category === 'DELIVERY_NOTE' || category === 'EPOD' || category === 'SIGNED_WAYBILL') {
+        const curBundle = shipment.proofBundle || { isComplete: false };
+        const patch: Partial<ShipmentProofBundle> = { ...curBundle };
+        if (category === 'DELIVERY_NOTE') {
+          patch.deliveryNoteUrl = primaryUrl;
+          patch.deliveryNoteRef = notes || primaryFileName;
+        } else if (category === 'EPOD') {
+          patch.epodUrl = primaryUrl;
+          patch.epodRef = notes || primaryFileName;
+          if (signerName) patch.epodSignerName = signerName;
+        } else if (category === 'SIGNED_WAYBILL') {
+          patch.signedWaybillUrl = primaryUrl;
+          patch.signedWaybillRef = notes || primaryFileName;
+        }
+        shipment.proofBundle = evaluateProofBundle(patch);
+        await pgWriteTenantEntity(shipment.shipperSlug || actor.tenantSlug || 'trucker-ye', 'shipment', {
+          id: shipment.id,
+          reference_code: shipment.ref,
+          title_en: shipment.titleEn,
+          title_ar: shipment.titleAr,
+          origin_hub_code: shipment.originHubCode || 'YE-HOD',
+          destination_hub_code: shipment.destinationHubCode || 'YE-SAH',
+          cargo_weight_kg: shipment.cargoWeightKg || 20000,
+          weight_mt: shipment.weightMt,
+          volume_cbm: shipment.volumeCbm || 24,
+          pallet_count: shipment.palletCount,
+          target_rate_cents: shipment.rate,
+          pricing_mode: shipment.pricingProfile?.pricing_mode || 'PER_LOAD',
+          pricing_profile: shipment.pricingProfile || {},
+          official_vouchers: shipment.officialVouchers || [],
+          standby_logs: shipment.standbyLogs || [],
+          proof_bundle: shipment.proofBundle,
+        });
+      }
+
       recordAuditEvent({
         shipmentId: shipment.id,
         eventType: 'DOCUMENT_UPLOADED',
@@ -1162,19 +2194,29 @@ export async function POST(req: NextRequest, context: RouteContext) {
       });
 
       dispatchPlatformNotification({
+        recipientTenantSlug: shipment.shipperSlug || shipment.assignedCarrierSlug,
         recipientRoleScope: 'ALL',
+        idempotencyKey: `doc-upload:${shipment.id}:${category}:${primaryFileName}`,
         category: 'EPOD_SIGNED',
         priority: category === 'EPOD' || category === 'DAMAGE_CLAIM' ? 'HIGH' : 'NORMAL',
         titleEn: `${category.replace('_', ' ')} Uploaded — ${shipment.ref}`,
         titleAr: `تم رفع مستند ${category.replace('_', ' ')} — ${shipment.ref}`,
         bodyEn: `${actor.name} attached ${primaryFileName}${signerName ? ` (signed by ${signerName})` : ''}.`,
         bodyAr: `أرفق ${actor.name} المستند ${primaryFileName}${signerName ? ` (بتوقيع ${signerName})` : ''}.`,
-        deepLink: `/shipments/${shipment.id}`,
+        deepLink: `/shipments/${shipment.id}?section=vault#operation-comms-hub`,
         operationId: shipment.id,
+        source: {
+          href: `/shipments/${shipment.id}?section=vault#operation-comms-hub`,
+          portal: 'shipments',
+          section: 'vault',
+          entityType: 'SHIPMENT_DOCUMENT',
+          entityId: shipment.id,
+          operationId: shipment.id,
+          labelEn: `Media Vault · ${shipment.ref}`,
+          labelAr: `خزنة المستندات · ${shipment.ref}`,
+        },
         channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
         whatsappPhone: shipment.contactPhone,
-        emailTo: 'ops@al-saeed-overland.ye',
-        emailTemplate: 'MILESTONE_GEOFENCE_EPOD',
       });
 
       return NextResponse.json(
@@ -1226,7 +2268,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // ==========================================================================
   // PHASE 5: Role-Enforced Multi-Tier Admin Mutations & 2FA-Gated Controls
   // ==========================================================================
-  if (path[0] === 'admin') {
+  if (path[0] === 'admin' && path[1] !== 'kyb') {
     return withIdempotency(handleAdminPost(req, path, body));
   }
 
@@ -1267,25 +2309,664 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   // ==========================================================================
+  // End-to-End Customs Clearance & Licensed CUSTOMS_BROKER Mutations
+  // ==========================================================================
+  if (path[0] === 'customs') {
+    return withIdempotency(handleCustomsPost(req, path, body));
+  }
+
+  // ==========================================================================
+  // End-to-End Supply Chain & Procurement Mutations
+  // ==========================================================================
+  if (path[0] === 'procurement') {
+    return withIdempotency(handleProcurementPost(req, path, body));
+  }
+
+  // ==========================================================================
+  // End-to-End Tendering Portal & UN/NGO Tendering Control Panel Mutations
+  // ==========================================================================
+  if (path[0] === 'tenders') {
+    return withIdempotency(handleTendersPost(req, path, body));
+  }
+
+  // ==========================================================================
   // Monetization (Plans/Checkout), Home CMS & Session Watchdog Security
   // ==========================================================================
   if (path[0] === 'platform') {
     return withIdempotency(handlePlatformJsonPost(req, path, body));
   }
 
+  if (route === 'tenant-portal/client-request') {
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        req.nextUrl.searchParams.get('slug'),
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Organization not found.' }, { status: 404 });
+    }
+    const clientName = String(body.client_name || '').trim();
+    const clientPhone = String(body.client_phone || '').trim();
+    const origin = String(body.origin || '').trim();
+    const destination = String(body.destination || '').trim();
+    const cargoDescription = String(body.cargo_description || '').trim();
+    if (clientName.length < 2 || clientPhone.length < 7 || !origin || !destination) {
+      return NextResponse.json(
+        { detail: 'Client name, phone/WhatsApp, origin, and destination are required.' },
+        { status: 400 }
+      );
+    }
+    const slugPrefix = resolved.tenant.slug.replace(/[^a-z0-9]/gi, '').slice(0, 4).toUpperCase() || 'TRK';
+    const refCode = `REQ-${slugPrefix}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const weightTons = String(body.weight_tons || '10').trim();
+    const notes = [
+      `Route: ${origin} -> ${destination}`,
+      cargoDescription ? `Cargo: ${cargoDescription}` : '',
+      body.notes ? `Notes: ${String(body.notes).trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
+    const saved = await pgWriteTenantEntity(resolved.tenant.slug, 'client_request', {
+      reference_code: refCode,
+      client_company: String(body.client_company || clientName).trim(),
+      client_name: clientName,
+      client_email: String(body.client_email || '').trim() || `client@${resolved.tenant.slug}.trucker-ye.online`,
+      client_phone: clientPhone,
+      volume: `${weightTons} MT`,
+      notes,
+    });
+    return NextResponse.json(
+      {
+        ok: true,
+        persisted_isolated: saved,
+        reference_code: refCode,
+        tenant_slug: resolved.tenant.slug,
+        status: 'NEW',
+      },
+      { status: 201 }
+    );
+  }
+
+  if (route === 'tenant-portal/marketplace-publish') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const plate = String(body.plate || body.plate_number || '').trim().toUpperCase();
+    const truckId = String(body.truck_id || '').trim();
+    const isPublicListed = Boolean(body.is_public_listed);
+    if (!plate && !truckId) {
+      return NextResponse.json({ detail: 'truck_id or plate is required.' }, { status: 400 });
+    }
+    const updated = await pgWriteTenantEntity(resolved.tenant.slug, 'truck_publish', {
+      truck_id: truckId || undefined,
+      plate,
+      is_public_listed: isPublicListed,
+    });
+    return NextResponse.json({
+      ok: true,
+      updated,
+      tenant_slug: resolved.tenant.slug,
+      plate,
+      truck_id: truckId || null,
+      is_public_listed: isPublicListed,
+    });
+  }
+
+  if (route === 'tenant-portal/quota') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    const targetSlug = resolved.tenant?.slug || authUser.tenant_slug;
+    if (!targetSlug) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === targetSlug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Forbidden: Cross-tenant access blocked.' }, { status: 403 });
+    }
+    const quota = resolveTenantTruckQuota(targetSlug);
+    const activeCount = countTenantActiveTrucks(store, targetSlug);
+    return NextResponse.json({
+      tenant_slug: targetSlug,
+      tier_code: quota.tierCode,
+      tier_name_en: quota.tierNameEn,
+      tier_name_ar: quota.tierNameAr,
+      is_free_tier: quota.isFreeTier,
+      active_trucks_count: activeCount,
+      max_active_trucks: quota.maxActiveTrucks,
+      limit_reached: quota.maxActiveTrucks !== -1 && activeCount >= quota.maxActiveTrucks,
+      upgrade_url: quota.upgradeUrl,
+    });
+  }
+
+  if (route === 'tenant-portal/kyb') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        req.nextUrl.searchParams.get('slug') ||
+        req.nextUrl.searchParams.get('tenant_slug') ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Forbidden: Cross-tenant access blocked.' }, { status: 403 });
+    }
+    const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    const kybStatus = iso?.kyb_status || resolved.tenant.kyb_status || (resolved.tenant.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT');
+    return NextResponse.json({
+      tenant_slug: resolved.tenant.slug,
+      tenant_type: resolved.tenant.tenant_type,
+      kyc_verified: Boolean(iso?.kyc_verified ?? resolved.tenant.kyc_verified),
+      kyb_status: kybStatus,
+      kyb_dossier: iso?.kyb_dossier || resolved.tenant.kyb_dossier || { kyb_status: kybStatus, documents: [] },
+      checklist: getKybDocumentChecklist(resolved.tenant.tenant_type),
+    });
+  }
+
+  if (route === 'admin/kyb/queue') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    if (authUser.role !== 'SUPER_ADMIN' && authUser.role !== 'PLATFORM_OPS') {
+      return NextResponse.json({ detail: 'Platform Admin privileges required.' }, { status: 403 });
+    }
+    const items = await pgFetchKybQueue();
+    return NextResponse.json({ items });
+  }
+
+  if (route === 'tenant-portal/users') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant user creation forbidden.' }, { status: 403 });
+    }
+    const email = String(body.email || '').trim().toLowerCase();
+    const phone = String(body.phone || '').trim();
+    const password = String(body.password || '');
+    const fullNameAr = String(body.full_name_ar || body.full_name_en || '').trim();
+    const fullNameEn = String(body.full_name_en || fullNameAr).trim();
+    const role = String(body.role || 'DRIVER').trim().toUpperCase();
+    const allowedRoles = new Set([
+      'CARRIER_ADMIN',
+      'DISPATCHER',
+      'DRIVER',
+      'ACCOUNTANT',
+      'SHIPPER_ADMIN',
+      'BROKER_AGENT',
+      'WAREHOUSE_MANAGER',
+      'CUSTOMS_BROKER',
+      'NGO_ADMIN',
+      'NGO_LOGISTICS_OFFICER',
+    ]);
+    if (!email.includes('@') || phone.length < 7 || password.length < 8 || fullNameAr.length < 2) {
+      return NextResponse.json(
+        { detail: 'Valid name, email, phone (+967...), and password (min 8 chars) are required.' },
+        { status: 400 }
+      );
+    }
+    const safeRole = allowedRoles.has(role) ? role : 'DRIVER';
+    const newUid = newSqliteUuid();
+    const saved = await pgWriteTenantEntity(resolved.tenant.slug, 'user', {
+      id: newUid,
+      email,
+      phone,
+      password_hash: hashPasswordScrypt(password),
+      full_name_en: fullNameEn,
+      full_name_ar: fullNameAr,
+      role: safeRole,
+      is_active: true,
+      assigned_truck_plate: String(body.assigned_truck_plate || '').trim().toUpperCase() || undefined,
+      assigned_truck_id: String(body.assigned_truck_id || '').trim() || undefined,
+    });
+    if (!saved) {
+      return NextResponse.json({ detail: 'Could not save tenant user to PostgreSQL (duplicate email/phone?).' }, { status: 409 });
+    }
+    return NextResponse.json(
+      {
+        ok: true,
+        user: {
+          id: newUid,
+          email,
+          phone,
+          full_name_en: fullNameEn,
+          full_name_ar: fullNameAr,
+          role: safeRole,
+          is_active: true,
+          assigned_truck_plate: String(body.assigned_truck_plate || '').trim().toUpperCase() || null,
+        },
+      },
+      { status: 201 }
+    );
+  }
+
+  if (route === 'tenant-portal/users/update') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const userId = String(body.user_id || body.id || '').trim();
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!userId && !email) {
+      return NextResponse.json({ detail: 'user_id or email is required.' }, { status: 400 });
+    }
+    const newPassword = String(body.new_password || '');
+    if (newPassword && newPassword.length < 8) {
+      return NextResponse.json({ detail: 'New password must be at least 8 characters.' }, { status: 400 });
+    }
+    const updated = await pgWriteTenantEntity(resolved.tenant.slug, 'user', {
+      id: userId || undefined,
+      email: email || undefined,
+      phone: typeof body.phone === 'string' && body.phone.trim() ? body.phone.trim() : undefined,
+      full_name_en: typeof body.full_name_en === 'string' ? body.full_name_en.trim() : undefined,
+      full_name_ar: typeof body.full_name_ar === 'string' ? body.full_name_ar.trim() : undefined,
+      role: typeof body.role === 'string' ? body.role.trim().toUpperCase() : undefined,
+      is_active: typeof body.is_active === 'boolean' ? body.is_active : undefined,
+      password_hash: newPassword ? hashPasswordScrypt(newPassword) : undefined,
+      assigned_truck_id: typeof body.assigned_truck_id === 'string' ? body.assigned_truck_id.trim() : undefined,
+      assigned_truck_plate: typeof body.assigned_truck_plate === 'string' ? body.assigned_truck_plate.trim().toUpperCase() : undefined,
+    });
+    return NextResponse.json({ ok: updated, tenant_slug: resolved.tenant.slug });
+  }
+
+  if (route === 'tenant-portal/users/delete') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const targetId = String(body.user_id || body.id || '').trim();
+    const targetEmail = String(body.email || '').trim().toLowerCase();
+    if (
+      (targetId && targetId.replace(/-/g, '') === authUser.id.replace(/-/g, '')) ||
+      (targetEmail && targetEmail === authUser.email.toLowerCase())
+    ) {
+      return NextResponse.json({ detail: 'You cannot delete your own active admin account.' }, { status: 400 });
+    }
+    const deleted = await pgWriteTenantEntity(resolved.tenant.slug, 'user_delete', {
+      user_id: targetId || undefined,
+      email: targetEmail || undefined,
+    });
+    return NextResponse.json({ ok: deleted, deleted });
+  }
+
+  if (route === 'tenant-portal/organization') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const payload: Record<string, unknown> = {
+      name_en: typeof body.name_en === 'string' ? body.name_en.trim() : undefined,
+      name_ar: typeof body.name_ar === 'string' ? body.name_ar.trim() : undefined,
+      tagline_en: typeof body.tagline_en === 'string' ? body.tagline_en.trim() : undefined,
+      tagline_ar: typeof body.tagline_ar === 'string' ? body.tagline_ar.trim() : undefined,
+      contact_phone: typeof body.contact_phone === 'string' ? body.contact_phone.trim() : undefined,
+      whatsapp_phone: typeof body.whatsapp_phone === 'string' ? body.whatsapp_phone.trim() : undefined,
+      contact_email: typeof body.contact_email === 'string' ? body.contact_email.trim() : undefined,
+      primary_color: typeof body.primary_color === 'string' ? body.primary_color.trim() : undefined,
+      accent_color: typeof body.accent_color === 'string' ? body.accent_color.trim() : undefined,
+      logo_url: typeof body.logo_url === 'string' ? body.logo_url.trim() : undefined,
+      corridors_en: Array.isArray(body.corridors_en) ? body.corridors_en : undefined,
+      corridors_ar: Array.isArray(body.corridors_ar) ? body.corridors_ar : undefined,
+    };
+    const saved = await pgWriteTenantEntity(resolved.tenant.slug, 'tenant_profile', payload);
+    const memTenant = store.tenants.find(
+      (tn) => normalizeSlug(tn.slug) === normalizeSlug(resolved.tenant!.slug)
+    );
+    if (memTenant) {
+      if (typeof payload.name_en === 'string' && payload.name_en) memTenant.name_en = payload.name_en;
+      if (typeof payload.name_ar === 'string' && payload.name_ar) memTenant.name_ar = payload.name_ar;
+      if (typeof payload.whatsapp_phone === 'string' && payload.whatsapp_phone) memTenant.contact_phone = payload.whatsapp_phone;
+      if (typeof payload.contact_email === 'string' && payload.contact_email) memTenant.contact_email = payload.contact_email;
+    }
+    return NextResponse.json({ ok: saved, tenant_slug: resolved.tenant.slug });
+  }
+
+  if (route === 'tenant-portal/client-request/action') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const refCode = String(body.reference_code || '').trim().toUpperCase();
+    const statusNext = String(body.status || 'QUOTED').trim().toUpperCase();
+    if (!refCode) {
+      return NextResponse.json({ detail: 'reference_code is required.' }, { status: 400 });
+    }
+    const saved = await pgWriteTenantEntity(resolved.tenant.slug, 'client_request_action', {
+      reference_code: refCode,
+      status: statusNext,
+      action_note: String(body.action_note || '').trim(),
+    });
+    return NextResponse.json({ ok: saved, reference_code: refCode, status: statusNext });
+  }
+
+  if (route === 'tenant-portal/shipment-epod') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const refCode = String(body.reference_code || '').trim().toUpperCase();
+    if (!refCode) {
+      return NextResponse.json({ detail: 'reference_code is required.' }, { status: 400 });
+    }
+    const saved = await pgWriteTenantEntity(resolved.tenant.slug, 'shipment_epod', {
+      reference_code: refCode,
+      status: typeof body.status === 'string' ? body.status.trim().toUpperCase() : undefined,
+      epod_note: typeof body.epod_note === 'string' ? body.epod_note.trim() : undefined,
+      voucher:
+        body.voucher_number
+          ? {
+              id: newSqliteUuid(),
+              voucherNumber: String(body.voucher_number).trim().toUpperCase(),
+              authorityName: String(body.authority_name || resolved.tenant.name_en).trim(),
+              amountUsdCents: Math.round(Number(body.amount_usd || 0) * 100),
+              recordedAt: new Date().toISOString(),
+              notes: String(body.epod_note || '').trim(),
+            }
+          : undefined,
+    });
+    return NextResponse.json({ ok: saved, reference_code: refCode });
+  }
+
+  if (route === 'tenant-portal/kyb/submit') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const resolved = await resolveTenantContextAsync({
+      host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
+      customDomainHeader: req.headers.get('x-trucker-custom-domain'),
+      subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
+      explicitSlug:
+        String(body.tenant_slug || '').trim() ||
+        req.headers.get('x-tenant-slug') ||
+        authUser.tenant_slug,
+    });
+    if (!resolved.tenant) {
+      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+    }
+    const isAllowed =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
+    if (!isAllowed) {
+      return NextResponse.json({ detail: 'Cross-tenant KYB submission forbidden.' }, { status: 403 });
+    }
+    const ok = await pgWriteTenantEntity(resolved.tenant.slug, 'kyb_submit', {
+      submitted_by: authUser.email,
+    });
+    dispatchPlatformNotification({
+      recipientTenantSlug: 'org-0ad023',
+      recipientRoleScope: 'ADMIN',
+      category: 'AUTH_SECURITY',
+      priority: 'HIGH',
+      titleEn: `KYB Dossier Submitted — ${resolved.tenant.name_en}`,
+      titleAr: `ملف توثيق قانوني جديد للمراجعة — ${resolved.tenant.name_ar}`,
+      bodyEn: `${resolved.tenant.name_en} (${resolved.tenant.slug}) submitted official legal documents for Platform Admin approval.`,
+      bodyAr: `قامت مؤسسة ${resolved.tenant.name_ar} (${resolved.tenant.slug}) بإرسال الوثائق والتراخيص الرسمية للاعتماد.`,
+      deepLink: '/platform-admin',
+      channels: ['IN_APP'],
+    });
+    const refreshed = await pgFetchTenantIsolatedData(resolved.tenant.slug);
+    return NextResponse.json({
+      ok,
+      kyb_status: 'SUBMITTED_UNDER_REVIEW',
+      kyb_dossier: refreshed?.kyb_dossier || null,
+    });
+  }
+
+  if (path[0] === 'admin' && path[1] === 'kyb' && path[2] && path[3] === 'review' && path.length === 4) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    if (authUser.role !== 'SUPER_ADMIN' && authUser.role !== 'PLATFORM_OPS') {
+      return NextResponse.json({ detail: 'Platform Admin privileges required.' }, { status: 403 });
+    }
+    const targetSlug = normalizeSlug(path[2]);
+    const decision = String(body.decision || body.kyb_status || '').trim().toUpperCase();
+    const reviewerNote = String(body.reviewer_note || '').trim();
+    const docId = String(body.doc_id || '').trim();
+    const docStatus = String(body.doc_status || '').trim().toUpperCase();
+    const ok = await pgWriteTenantEntity(targetSlug, 'kyb_review', {
+      kyb_status: decision || undefined,
+      reviewer_note: reviewerNote,
+      reviewed_by: authUser.email,
+      doc_id: docId || undefined,
+      doc_status: docStatus || undefined,
+    });
+    const refreshed = await pgFetchTenantIsolatedData(targetSlug);
+    const nextStatus = refreshed?.kyb_status || (decision as TenantPublicProfile['kyb_status']) || 'UNVERIFIED_DRAFT';
+    const isNowApproved = nextStatus === 'APPROVED';
+
+    const memTenant = store.tenants.find((tn) => normalizeSlug(tn.slug) === targetSlug);
+    if (memTenant) {
+      memTenant.kyc_verified = isNowApproved;
+      memTenant.kyb_status = nextStatus;
+      if (refreshed?.kyb_dossier) {
+        memTenant.kyb_dossier = refreshed.kyb_dossier;
+      }
+    }
+    for (const tr of store.trucks) {
+      if (normalizeSlug(tr.carrier_slug || '') === targetSlug) {
+        tr.carrier_kyc_verified = isNowApproved;
+        tr.carrier_kyb_status = nextStatus;
+      }
+    }
+
+    dispatchPlatformNotification({
+      recipientTenantSlug: targetSlug,
+      recipientRoleScope: 'ALL',
+      category: 'AUTH_SECURITY',
+      priority: 'HIGH',
+      titleEn: isNowApproved
+        ? 'Official Platform KYB Approval Granted'
+        : `KYB Verification Update — ${nextStatus}`,
+      titleAr: isNowApproved
+        ? 'تم اعتماد ملف التوثيق القانوني رسمياً'
+        : `تحديث حالة التوثيق القانوني — ${nextStatus}`,
+      bodyEn: isNowApproved
+        ? `Your organization is now officially Approved across ${targetSlug}.trucker-ye.online and the public exchange.`
+        : reviewerNote || `Platform Admin updated your KYB dossier status to ${nextStatus}.`,
+      bodyAr: isNowApproved
+        ? `أصبحت مؤسستك معتمدة رسمياً الآن على ${targetSlug}.trucker-ye.online والسوق العام.`
+        : reviewerNote || `قامت إدارة المنصة بتحديث حالة ملف التوثيق إلى ${nextStatus}.`,
+      deepLink: `https://${targetSlug}.trucker-ye.online/portal`,
+      channels: ['IN_APP'],
+    });
+
+    return NextResponse.json({
+      ok,
+      tenant_slug: targetSlug,
+      kyb_status: nextStatus,
+      kyc_verified: isNowApproved,
+      kyb_dossier: refreshed?.kyb_dossier || null,
+    });
+  }
+
   // ==========================================================================
   // PHASE 3: Multi-Role & Dual-Role (HYBRID) Registration
   // ==========================================================================
   if (route === 'auth/register') {
-    const trackRaw = String(body.track || 'SHIPPER').toUpperCase() as RegistrationTrack;
+    const trackRaw = String(body.track || 'SHIPPER').toUpperCase();
     const track: RegistrationTrack =
       trackRaw === 'TRUCKER' || trackRaw === 'FLEET' || trackRaw === 'HYBRID'
-        ? trackRaw
-        : 'SHIPPER';
+        ? (trackRaw as RegistrationTrack)
+        : trackRaw === 'NGO_HUMANITARIAN' || trackRaw === 'NGO' || trackRaw === 'UN' || trackRaw === 'HUMANITARIAN'
+          ? 'NGO_HUMANITARIAN'
+          : trackRaw === 'CUSTOMS_BROKER' || trackRaw === 'CUSTOMS'
+            ? 'CUSTOMS_BROKER'
+            : 'SHIPPER';
 
     const email = String(body.email || '').trim().toLowerCase();
     const phone = String(body.phone || '').trim();
     const password = String(body.password || '');
+    const confirmPassword =
+      body.confirm_password !== undefined ? String(body.confirm_password) : undefined;
     const fullNameAr = String(body.full_name_ar || '').trim();
     const fullNameEn = String(body.full_name_en || '').trim() || fullNameAr;
     const preferredLocale: LocaleCode = body.locale === 'en' ? 'en' : 'ar';
@@ -1300,8 +2981,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return NextResponse.json(
         {
           detail:
-            'Please provide a valid name, email, WhatsApp phone (+967/+966...), and a password of at least 8 characters.',
+            'Please provide a valid name, email, phone number (+967/+966...), and a password of at least 8 characters.',
         },
+        { status: 400 }
+      );
+    }
+
+    if (confirmPassword !== undefined && confirmPassword !== password) {
+      return NextResponse.json(
+        { detail: 'Passwords do not match.' },
         { status: 400 }
       );
     }
@@ -1361,6 +3049,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
       activeRole = 'CARRIER';
       availableRoles = ['CARRIER', 'SHIPPER', 'BROKER'];
       primaryColor = '#d97706';
+    } else if (track === 'NGO_HUMANITARIAN') {
+      tenantType = 'NGO_HUMANITARIAN';
+      userRole =
+        String(body.role || '').toUpperCase() === 'NGO_LOGISTICS_OFFICER'
+          ? 'NGO_LOGISTICS_OFFICER'
+          : 'NGO_ADMIN';
+      activeRole = 'NGO';
+      availableRoles = ['NGO', 'SHIPPER'];
+      primaryColor = '#0ea5e9';
+    } else if (track === 'CUSTOMS_BROKER') {
+      tenantType = 'CUSTOMS_BROKER';
+      userRole = 'CUSTOMS_BROKER';
+      activeRole = 'CUSTOMS_BROKER';
+      availableRoles = ['CUSTOMS_BROKER'];
+      primaryColor = '#7c3aed';
     } else {
       tenantType = 'SHIPPER';
       userRole = 'SHIPPER_ADMIN';
@@ -1442,11 +3145,66 @@ export async function POST(req: NextRequest, context: RouteContext) {
             makeModel: String(body.truck_model || 'Heavy Commercial Truck').trim(),
             payloadCapacityKg: Number(body.payload_kg || 28000),
             dailyRentalRateCents: Math.round(Number(body.daily_rate_usd || 450) * 100),
-            perKmRateCents: 225,
+            perKmRateCents: Math.round(Number(body.per_km_rate_usd || 2.1) * 100),
+            pricingProfile: normalizeTruckPricingProfile(
+              (body.pricing_profile as Record<string, unknown> | undefined) || undefined,
+              {
+                dailyRateCents: Math.round(Number(body.daily_rate_usd || 450) * 100),
+                perKmRateCents: Math.round(Number(body.per_km_rate_usd || 2.1) * 100),
+              }
+            ),
             gccCrossBorderApproved: Boolean(body.gcc_approved),
             licenseNumber: String(body.driver_license || '').trim() || undefined,
             latitude: homeHub.latitude,
             longitude: homeHub.longitude,
+          }
+        : undefined;
+
+    const rawBrokerInput =
+      body.broker_profile && typeof body.broker_profile === 'object'
+        ? (body.broker_profile as Record<string, unknown>)
+        : {};
+    const brokerProfilePayload: CustomsBrokerProfile | undefined =
+      track === 'CUSTOMS_BROKER'
+        ? {
+            broker_license: String(
+              rawBrokerInput.broker_license || body.broker_license || body.commercial_reg_id || ''
+            ).trim(),
+            licensing_authority: String(
+              rawBrokerInput.licensing_authority ||
+                body.licensing_authority ||
+                'Yemen Customs Authority'
+            ).trim(),
+            assigned_ports_or_crossings: Array.isArray(rawBrokerInput.assigned_ports_or_crossings)
+              ? rawBrokerInput.assigned_ports_or_crossings
+                  .map((p) => String(p || '').trim())
+                  .filter(Boolean)
+              : typeof rawBrokerInput.assigned_ports_or_crossings === 'string'
+                ? rawBrokerInput.assigned_ports_or_crossings
+                    .split(/[,;\n]+/)
+                    .map((p) => p.trim())
+                    .filter(Boolean)
+                : Array.isArray(body.assigned_ports_or_crossings)
+                  ? body.assigned_ports_or_crossings
+                      .map((p) => String(p || '').trim())
+                      .filter(Boolean)
+                  : ['Aden Port'],
+            supported_regimes: (
+              Array.isArray(rawBrokerInput.supported_regimes)
+                ? rawBrokerInput.supported_regimes
+                : Array.isArray(body.supported_regimes)
+                  ? body.supported_regimes
+                  : ['YEMEN_PORT_BORDER']
+            )
+              .map((r) => String(r || '').toUpperCase())
+              .filter((r): r is CustomsCorridorRegime =>
+                ['YEMEN_PORT_BORDER', 'GCC_CROSS_BORDER', 'BONDED_TRANSIT', 'UN_NGO_EXEMPT'].includes(r)
+              ),
+            authorization_scope: String(
+              rawBrokerInput.authorization_scope ||
+                body.authorization_scope ||
+                'Door-to-Door Import, Export & Transit Clearance'
+            ).trim(),
           }
         : undefined;
 
@@ -1457,7 +3215,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       company_name_en: companyNameEn,
       company_name_ar: companyNameAr,
       track,
-      commercial_reg_id: String(body.commercial_reg_id || '').trim() || null,
+      commercial_reg_id:
+        String(body.commercial_reg_id || brokerProfilePayload?.broker_license || '').trim() || null,
       currency: preferredCurrency,
       locale: preferredLocale,
       branding_config: brandingPayload,
@@ -1468,6 +3227,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       full_name_en: fullNameEn,
       full_name_ar: fullNameAr,
       role: userRole,
+      broker_profile: brokerProfilePayload || {},
       initial_truck: initialTruckPayload || null,
     });
 
@@ -1576,7 +3336,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
             ? 'Fleet Operations Director'
             : track === 'TRUCKER'
               ? 'Owner-Operator Driver'
-              : 'Shipper / Trader Admin',
+              : track === 'NGO_HUMANITARIAN'
+                ? userRole === 'NGO_LOGISTICS_OFFICER'
+                  ? 'UN / NGO Logistics Officer'
+                  : 'UN / NGO Humanitarian Admin'
+                : track === 'CUSTOMS_BROKER'
+                  ? 'Licensed Customs Clearance Broker'
+                  : 'Shipper / Warehouse Admin',
       tenant_id: tenantId,
       tenant_slug: finalSlug,
       tenant_name_en: companyNameEn,
@@ -1596,18 +3362,61 @@ export async function POST(req: NextRequest, context: RouteContext) {
       payout_currency: payoutCurrency,
       locale: preferredLocale,
       whatsapp_verified: false,
-      two_factor_enabled: Boolean(body.enable_whatsapp_2fa),
-      two_factor_method: 'WHATSAPP_OTP',
+      two_factor_enabled: isTwoFactorFeatureEnabled() ? Boolean(body.enable_whatsapp_2fa) : false,
+      two_factor_method:
+        isTwoFactorFeatureEnabled() && Boolean(body.enable_whatsapp_2fa) ? 'WHATSAPP_OTP' : 'NONE',
       notification_preferences: { in_app: true, whatsapp: true, email: true },
       kyc_verified: false,
       onboarding_completed: false,
       is_active: true,
+      broker_profile: brokerProfilePayload,
       password_hash: passwordHash,
     };
 
     store.users.unshift(newUser);
-    const token = createSessionToken(newUser.id);
-    const redirectPath = resolveRedirectPathForRole(newUser.active_role);
+
+    // Assign $0 free tier subscription cleanly (never blocks registration or shipment posting)
+    const monStore = getMonetizationCmsStore();
+    const requestedPlanCode = String(body.selected_plan_code || '').trim().toUpperCase();
+    const targetPlanCode =
+      track === 'NGO_HUMANITARIAN'
+        ? requestedPlanCode === 'NGO_ENTERPRISE_UPGRADE'
+          ? 'FREE_NGO_HUMANITARIAN'
+          : requestedPlanCode || 'FREE_NGO_HUMANITARIAN'
+        : track === 'SHIPPER'
+          ? requestedPlanCode || 'FREE_SHIPPER'
+          : requestedPlanCode || 'STARTER_FREE';
+    const matchedTier =
+      monStore.tiers.find((tier) => tier.code === targetPlanCode) ||
+      monStore.tiers.find(
+        (tier) => tier.code === (track === 'NGO_HUMANITARIAN' ? 'FREE_NGO_HUMANITARIAN' : 'FREE_SHIPPER')
+      );
+    if (matchedTier) {
+      const nowIso = new Date().toISOString();
+      const inOneYearIso = new Date(Date.now() + 365 * 86400_000).toISOString();
+      monStore.tenantSubscriptions[finalSlug] = {
+        tenantId,
+        tenantSlug: finalSlug,
+        tierId: matchedTier.id,
+        tierCode: matchedTier.code,
+        tierNameEn: matchedTier.nameEn,
+        tierNameAr: matchedTier.nameAr,
+        billingCycle: 'ANNUAL',
+        status: 'ACTIVE',
+        pricePaidCents: 0,
+        currentPeriodStart: nowIso,
+        currentPeriodEnd: inOneYearIso,
+        autoRenew: true,
+        lastInvoiceNumber:
+          matchedTier.code === 'FREE_NGO_HUMANITARIAN'
+            ? `FREE-NGO-${finalSlug.slice(0, 6).toUpperCase()}`
+            : `FREE-${finalSlug.slice(0, 6).toUpperCase()}`,
+      };
+    }
+
+    const token = createSignedSessionToken(newUser);
+    const redirectPath = resolvePostAuthRedirect(req, newUser);
+    const tenantSubdomainUrl = `https://${finalSlug}.trucker-ye.online/`;
 
     dispatchPlatformNotification({
       recipientUserId: newUser.id,
@@ -1617,8 +3426,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       priority: 'NORMAL',
       titleEn: `Welcome to Trucker OS — /${finalSlug} Provisioned`,
       titleAr: `مرحباً بك في تراكر أُو إس — تم تفعيل /${finalSlug}`,
-      bodyEn: `Your ${track} workspace is live. Complete your KYB verification and WhatsApp 2FA setup in Account Settings.`,
-      bodyAr: `مساحة عملك جاهزة الآن. أكمل التحقق التجاري وتفعيل المصادقة الثنائية عبر واتساب من إعدادات الحساب.`,
+      bodyEn: `Your ${track} workspace is live. Complete your KYB verification in Account Settings.`,
+      bodyAr: `مساحة عملك جاهزة الآن. يمكنك استكمال التحقق التجاري من إعدادات الحساب.`,
       deepLink: redirectPath,
       channels: ['IN_APP', 'EMAIL'],
       emailTo: newUser.email,
@@ -1628,14 +3437,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const res = NextResponse.json(
       {
         authenticated: true,
+        requires_2fa: false,
         access_token: token,
         user: sanitizeUser(newUser),
         redirect_path: redirectPath,
+        tenant_subdomain_url: tenantSubdomainUrl,
         tenant: newTenant,
+        subscription_tier: matchedTier?.code || targetPlanCode,
+        isolated_db_name: pgReg.data?.isolated_db_name || null,
       },
       { status: 201 }
     );
-    return attachSessionCookie(res, token);
+    return attachSessionCookie(req, res, token);
   }
 
   // ==========================================================================
@@ -1673,10 +3486,10 @@ export async function POST(req: NextRequest, context: RouteContext) {
       scopedTenantSlug || undefined
     );
     const isolatedCheck =
-      !pgAuthCheck && scopedTenantSlug
+      !pgAuthCheck?.found && scopedTenantSlug
         ? verifyTenantIsolatedUserPassword(scopedTenantSlug, identifier, password)
         : { checkedIsolatedDb: false, found: false, matched: false };
-    const sqliteCheck = pgAuthCheck
+    const sqliteCheck = pgAuthCheck?.found
       ? { found: pgAuthCheck.found, matched: pgAuthCheck.matched, inactive: pgAuthCheck.inactive }
       : isolatedCheck.checkedIsolatedDb && isolatedCheck.found
         ? { found: true, matched: isolatedCheck.matched, inactive: isolatedCheck.inactive }
@@ -1738,8 +3551,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
 
-    // Temporary 2FA suspension toggle (DISABLE_LOGIN_2FA defaults to suspended unless explicitly "false")
-    const login2faDisabled = (process.env.DISABLE_LOGIN_2FA ?? 'true').trim().toLowerCase() !== 'false';
+    // Feature-gated 2FA: disabled by default until TRUCKER_ENABLE_2FA=true and provider tokens are configured
+    const twoFactorEnabled = isTwoFactorFeatureEnabled();
     const hasLiveWhatsApp =
       Boolean(
         process.env.WHATSAPP_CLOUD_ACCESS_TOKEN?.trim() &&
@@ -1753,9 +3566,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const allowSandbox2fa =
       (process.env.ALLOW_SANDBOX_LOGIN_2FA || '').trim().toLowerCase() === 'true';
 
-    // Enforce opt-in WhatsApp 2FA only when not suspended and a live provider (or sandbox override) is configured
     if (
-      !login2faDisabled &&
+      twoFactorEnabled &&
       user.two_factor_enabled &&
       (user.two_factor_method !== 'WHATSAPP_OTP' || hasLiveWhatsApp || allowSandbox2fa)
     ) {
@@ -1777,14 +3589,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     persistUserLastLogin(user.id, user.email);
-    const token = createSessionToken(user.id);
+    const token = createSignedSessionToken(user);
+    const postLoginRedirect = resolvePostAuthRedirect(req, user);
+    const tenantSubdomainUrl =
+      user.tenant_slug && user.tenant_slug !== 'org-0ad023'
+        ? `https://${user.tenant_slug}.trucker-ye.online/`
+        : null;
     const res = NextResponse.json({
       authenticated: true,
+      requires_2fa: false,
       access_token: token,
       user: sanitizeUser(user),
-      redirect_path: resolveRedirectPathForRole(user.active_role),
+      redirect_path: postLoginRedirect,
+      tenant_subdomain_url: tenantSubdomainUrl,
     });
-    return attachSessionCookie(res, token);
+    return attachSessionCookie(req, res, token);
   }
 
   // Session Activity Refresh (extends active session from 30-min watchdog "Continue Session")
@@ -1793,14 +3612,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!user) {
       return NextResponse.json({ detail: 'Session expired or not authenticated.' }, { status: 401 });
     }
-    const freshToken = createSessionToken(user.id);
+    const freshToken = createSignedSessionToken(user);
     const res = NextResponse.json({
       refreshed: true,
       access_token: freshToken,
       refreshedAt: new Date().toISOString(),
       user: sanitizeUser(user),
     });
-    return attachSessionCookie(res, freshToken);
+    return attachSessionCookie(req, res, freshToken);
   }
 
   // Logout & Session Revocation
@@ -1808,7 +3627,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const token = extractSessionToken(req);
     revokeSessionToken(token);
     const res = NextResponse.json({ logged_out: true });
-    return clearSessionCookie(res);
+    return clearSessionCookie(req, res);
   }
 
   // Dual-Role / HYBRID Active Role Switcher (without re-login)
@@ -1825,10 +3644,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
       );
     }
     user.active_role = targetRole;
-    return NextResponse.json({
+    const rotatedToken = createSignedSessionToken(user);
+    const res = NextResponse.json({
       user: sanitizeUser(user),
+      access_token: rotatedToken,
       redirect_path: resolveRedirectPathForRole(targetRole),
     });
+    return attachSessionCookie(req, res, rotatedToken);
   }
 
   // ==========================================================================
@@ -1939,6 +3761,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 3: Automated WhatsApp 2FA / OTP Engine
   // ==========================================================================
   if (route === 'auth/2fa/send') {
+    if (!isTwoFactorFeatureEnabled()) {
+      return NextResponse.json(
+        {
+          detail: 'Two-factor authentication is currently disabled until provider tokens are configured.',
+          two_factor_enabled: false,
+        },
+        { status: 503 }
+      );
+    }
     const purposeRaw = String(body.purpose || 'SENSITIVE_ACTION').toUpperCase() as OtpPurpose;
     const validPurposes: OtpPurpose[] = [
       'LOGIN_2FA',
@@ -1982,6 +3813,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'auth/2fa/verify') {
+    if (!isTwoFactorFeatureEnabled()) {
+      return NextResponse.json(
+        {
+          detail: 'Two-factor authentication is currently disabled until provider tokens are configured.',
+          two_factor_enabled: false,
+        },
+        { status: 503 }
+      );
+    }
     const challengeId = String(body.challenge_id || '').trim();
     const otpCode = String(body.otp_code || '').trim();
     const expectedPurpose = body.purpose
@@ -2018,7 +3858,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       user
     ) {
       user.whatsapp_verified = true;
-      const sessionToken = createSessionToken(user.id);
+      const sessionToken = createSignedSessionToken(user);
       const res = NextResponse.json({
         verified: true,
         authenticated: true,
@@ -2026,7 +3866,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         user: sanitizeUser(user),
         redirect_path: resolveRedirectPathForRole(user.active_role),
       });
-      return attachSessionCookie(res, sessionToken);
+      return attachSessionCookie(req, res, sessionToken);
     }
 
     if (challenge.purpose === 'PHONE_VERIFY' && user) {
@@ -2047,6 +3887,15 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'auth/2fa/toggle') {
+    if (!isTwoFactorFeatureEnabled()) {
+      return NextResponse.json(
+        {
+          detail: 'Two-factor authentication is currently disabled until provider tokens are configured.',
+          two_factor_enabled: false,
+        },
+        { status: 503 }
+      );
+    }
     const user = getAuthenticatedUser(req);
     if (!user) {
       return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
@@ -2196,7 +4045,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       sessions_revoked: sessionsRevoked,
       message: 'Password updated and all prior sessions invalidated.',
     });
-    return clearSessionCookie(res);
+    return clearSessionCookie(req, res);
   }
 
   // ==========================================================================
@@ -2235,12 +4084,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       quickpayElected: Boolean(body.quickpay_elected ?? true),
     });
 
-    const conversions: Record<CurrencyCode, ReturnType<typeof convertFromUsdCents>> = {
-      USD: convertFromUsdCents(estimate.estimatedTotalCents, 'USD', store.fxRates),
-      SAR: convertFromUsdCents(estimate.estimatedTotalCents, 'SAR', store.fxRates),
-      YER_ADEN: convertFromUsdCents(estimate.estimatedTotalCents, 'YER_ADEN', store.fxRates),
-      YER_SANAA: convertFromUsdCents(estimate.estimatedTotalCents, 'YER_SANAA', store.fxRates),
-    };
+    const conversions = Object.fromEntries(
+      CURRENCY_CODES.map((code) => [
+        code,
+        convertFromUsdCents(estimate.estimatedTotalCents, code, store.fxRates),
+      ])
+    ) as Record<CurrencyCode, ReturnType<typeof convertFromUsdCents>>;
 
     // Return-Load / Backhaul Matcher: surface matching outbound shipments & nearby available trucks at destination
     const destHub = estimate.destinationHub;
@@ -2309,7 +4158,61 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
   }
 
+  if (route === 'marketplace/match-trucks') {
+    const authUser = getAuthenticatedUser(req);
+    const origin = String(body.origin || '').trim() || undefined;
+    const destination = String(body.destination || '').trim() || undefined;
+    const distanceKm = Number(body.distance_km || 0) || undefined;
+    const palletCount = Number(body.pallet_count || 0) || undefined;
+    const weightMt = Number(body.weight_mt || 0) || undefined;
+    const weightKg = Number(body.weight_kg || body.cargo_weight_kg || 0) || undefined;
+    const volumeCbm = Number(body.volume_cbm || 0) || undefined;
+    const charterDays = Number(body.charter_days || 0) || undefined;
+    const targetRateUsdCents =
+      typeof body.target_rate_cents === 'number' && body.target_rate_cents > 0
+        ? body.target_rate_cents
+        : Number(body.target_rate_usd || 0) > 0
+          ? Math.round(Number(body.target_rate_usd) * 100)
+          : undefined;
+    const pricingMode = canonicalizePricingMode(body.pricing_mode) || undefined;
+
+    const ranked = matchTrucksToShipment(store.trucks, {
+      origin,
+      destination,
+      distanceKm,
+      palletCount,
+      weightMt,
+      weightKg,
+      volumeCbm,
+      charterDays,
+      targetRateUsdCents,
+      pricingMode,
+      partialLoad: Boolean(body.partial_load),
+      requiredTruckType: body.required_truck_type ? String(body.required_truck_type) : undefined,
+      requiresTempControl: Boolean(body.requires_temp_control),
+    }).map(({ truck, match }) => ({
+      truck: authUser
+        ? truck
+        : {
+            ...truck,
+            plate: '',
+            driver: '',
+            license: '',
+          },
+      match,
+    }));
+
+    return NextResponse.json({
+      count: ranked.length,
+      matches: ranked,
+    });
+  }
+
   if (route === 'marketplace/negotiations') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to submit negotiations.' }, { status: 401 });
+    }
     const kind = (String(body.kind || 'LOAD_BID').toUpperCase() === 'TRUCK_RENTAL'
       ? 'TRUCK_RENTAL'
       : 'LOAD_BID') as NegotiationKind;
@@ -2336,6 +4239,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
       if (!truck) {
         return NextResponse.json({ detail: 'Truck listing not found.' }, { status: 404 });
       }
+      if (isSampleDemoTruck(truck)) {
+        return NextResponse.json(
+          {
+            code: 'SAMPLE_LISTING_READ_ONLY',
+            detail:
+              'Sample/demo showcase trucks are read-only previews and cannot be booked. Please submit offers on real user-published trucks or list your own.',
+            detail_ar:
+              'شاحنات العرض التجريبي للقراءة والمعاينة فقط ولا يمكن حجزها. يرجى تقديم عروضك على الشاحنات الحقيقية المنشورة أو إدراج شاحنتك الخاصة.',
+          },
+          { status: 400 }
+        );
+      }
       targetSlug = truck.slug;
       targetLabelEn = `${truck.plate} — ${truck.model}`;
       targetLabelAr = `${truck.plate} — ${truck.model}`;
@@ -2343,6 +4258,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
       const shipment = store.shipments.find((sh) => sh.id === targetId || sh.slug === targetId);
       if (!shipment) {
         return NextResponse.json({ detail: 'Shipment listing not found.' }, { status: 404 });
+      }
+      if (isSampleDemoShipment(shipment)) {
+        return NextResponse.json(
+          {
+            code: 'SAMPLE_LISTING_READ_ONLY',
+            detail:
+              'Sample/demo showcase loads are read-only previews and cannot receive real bids. Please bid on live user-published loads or post your own.',
+            detail_ar:
+              'شحنات العرض التجريبي للقراءة والمعاينة فقط ولا تقبل مزايدات حقيقية. يرجى تقديم عروضك على الشحنات الحقيقية أو نشر شحنتك الخاصة.',
+          },
+          { status: 400 }
+        );
       }
       shipment.bids += 1;
       if (shipment.status === 'PUBLISHED') shipment.status = 'BIDDING';
@@ -2472,6 +4399,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
   }
 
   if (route === 'fx/rates') {
+    const guard = requirePlatformAdminAccess(req);
+    if (!guard.ok) return guard.response;
     const code = String(body.currency_code || '') as CurrencyCode;
     const rate = Number(body.rate_per_usd);
     if (!(code in CURRENCY_SPECS) || !Number.isFinite(rate) || rate <= 0) {
@@ -2537,7 +4466,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (route === 'fleet/register-driver-and-truck') {
     syncMockStoreFromSqlite(store);
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to register drivers and trucks.' },
+        { status: 401 }
+      );
+    }
     const actor = resolveActorMeta(authUser, 'CARRIER');
+    const activeTrucksForTenant = countTenantActiveTrucks(store, actor.tenantSlug);
+    const quotaBlocked = buildTruckQuotaLimitResponse(actor.tenantSlug, activeTrucksForTenant);
+    if (quotaBlocked) {
+      return quotaBlocked;
+    }
     const plate = String(body.plate_number || '').trim().toUpperCase();
     if (!plate) {
       return NextResponse.json({ detail: 'Plate number is required.' }, { status: 400 });
@@ -2549,7 +4489,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const driverNameEn = String(body.driver_name_en || driverNameAr).trim();
     const phone = String(body.phone_e164 || '').trim();
     const dailyUsd = Number(body.daily_rental_rate_usd || 450);
-    const perKmUsd = Number(body.per_km_rate_usd || 2.2);
+    const perKmUsd = Number(body.per_km_rate_usd || 2.1);
+    const pricingProfile = normalizeTruckPricingProfile(
+      (body.pricing_profile as Record<string, unknown> | undefined) || undefined,
+      {
+        dailyRateCents: Math.round(dailyUsd * 100),
+        perKmRateCents: Math.round(perKmUsd * 100),
+      }
+    );
+    const effectiveDailyCents = pricingProfile.daily_charter_rate
+      ? Math.round(pricingProfile.daily_charter_rate * 100)
+      : Math.round(dailyUsd * 100);
+    const effectivePerKmCents = pricingProfile.rate_per_km
+      ? Math.round(pricingProfile.rate_per_km * 100)
+      : Math.round(perKmUsd * 100);
     const homeHubCode = String(body.home_hub_code || 'YE-SAH').toUpperCase();
     const homeHub = REGIONAL_HUBS.find((h) => h.hub_code === homeHubCode) || REGIONAL_HUBS[0];
     const truckType = String(body.truck_type || 'FLATBED_12M');
@@ -2557,44 +4510,110 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const hasReefer = truckType.startsWith('REEFER');
     const licenseNo = String(body.license_number || 'VERIFIED-YE').trim().toUpperCase();
 
+    const preTruckId = newSqliteUuid();
     let persistedIds: { truckId: string; driverUserId: string; driverProfileId: string; carrierTenantId: string } | null = null;
-    try {
-      persistedIds = persistDriverAndTruck({
-        carrierSlug: actor.tenantSlug,
-        driverNameAr,
-        driverNameEn,
-        phone,
-        licenseNumber: licenseNo,
-        nationalIdOrPassport: String(body.national_id_or_passport || '').trim() || undefined,
-        plateNumber: plate,
-        plateCountryIso2: String(body.plate_country_iso2 || homeHub.country_iso2 || 'YE'),
-        truckType,
-        makeModel: String(body.make_model || 'Heavy Commercial Truck').trim(),
-        payloadCapacityKg: Number(body.payload_capacity_kg || 30000),
-        dailyRentalRateCents: Math.round(dailyUsd * 100),
-        perKmRateCents: Math.round(perKmUsd * 100),
-        gccCrossBorderApproved: gccApproved,
-        latitude: homeHub.latitude,
-        longitude: homeHub.longitude,
-      });
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '';
-      if (msg === 'DUPLICATE_PLATE' || /UNIQUE/i.test(msg)) {
-        return NextResponse.json({ detail: 'Truck plate number already registered.' }, { status: 400 });
+    const pgTruckSaved = await pgWriteTenantEntity(actor.tenantSlug, 'truck', {
+      id: preTruckId,
+      plate,
+      plate_country_iso2: String(body.plate_country_iso2 || homeHub.country_iso2 || 'YE'),
+      model: String(body.make_model || 'Heavy Commercial Truck').trim(),
+      type: truckType,
+      payload_kg: Number(body.payload_capacity_kg || 30000),
+      daily_rental_rate_cents: effectiveDailyCents,
+      per_km_rate_cents: effectivePerKmCents,
+      pricing_profile: pricingProfile as unknown as Record<string, unknown>,
+      status: 'AVAILABLE_NOW',
+      is_public_listed: body.is_public_listed !== undefined ? Boolean(body.is_public_listed) : false,
+      gcc_approved: gccApproved,
+      latitude: homeHub.latitude,
+      longitude: homeHub.longitude,
+    });
+    if (!pgTruckSaved) {
+      try {
+        persistedIds = persistDriverAndTruck({
+          carrierSlug: actor.tenantSlug,
+          driverNameAr,
+          driverNameEn,
+          phone,
+          licenseNumber: licenseNo,
+          nationalIdOrPassport: String(body.national_id_or_passport || '').trim() || undefined,
+          plateNumber: plate,
+          plateCountryIso2: String(body.plate_country_iso2 || homeHub.country_iso2 || 'YE'),
+          truckType,
+          makeModel: String(body.make_model || 'Heavy Commercial Truck').trim(),
+          payloadCapacityKg: Number(body.payload_capacity_kg || 30000),
+          dailyRentalRateCents: effectiveDailyCents,
+          perKmRateCents: effectivePerKmCents,
+          gccCrossBorderApproved: gccApproved,
+          latitude: homeHub.latitude,
+          longitude: homeHub.longitude,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg === 'DUPLICATE_PLATE' || /UNIQUE/i.test(msg)) {
+          return NextResponse.json({ detail: 'Truck plate number already registered.' }, { status: 400 });
+        }
+        return NextResponse.json({ detail: 'Failed to persist driver and truck to database.' }, { status: 500 });
       }
-      return NextResponse.json({ detail: 'Failed to persist driver and truck to database.' }, { status: 500 });
     }
 
+    const rawRich =
+      body.rich_profile && typeof body.rich_profile === 'object'
+        ? (body.rich_profile as Record<string, unknown>)
+        : {};
+    const initialRichProfile: TruckRichProfile = {
+      year: Number(rawRich.year) > 1980 ? Number(rawRich.year) : undefined,
+      vin_or_chassis:
+        typeof rawRich.vin_or_chassis === 'string' && rawRich.vin_or_chassis.trim()
+          ? rawRich.vin_or_chassis.trim().toUpperCase().slice(0, 64)
+          : undefined,
+      dimensions_m:
+        typeof rawRich.dimensions_m === 'string' && rawRich.dimensions_m.trim()
+          ? rawRich.dimensions_m.trim().slice(0, 64)
+          : undefined,
+      pallet_capacity:
+        Number(rawRich.pallet_capacity) > 0 ? Math.round(Number(rawRich.pallet_capacity)) : undefined,
+      cbm_capacity:
+        Number(rawRich.cbm_capacity) > 0 ? Number(Number(rawRich.cbm_capacity).toFixed(2)) : undefined,
+      fuel_type:
+        typeof rawRich.fuel_type === 'string' && rawRich.fuel_type.trim()
+          ? rawRich.fuel_type.trim().toUpperCase().slice(0, 24)
+          : 'DIESEL',
+      gps_device_id:
+        typeof rawRich.gps_device_id === 'string' && rawRich.gps_device_id.trim()
+          ? rawRich.gps_device_id.trim().slice(0, 64)
+          : undefined,
+      driver_license_no:
+        typeof rawRich.driver_license_no === 'string' && rawRich.driver_license_no.trim()
+          ? rawRich.driver_license_no.trim().toUpperCase().slice(0, 64)
+          : licenseNo,
+      insurance_policy:
+        typeof rawRich.insurance_policy === 'string' && rawRich.insurance_policy.trim()
+          ? rawRich.insurance_policy.trim().slice(0, 80)
+          : undefined,
+      roadworthy_verified: Boolean(rawRich.roadworthy_verified ?? true),
+      un_ngo_certified: Boolean(rawRich.un_ngo_certified ?? false),
+      cold_chain_certified: Boolean(rawRich.cold_chain_certified ?? hasReefer),
+      notes:
+        typeof rawRich.notes === 'string' && rawRich.notes.trim()
+          ? rawRich.notes.trim().slice(0, 1000)
+          : undefined,
+      photo_urls: [],
+      media: [],
+    };
+
     const created = {
-      id: persistedIds?.truckId || newSqliteUuid(),
+      id: persistedIds?.truckId || preTruckId,
       slug: normalizeSlug(plate),
+      isSampleDemo: false,
       plate,
       model: String(body.make_model || 'Heavy Commercial Truck').trim(),
       type: truckType,
       driver: `${driverNameAr} (${phone})`,
       license: licenseNo,
-      rate: Math.round(dailyUsd * 100),
-      perKmRateCents: Math.round(perKmUsd * 100),
+      rate: effectiveDailyCents,
+      perKmRateCents: effectivePerKmCents,
+      pricingProfile,
       payloadKg: Number(body.payload_capacity_kg || 30000),
       status: 'AVAILABLE_NOW' as TruckAvailabilityStatus,
       city_en: homeHub.name_en,
@@ -2606,30 +4625,115 @@ export async function POST(req: NextRequest, context: RouteContext) {
       carrier_name_ar: actor.tenantNameAr,
       gcc_cross_border_approved: gccApproved,
       has_reefer_unit: hasReefer,
+      vin: initialRichProfile.vin_or_chassis,
       trailerSpec: String(body.trailer_spec || '12m Tri-Axle Reinforced Trailer').trim(),
       complianceItems: buildDefaultComplianceItems({ gccApproved, hasReefer }),
       lastPingAt: new Date().toISOString(),
       imageUrl: hasReefer ? '/images/media_reefer_cold_chain.jpg' : '/images/hero_yemen_gcc_corridor.jpg',
+      richProfile: initialRichProfile,
       latitude: homeHub.latitude,
       longitude: homeHub.longitude,
     };
     store.trucks.unshift(created);
+    persistTruckProfileOverride(created.id, {
+      model: created.model,
+      plate: created.plate,
+      type: created.type,
+      payloadKg: created.payloadKg,
+      driver: created.driver,
+      license: created.license,
+      rate: created.rate,
+      perKmRateCents: created.perKmRateCents,
+      gcc_cross_border_approved: created.gcc_cross_border_approved,
+      has_reefer_unit: created.has_reefer_unit,
+      pricingProfile: created.pricingProfile,
+      richProfile: initialRichProfile,
+      archived: false,
+    });
     syncMockStoreFromSqlite(store);
     return NextResponse.json(created, { status: 201 });
   }
 
-  // PHASE 4: Update Truck Live Availability, Corridor GPS, Trailer Spec & Compliance Checklist
+  // PHASE 4: Update Truck Identity, Rich Profile, Availability, Pricing & Archive/Restore
   if (path[0] === 'fleet' && path[1] === 'units' && path[2] && path[3] === 'update') {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to update fleet units.' },
+        { status: 401 }
+      );
+    }
     const truck = store.trucks.find((tr) => tr.id === path[2] || tr.slug === path[2]);
     if (!truck) {
       return NextResponse.json({ detail: 'Truck unit not found.' }, { status: 404 });
     }
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        { error: 'SAMPLE_LISTING_READ_ONLY', detail: 'Sample showcase trucks cannot be edited.' },
+        { status: 400 }
+      );
+    }
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const isOwner =
+      (truck.carrier_slug || '').toLowerCase() === (authUser.tenant_slug || '').toLowerCase();
+    if (!isAdmin && !isOwner) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the truck owner or platform admin can update this truck.' },
+        { status: 403 }
+      );
+    }
+
+    const previousPlate = truck.plate;
+
+    // Amend identity fields (name/make/model, plate, type, payload, driver, license, certifications)
+    if (typeof body.model === 'string' && body.model.trim()) {
+      truck.model = body.model.trim().slice(0, 120);
+    } else if (typeof body.make_model === 'string' && body.make_model.trim()) {
+      truck.model = body.make_model.trim().slice(0, 120);
+    }
+    if (typeof body.plate === 'string' && body.plate.trim()) {
+      const nextPlate = body.plate.trim().toUpperCase().slice(0, 40);
+      const conflict = store.trucks.find(
+        (tr) => tr.id !== truck.id && !tr.deleted && normalizePlateKey(tr.plate) === normalizePlateKey(nextPlate)
+      );
+      if (conflict) {
+        return NextResponse.json(
+          { detail: 'Another truck with this plate number already exists.' },
+          { status: 400 }
+        );
+      }
+      truck.plate = nextPlate;
+      truck.slug = normalizeSlug(nextPlate);
+    }
+    if (typeof body.type === 'string' && body.type.trim()) {
+      truck.type = body.type.trim().toUpperCase().slice(0, 32);
+    } else if (typeof body.truck_type === 'string' && body.truck_type.trim()) {
+      truck.type = body.truck_type.trim().toUpperCase().slice(0, 32);
+    }
+    const rawPayload = body.payload_kg ?? body.payload_capacity_kg;
+    if (rawPayload !== undefined && Number(rawPayload) > 0) {
+      truck.payloadKg = Math.round(Number(rawPayload));
+    }
+    if (typeof body.driver === 'string' && body.driver.trim()) {
+      truck.driver = body.driver.trim().slice(0, 140);
+    }
+    if (typeof body.license === 'string' && body.license.trim()) {
+      truck.license = body.license.trim().toUpperCase().slice(0, 64);
+    }
+    if (typeof body.gcc_cross_border_approved === 'boolean') {
+      truck.gcc_cross_border_approved = body.gcc_cross_border_approved;
+    }
+    if (typeof body.has_reefer_unit === 'boolean') {
+      truck.has_reefer_unit = body.has_reefer_unit;
+    }
+
     const allowedStatuses: TruckAvailabilityStatus[] = [
       'AVAILABLE_NOW',
       'AVAILABLE_SOON',
       'EN_ROUTE_LOADED',
       'NOT_AVAILABLE',
       'MAINTENANCE',
+      'ARCHIVED',
     ];
     if (typeof body.status === 'string' && allowedStatuses.includes(body.status as TruckAvailabilityStatus)) {
       truck.status = body.status as TruckAvailabilityStatus;
@@ -2659,37 +4763,654 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (Array.isArray(body.compliance_items)) {
       truck.complianceItems = body.compliance_items as TruckComplianceItem[];
     }
+    if (body.pricing_profile && typeof body.pricing_profile === 'object') {
+      const normalizedPricing = normalizeTruckPricingProfile(
+        body.pricing_profile as Record<string, unknown>,
+        {
+          dailyRateCents: truck.rate,
+          perKmRateCents: truck.perKmRateCents,
+        }
+      );
+      truck.pricingProfile = normalizedPricing;
+      if (normalizedPricing.rate_per_km) {
+        truck.perKmRateCents = Math.round(normalizedPricing.rate_per_km * 100);
+      }
+      if (normalizedPricing.daily_charter_rate) {
+        truck.rate = Math.round(normalizedPricing.daily_charter_rate * 100);
+      }
+    }
+
+    // Merge rich_profile & primary_photo_url
+    const currentRich: TruckRichProfile = { ...(truck.richProfile || {}) };
+    if (body.rich_profile && typeof body.rich_profile === 'object') {
+      const rp = body.rich_profile as Record<string, unknown>;
+      if (rp.year !== undefined) {
+        currentRich.year = Number(rp.year) >= 1980 ? Math.round(Number(rp.year)) : undefined;
+      }
+      if (typeof rp.vin_or_chassis === 'string') {
+        const cleanVin = rp.vin_or_chassis.trim().toUpperCase().slice(0, 64);
+        currentRich.vin_or_chassis = cleanVin || undefined;
+        truck.vin = cleanVin || undefined;
+      }
+      if (typeof rp.dimensions_m === 'string') {
+        currentRich.dimensions_m = rp.dimensions_m.trim().slice(0, 64) || undefined;
+      }
+      if (rp.pallet_capacity !== undefined) {
+        currentRich.pallet_capacity =
+          Number(rp.pallet_capacity) > 0 ? Math.round(Number(rp.pallet_capacity)) : undefined;
+      }
+      if (rp.cbm_capacity !== undefined) {
+        currentRich.cbm_capacity =
+          Number(rp.cbm_capacity) > 0 ? Number(Number(rp.cbm_capacity).toFixed(2)) : undefined;
+      }
+      if (typeof rp.fuel_type === 'string') {
+        currentRich.fuel_type = rp.fuel_type.trim().toUpperCase().slice(0, 24) || undefined;
+      }
+      if (typeof rp.gps_device_id === 'string') {
+        currentRich.gps_device_id = rp.gps_device_id.trim().slice(0, 64) || undefined;
+      }
+      if (typeof rp.driver_license_no === 'string') {
+        const cleanLic = rp.driver_license_no.trim().toUpperCase().slice(0, 64);
+        currentRich.driver_license_no = cleanLic || undefined;
+        if (cleanLic) truck.license = cleanLic;
+      }
+      if (typeof rp.insurance_policy === 'string') {
+        currentRich.insurance_policy = rp.insurance_policy.trim().slice(0, 80) || undefined;
+      }
+      if (typeof rp.roadworthy_verified === 'boolean') {
+        currentRich.roadworthy_verified = rp.roadworthy_verified;
+      }
+      if (typeof rp.un_ngo_certified === 'boolean') {
+        currentRich.un_ngo_certified = rp.un_ngo_certified;
+      }
+      if (typeof rp.cold_chain_certified === 'boolean') {
+        currentRich.cold_chain_certified = rp.cold_chain_certified;
+        truck.has_reefer_unit = rp.cold_chain_certified;
+      }
+      if (typeof rp.notes === 'string') {
+        currentRich.notes = rp.notes.trim().slice(0, 1000) || undefined;
+      }
+      if (typeof rp.primary_photo_url === 'string' && rp.primary_photo_url.trim()) {
+        currentRich.primary_photo_url = rp.primary_photo_url.trim();
+        truck.imageUrl = rp.primary_photo_url.trim();
+        if (Array.isArray(currentRich.media)) {
+          currentRich.media = currentRich.media.map((m) => ({
+            ...m,
+            isPrimary: m.url === rp.primary_photo_url,
+          }));
+        }
+      }
+    }
+    if (typeof body.primary_photo_url === 'string' && body.primary_photo_url.trim()) {
+      currentRich.primary_photo_url = body.primary_photo_url.trim();
+      truck.imageUrl = body.primary_photo_url.trim();
+      if (Array.isArray(currentRich.media)) {
+        currentRich.media = currentRich.media.map((m) => ({
+          ...m,
+          isPrimary: m.url === body.primary_photo_url,
+        }));
+      }
+    }
+    truck.richProfile = currentRich;
+
+    // Archive / Restore toggle (enforce Free-tier 1 active truck cap on restore/unarchive)
+    if (typeof body.archived === 'boolean') {
+      if (body.archived === false && Boolean(truck.archived)) {
+        const tenantSlugForQuota = truck.carrier_slug || authUser.tenant_slug || '';
+        if (tenantSlugForQuota) {
+          const activeOther = countTenantActiveTrucks(store, tenantSlugForQuota, truck.id);
+          const restoreBlocked = buildTruckQuotaLimitResponse(tenantSlugForQuota, activeOther);
+          if (restoreBlocked) {
+            return restoreBlocked;
+          }
+        }
+      }
+      truck.archived = body.archived;
+      if (body.archived) {
+        truck.archivedAt = new Date().toISOString();
+        truck.status = 'ARCHIVED';
+        truck.publicMarketplaceVisible = false;
+      } else {
+        truck.archivedAt = undefined;
+        if (truck.status === 'ARCHIVED') {
+          truck.status =
+            typeof body.status === 'string' &&
+            allowedStatuses.includes(body.status as TruckAvailabilityStatus) &&
+            body.status !== 'ARCHIVED'
+              ? (body.status as TruckAvailabilityStatus)
+              : 'AVAILABLE_NOW';
+        }
+        truck.publicMarketplaceVisible = true;
+      }
+    }
+
     truck.lastPingAt = new Date().toISOString();
+    const targetCarrierSlug = truck.carrier_slug || authUser.tenant_slug || 'al-saeed-overland';
+    const pgUpdated = await pgWriteTenantEntity(targetCarrierSlug, 'truck', {
+      id: truck.id,
+      plate: truck.plate,
+      model: truck.model,
+      type: truck.type,
+      payload_kg: truck.payloadKg || 30000,
+      daily_rental_rate_cents: truck.rate,
+      per_km_rate_cents: truck.perKmRateCents || 225,
+      pricing_profile: (truck.pricingProfile || {}) as unknown as Record<string, unknown>,
+      status: truck.archived ? 'NOT_AVAILABLE' : truck.status,
+      is_public_listed: !truck.archived && (truck.publicMarketplaceVisible ?? true),
+      gcc_approved: Boolean(truck.gcc_cross_border_approved),
+      latitude: truck.latitude,
+      longitude: truck.longitude,
+    });
+
+    // Always persist identity fields into SQLite and rich profile / archive into enterprise_state.json
     try {
-      persistFleetTruckUpsert({
+      const updatedSqlite = updateTruckIdentityInSqlite({
         id: truck.id,
-        carrierSlug: truck.carrier_slug || 'al-saeed-overland',
+        currentPlate: previousPlate,
         plate: truck.plate,
         model: truck.model,
         type: truck.type,
         payloadKg: truck.payloadKg,
-        dailyRentalRateCents: truck.rate,
+        year: currentRich.year,
+        cbmCapacity: currentRich.cbm_capacity,
+        hasReeferUnit: truck.has_reefer_unit,
+        gccApproved: truck.gcc_cross_border_approved,
+        dailyRateCents: truck.rate,
         perKmRateCents: truck.perKmRateCents,
-        status: truck.status,
-        isPublicListed: truck.publicMarketplaceVisible,
-        gccCrossBorderApproved: truck.gcc_cross_border_approved,
-        latitude: truck.latitude,
-        longitude: truck.longitude,
+        status: truck.archived ? 'NOT_AVAILABLE' : truck.status,
+        isPublicListed: !truck.archived && (truck.publicMarketplaceVisible ?? true),
       });
+      if (!updatedSqlite && !pgUpdated) {
+        persistFleetTruckUpsert({
+          id: truck.id,
+          carrierSlug: targetCarrierSlug,
+          plate: truck.plate,
+          model: truck.model,
+          type: truck.type,
+          payloadKg: truck.payloadKg,
+          dailyRentalRateCents: truck.rate,
+          perKmRateCents: truck.perKmRateCents,
+          status: truck.archived ? 'NOT_AVAILABLE' : truck.status,
+          isPublicListed: !truck.archived && (truck.publicMarketplaceVisible ?? true),
+          gccCrossBorderApproved: truck.gcc_cross_border_approved,
+          latitude: truck.latitude,
+          longitude: truck.longitude,
+        });
+      }
     } catch {
-      // Non-fatal if truck is not persisted yet
+      // Non-fatal fallback
     }
+
+    persistTruckProfileOverride(truck.id, {
+      model: truck.model,
+      plate: truck.plate,
+      type: truck.type,
+      payloadKg: truck.payloadKg,
+      driver: truck.driver,
+      license: truck.license,
+      rate: truck.rate,
+      perKmRateCents: truck.perKmRateCents,
+      status: truck.status,
+      gcc_cross_border_approved: truck.gcc_cross_border_approved,
+      has_reefer_unit: truck.has_reefer_unit,
+      pricingProfile: truck.pricingProfile,
+      richProfile: truck.richProfile,
+      archived: Boolean(truck.archived),
+      archivedAt: truck.archivedAt,
+    });
+
     return NextResponse.json(truck);
+  }
+
+  // PHASE 4B: Safe Legacy Truck Ownership Claim & Admin Account Binding (e.g. 1/46850 Fuso)
+  if (route === 'fleet/claim') {
+    const authUser = getAuthenticatedUser(req);
+    const truckIdInput = String(body.truck_id || '').trim();
+    const plateInput = String(body.plate || '').trim();
+    const plateKey = normalizePlateKey(plateInput);
+
+    if (!truckIdInput && !plateKey) {
+      return NextResponse.json(
+        { detail: 'Please specify a truck_id or plate number to claim.' },
+        { status: 400 }
+      );
+    }
+
+    const truck = store.trucks.find((tr) => {
+      if (truckIdInput && (tr.id === truckIdInput || tr.slug === truckIdInput)) return true;
+      if (!plateKey) return false;
+      return normalizePlateKey(tr.plate) === plateKey;
+    });
+
+    if (!truck) {
+      return NextResponse.json(
+        { detail: 'Truck listing not found for the supplied plate or ID.' },
+        { status: 404 }
+      );
+    }
+
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase trucks cannot be claimed. Only real legacy truck listings can be claimed.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const isAdminActor = Boolean(
+      authUser && (authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS')
+    );
+    const isUnclaimed =
+      truck.unclaimedLegacy === true ||
+      (!truck.claimedAt && SEEDED_PLACEHOLDER_TENANT_SLUGS.has((truck.carrier_slug || '').toLowerCase()));
+
+    if (!isUnclaimed && !isAdminActor) {
+      return NextResponse.json(
+        {
+          code: 'TRUCK_ALREADY_CLAIMED',
+          detail:
+            'This truck is already bound to an active verified owner account. Contact Platform Operations if you need ownership transfer.',
+          detail_ar:
+            'هذه الشاحنة مرتبطة بالفعل بحساب مالك موثق ونشط. يرجى التواصل مع عمليات المنصة في حال رغبتك بنقل الملكية.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+
+    // Path A: Admin binding / credential provisioning for a target owner
+    if (isAdminActor && (body.target_email || body.target_tenant_slug)) {
+      const targetEmail = String(body.target_email || '').trim().toLowerCase();
+      const resetPassword = String(body.reset_password || '').trim();
+      let targetUser = targetEmail
+        ? store.users.find((u) => u.email.toLowerCase() === targetEmail)
+        : undefined;
+
+      if (!targetUser && targetEmail) {
+        if (resetPassword.length < 8) {
+          return NextResponse.json(
+            { detail: 'When provisioning a new owner account, provide reset_password (min 8 chars).' },
+            { status: 400 }
+          );
+        }
+        const fullNameEn = String(body.full_name_en || targetEmail.split('@')[0]).trim();
+        const fullNameAr = String(body.full_name_ar || fullNameEn).trim();
+        const companyNameEn = String(body.company_name_en || `${fullNameEn} Transport`).trim();
+        const companyNameAr = String(body.company_name_ar || companyNameEn).trim();
+        const phone = String(body.phone || '+967770000000').trim();
+        const tenantId = newSqliteUuid();
+        const userId = newSqliteUuid();
+        const rawSlug = normalizeSlug(String(body.target_tenant_slug || companyNameEn)) || `fleet-${tenantId.slice(0, 6)}`;
+        const finalSlug = store.tenants.some((tn) => tn.slug === rawSlug)
+          ? `${rawSlug}-${tenantId.slice(0, 4)}`
+          : rawSlug;
+        const passwordHash = hashPasswordScrypt(resetPassword);
+
+        persistRegisteredTenantAndUser({
+          tenantId,
+          tenantSlug: finalSlug,
+          companyNameEn,
+          companyNameAr,
+          track: 'CARRIER',
+          currency: 'USD',
+          locale: 'ar',
+          brandingConfig: { primary_color: '#d97706', accent_color: '#10b981' },
+          userId,
+          email: targetEmail,
+          phone,
+          passwordHash,
+          fullNameEn,
+          fullNameAr,
+          role: 'CARRIER_ADMIN',
+        });
+
+        const provisionedTenant: TenantPublicProfile = {
+          id: tenantId,
+          slug: finalSlug,
+          tenant_type: 'CARRIER',
+          name_en: companyNameEn,
+          name_ar: companyNameAr,
+          city_en: truck.city_en || "Sana'a",
+          city_ar: truck.city_ar || 'صنعاء',
+          country_iso2: 'YE',
+          kyc_verified: false,
+          rating: 5.0,
+          completed_trips: 0,
+          active_trucks_count: 1,
+          active_loads_count: 0,
+          corridors_en: ['All Yemen & GCC Corridors'],
+          corridors_ar: ['جميع ممرات اليمن والخليج'],
+          description_en: 'Verified carrier fleet linked via Trucker OS owner recovery.',
+          description_ar: 'أسطول نقل تم ربطه عبر نظام توثيق ملكية الشاحنات في تراكر أُو إس.',
+          contact_phone: phone,
+          contact_email: targetEmail,
+          dual_role_enabled: false,
+          branding: { primary_color: '#d97706', accent_color: '#10b981', logo_initials: companyNameEn.slice(0, 2).toUpperCase() },
+        };
+        store.tenants.unshift(provisionedTenant);
+        targetUser = {
+          id: userId,
+          email: targetEmail,
+          phone,
+          full_name_en: fullNameEn,
+          full_name_ar: fullNameAr,
+          role: 'CARRIER_ADMIN',
+          active_role: 'CARRIER',
+          available_roles: ['CARRIER'],
+          avatar_url: '',
+          bio_en: 'Fleet Owner',
+          bio_ar: 'مالك شاحنة وأسطول',
+          company_role_title: 'Fleet Owner',
+          tenant_id: tenantId,
+          tenant_slug: finalSlug,
+          tenant_name_en: companyNameEn,
+          tenant_name_ar: companyNameAr,
+          tenant_type: 'CARRIER',
+          linked_organizations: [
+            {
+              tenant_id: tenantId,
+              slug: finalSlug,
+              name_en: companyNameEn,
+              name_ar: companyNameAr,
+              tenant_type: 'CARRIER',
+              roles: ['CARRIER'],
+            },
+          ],
+          currency: 'USD',
+          payout_currency: 'USD',
+          locale: 'ar',
+          whatsapp_verified: false,
+          two_factor_enabled: false,
+          two_factor_method: 'NONE',
+          notification_preferences: { in_app: true, whatsapp: true, email: true },
+          kyc_verified: false,
+          onboarding_completed: false,
+          is_active: true,
+          password_hash: passwordHash,
+        };
+        store.users.unshift(targetUser);
+      } else if (targetUser && resetPassword.length >= 8) {
+        const newHash = hashPasswordScrypt(resetPassword);
+        targetUser.password_hash = newHash;
+        persistUserPasswordReset({ id: targetUser.id, email: targetUser.email, passwordHash: newHash });
+      }
+
+      if (!targetUser) {
+        return NextResponse.json({ detail: 'Target owner account not found.' }, { status: 404 });
+      }
+
+      truck.carrier_slug = targetUser.tenant_slug;
+      truck.carrier_name_en = targetUser.tenant_name_en;
+      truck.carrier_name_ar = targetUser.tenant_name_ar;
+      truck.unclaimedLegacy = false;
+      truck.claimedOwnerEmail = targetUser.email;
+      truck.claimedAt = nowIso;
+
+      reassignTruckTenantInSqlite(truck.id, targetUser.tenant_slug);
+      persistTruckOwnershipClaim({
+        truckId: truck.id,
+        plate: truck.plate,
+        tenantSlug: targetUser.tenant_slug,
+        tenantNameEn: targetUser.tenant_name_en,
+        tenantNameAr: targetUser.tenant_name_ar,
+        ownerEmail: targetUser.email,
+        ownerPhone: targetUser.phone,
+        claimedByUserId: targetUser.id,
+        claimedAt: nowIso,
+        claimedByRole: authUser!.role,
+      });
+
+      return NextResponse.json({
+        claimed: true,
+        adminBound: true,
+        truck,
+        owner: sanitizeUser(targetUser),
+      });
+    }
+
+    // Path B: Authenticated owner claiming an unclaimed legacy truck into their own account
+    if (authUser) {
+      if (SEEDED_PLACEHOLDER_TENANT_SLUGS.has((authUser.tenant_slug || '').toLowerCase()) && !isAdminActor) {
+        return NextResponse.json(
+          {
+            detail:
+              'Please register or sign in with your own real carrier account to claim this truck (demo placeholder accounts cannot claim real trucks).',
+          },
+          { status: 400 }
+        );
+      }
+      truck.carrier_slug = authUser.tenant_slug;
+      truck.carrier_name_en = authUser.tenant_name_en;
+      truck.carrier_name_ar = authUser.tenant_name_ar;
+      truck.unclaimedLegacy = false;
+      truck.claimedOwnerEmail = authUser.email;
+      truck.claimedAt = nowIso;
+
+      reassignTruckTenantInSqlite(truck.id, authUser.tenant_slug);
+      persistTruckOwnershipClaim({
+        truckId: truck.id,
+        plate: truck.plate,
+        tenantSlug: authUser.tenant_slug,
+        tenantNameEn: authUser.tenant_name_en,
+        tenantNameAr: authUser.tenant_name_ar,
+        ownerEmail: authUser.email,
+        ownerPhone: authUser.phone,
+        claimedByUserId: authUser.id,
+        claimedAt: nowIso,
+        claimedByRole: authUser.role,
+      });
+
+      return NextResponse.json({
+        claimed: true,
+        provisioned: false,
+        truck,
+        user: sanitizeUser(authUser),
+      });
+    }
+
+    // Path C: Self-service legacy owner without username/password yet — provision carrier account + claim
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    const fullNameEn = String(body.full_name_en || body.full_name || '').trim();
+    const fullNameAr = String(body.full_name_ar || fullNameEn).trim();
+    const phone = String(body.phone || '').trim();
+    const companyNameEn = String(body.company_name_en || `${fullNameEn} Fleet`).trim();
+    const companyNameAr = String(body.company_name_ar || companyNameEn).trim();
+
+    if (!email || !email.includes('@') || password.length < 8 || fullNameEn.length < 2 || phone.length < 6) {
+      return NextResponse.json(
+        {
+          detail:
+            'To claim this truck and create your owner credentials, provide full_name_en, phone, valid email, and a password (min 8 characters).',
+          detail_ar:
+            'لتوثيق ملكية الشاحنة وإنشاء حسابك، يرجى إدخال الاسم الكامل ورقم الهاتف وبريد إلكتروني صحيح وكلمة مرور لا تقل عن 8 أحرف.',
+        },
+        { status: 400 }
+      );
+    }
+
+    if (store.users.some((u) => u.email.toLowerCase() === email)) {
+      return NextResponse.json(
+        {
+          detail: 'This email is already registered. Please sign in first, then click Claim Truck.',
+          detail_ar: 'هذا البريد مسجل بالفعل. يرجى تسجيل الدخول أولاً ثم النقر على ربط ملكية الشاحنة.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const tenantId = newSqliteUuid();
+    const userId = newSqliteUuid();
+    const baseSlug = normalizeSlug(companyNameEn) || `carrier-${tenantId.slice(0, 6)}`;
+    const finalSlug = store.tenants.some((tn) => tn.slug === baseSlug)
+      ? `${baseSlug}-${tenantId.slice(0, 4)}`
+      : baseSlug;
+    const passwordHash = hashPasswordScrypt(password);
+
+    try {
+      persistRegisteredTenantAndUser({
+        tenantId,
+        tenantSlug: finalSlug,
+        companyNameEn,
+        companyNameAr,
+        track: 'CARRIER',
+        currency: 'USD',
+        locale: 'ar',
+        brandingConfig: { primary_color: '#d97706', accent_color: '#10b981' },
+        userId,
+        email,
+        phone,
+        passwordHash,
+        fullNameEn,
+        fullNameAr,
+        role: 'CARRIER_ADMIN',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (/UNIQUE/i.test(msg)) {
+        return NextResponse.json(
+          { detail: 'An account with this email or phone already exists. Please sign in first.' },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        { detail: 'Unable to provision owner account in SQLite database.' },
+        { status: 500 }
+      );
+    }
+
+    const newTenant: TenantPublicProfile = {
+      id: tenantId,
+      slug: finalSlug,
+      tenant_type: 'CARRIER',
+      name_en: companyNameEn,
+      name_ar: companyNameAr,
+      city_en: truck.city_en || "Sana'a",
+      city_ar: truck.city_ar || 'صنعاء',
+      country_iso2: 'YE',
+      kyc_verified: false,
+      rating: 5.0,
+      completed_trips: 0,
+      active_trucks_count: 1,
+      active_loads_count: 0,
+      corridors_en: ['All Yemen & GCC Corridors'],
+      corridors_ar: ['جميع ممرات اليمن والخليج'],
+      description_en: 'Verified owner-operator account provisioned via Trucker OS legacy truck recovery.',
+      description_ar: 'حساب ناقل تم تفعيله عبر توثيق ملكية الشاحنة في تراكر أُو إس.',
+      contact_phone: phone,
+      contact_email: email,
+      dual_role_enabled: false,
+      branding: {
+        primary_color: '#d97706',
+        accent_color: '#10b981',
+        logo_initials: companyNameEn.slice(0, 2).toUpperCase(),
+      },
+    };
+    const newUser: StoredUser = {
+      id: userId,
+      email,
+      phone,
+      full_name_en: fullNameEn,
+      full_name_ar: fullNameAr,
+      role: 'CARRIER_ADMIN',
+      active_role: 'CARRIER',
+      available_roles: ['CARRIER'],
+      avatar_url: '',
+      bio_en: 'Owner-Operator / Fleet Owner',
+      bio_ar: 'مالك شاحنة وأسطول نقل',
+      company_role_title: 'Fleet Owner',
+      tenant_id: tenantId,
+      tenant_slug: finalSlug,
+      tenant_name_en: companyNameEn,
+      tenant_name_ar: companyNameAr,
+      tenant_type: 'CARRIER',
+      linked_organizations: [
+        {
+          tenant_id: tenantId,
+          slug: finalSlug,
+          name_en: companyNameEn,
+          name_ar: companyNameAr,
+          tenant_type: 'CARRIER',
+          roles: ['CARRIER'],
+        },
+      ],
+      currency: 'USD',
+      payout_currency: 'USD',
+      locale: 'ar',
+      whatsapp_verified: false,
+      two_factor_enabled: false,
+      two_factor_method: 'NONE',
+      notification_preferences: { in_app: true, whatsapp: true, email: true },
+      kyc_verified: false,
+      onboarding_completed: false,
+      is_active: true,
+      password_hash: passwordHash,
+    };
+
+    store.tenants.unshift(newTenant);
+    store.users.unshift(newUser);
+
+    truck.carrier_slug = finalSlug;
+    truck.carrier_name_en = companyNameEn;
+    truck.carrier_name_ar = companyNameAr;
+    truck.driver = `${fullNameAr} (${phone})`;
+    truck.unclaimedLegacy = false;
+    truck.claimedOwnerEmail = email;
+    truck.claimedAt = nowIso;
+
+    reassignTruckTenantInSqlite(truck.id, finalSlug);
+    persistTruckOwnershipClaim({
+      truckId: truck.id,
+      plate: truck.plate,
+      tenantSlug: finalSlug,
+      tenantNameEn: companyNameEn,
+      tenantNameAr: companyNameAr,
+      ownerEmail: email,
+      ownerPhone: phone,
+      claimedByUserId: userId,
+      claimedAt: nowIso,
+      claimedByRole: 'CARRIER_ADMIN',
+    });
+
+    const token = createSignedSessionToken(newUser);
+    const res = NextResponse.json(
+      {
+        claimed: true,
+        provisioned: true,
+        authenticated: true,
+        access_token: token,
+        user: sanitizeUser(newUser),
+        tenant: newTenant,
+        truck,
+      },
+      { status: 201 }
+    );
+    return attachSessionCookie(req, res, token);
   }
 
   // PHASE 4: Direct Truck Rental Request (Shipper -> Carrier)
   if (route === 'fleet/rentals') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to request truck rentals.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'SHIPPER');
     const truckId = String(body.truck_id || '').trim();
     const truck = store.trucks.find((tr) => tr.id === truckId || tr.slug === truckId);
     if (!truck) {
       return NextResponse.json({ detail: 'Selected truck not found.' }, { status: 404 });
+    }
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase trucks are read-only previews and cannot be rented.',
+        },
+        { status: 400 }
+      );
     }
     const days = Math.max(1, Math.min(60, Math.round(Number(body.days || 2))));
     const dailyRateCents =
@@ -2727,16 +5448,26 @@ export async function POST(req: NextRequest, context: RouteContext) {
     dispatchPlatformNotification({
       recipientTenantSlug: rental.carrierSlug,
       recipientRoleScope: 'CARRIER',
+      idempotencyKey: `rental-req:${rental.id}`,
       category: 'DIRECT_RENTAL',
       priority: 'HIGH',
       titleEn: `Direct Truck Rental Request — ${rental.referenceCode}`,
       titleAr: `طلب تأجير شاحنة مباشر — ${rental.referenceCode}`,
       bodyEn: `${rental.shipperNameEn} requested ${rental.truckPlate} for ${rental.days} day(s) (${originHubCode} → ${destinationHubCode}).`,
       bodyAr: `طلب ${rental.shipperNameAr} تأجير الشاحنة ${rental.truckPlate} لمدة ${rental.days} أيام (${originHubCode} ← ${destinationHubCode}).`,
-      deepLink: '/truck-portal',
+      deepLink: `/truck-portal?tab=TRIPS&entityId=${encodeURIComponent(rental.id)}`,
       operationId: rental.id,
-      channels: ['IN_APP', 'WHATSAPP'],
-      whatsappPhone: '+967771234567',
+      source: {
+        href: `/truck-portal?tab=TRIPS&entityId=${encodeURIComponent(rental.id)}`,
+        portal: 'truck-portal',
+        tab: 'TRIPS',
+        entityType: 'DIRECT_RENTAL',
+        entityId: rental.id,
+        operationId: rental.id,
+        labelEn: `Carrier Trips · ${rental.referenceCode}`,
+        labelAr: `رحلات الناقل · ${rental.referenceCode}`,
+      },
+      channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
     });
     return NextResponse.json(rental, { status: 201 });
   }
@@ -2744,6 +5475,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: Carrier Responds to Direct Truck Rental (ACCEPT / COUNTER / DECLINE)
   if (path[0] === 'fleet' && path[1] === 'rentals' && path[2] && path[3] === 'respond') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to respond to rentals.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'CARRIER');
     const rental = store.rentals.find((r) => r.id === path[2]);
     if (!rental) {
@@ -2835,16 +5569,26 @@ export async function POST(req: NextRequest, context: RouteContext) {
     dispatchPlatformNotification({
       recipientTenantSlug: rental.shipperSlug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `rental-accept:${rental.id}:${linkedShipment.id}`,
       category: 'DIRECT_RENTAL',
       priority: 'HIGH',
       titleEn: `Truck Rental Confirmed — ${linkedShipment.ref}`,
       titleAr: `تم تأكيد تأجير الشاحنة — ${linkedShipment.ref}`,
       bodyEn: `${rental.carrierNameEn} accepted ${rental.truckPlate} for ${rental.days} day(s). Live tracking & chat are active.`,
       bodyAr: `وافق ${rental.carrierNameAr} على تأجير ${rental.truckPlate} لمدة ${rental.days} أيام. التتبع والمحادثة مفعلان.`,
-      deepLink: `/shipments/${linkedShipment.id}`,
+      deepLink: `/shipments/${linkedShipment.id}?section=tracking`,
       operationId: linkedShipment.id,
-      channels: ['IN_APP', 'EMAIL'],
-      emailTo: 'dispatch@redsea-trade.ye',
+      source: {
+        href: `/shipments/${linkedShipment.id}?section=tracking`,
+        portal: 'shipments',
+        section: 'tracking',
+        entityType: 'SHIPMENT',
+        entityId: linkedShipment.id,
+        operationId: linkedShipment.id,
+        labelEn: `Rental Confirmed · ${linkedShipment.ref}`,
+        labelAr: `تأكيد التأجير · ${linkedShipment.ref}`,
+      },
+      channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       emailTemplate: 'BID_AWARD_RENTAL',
     });
 
@@ -2859,6 +5603,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: Publish Shipment with Hub Geofences, SKU/UoM, Booking Mode & Integer Cents
   if (route === 'shipments/publish') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to publish shipments.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'SHIPPER');
     const titleAr = String(body.title_ar || '').trim();
     const titleEn = String(body.title_en || '').trim() || titleAr;
@@ -2873,19 +5620,84 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
     const originEn = String(body.origin_label || originHub.name_en).split('|')[0].trim();
     const destEn = String(body.destination_label || destHub.name_en).split('|')[0].trim();
+    const distKm = Math.max(
+      70,
+      Math.round(haversineKm(originHub.latitude, originHub.longitude, destHub.latitude, destHub.longitude) * 1.26)
+    );
+    const cargoWeightKg = Math.max(100, Math.round(Number(body.cargo_weight_kg || (Number(body.weight_mt || 0) > 0 ? Number(body.weight_mt) * 1000 : 24000))));
+    const weightMt =
+      Number(body.weight_mt || 0) > 0
+        ? Math.round(Number(body.weight_mt) * 1000) / 1000
+        : Math.round((cargoWeightKg / 1000) * 1000) / 1000;
+    const volumeCbm = Number(body.volume_cbm || body.cargo_volume_cbm || 0) > 0
+      ? Number(body.volume_cbm || body.cargo_volume_cbm)
+      : undefined;
+    const palletCount = Number(body.pallet_count || 0) > 0
+      ? Math.round(Number(body.pallet_count))
+      : undefined;
+
+    const rawPricingObj: Record<string, unknown> =
+      body.pricing_profile && typeof body.pricing_profile === 'object'
+        ? { ...(body.pricing_profile as Record<string, unknown>) }
+        : {
+            pricing_mode: body.pricing_mode || 'PER_LOAD',
+            currency: body.currency || 'USD',
+            unit_rate: body.unit_rate,
+            quantity: body.quantity,
+            total_price: body.total_price ?? body.target_rate_usd,
+            pallet_count: palletCount,
+            volume_cbm: volumeCbm,
+            weight_mt: weightMt,
+            weight_kg: cargoWeightKg,
+            origin: originEn,
+            destination: destEn,
+            distance_km: distKm,
+            partial_load: Boolean(body.partial_load),
+          };
+    const rawHumanitarian =
+      body.humanitarian && typeof body.humanitarian === 'object'
+        ? (body.humanitarian as Record<string, unknown>)
+        : rawPricingObj.humanitarian && typeof rawPricingObj.humanitarian === 'object'
+          ? (rawPricingObj.humanitarian as Record<string, unknown>)
+          : authUser.tenant_type === 'NGO_HUMANITARIAN'
+            ? {
+                is_humanitarian: true,
+                cluster: 'MULTI_SECTOR_RELIEF',
+                convoy_size: 1,
+                deconfliction_status: 'PENDING_SUBMISSION',
+                dedicated_humanitarian_only: true,
+                cold_chain_telemetry_required: Boolean(body.requires_temp_control),
+                commercial_platform_fee_pct: 0,
+              }
+            : null;
+    if (rawHumanitarian) {
+      rawPricingObj.humanitarian = {
+        ...rawHumanitarian,
+        is_humanitarian: true,
+        commercial_platform_fee_pct: 0,
+      };
+    }
+    const shipmentPricingProfile = normalizeShipmentPricingProfile(rawPricingObj, {
+      cargoWeightKg,
+      distanceKm: distKm,
+      totalRateCents:
+        typeof body.target_rate_cents === 'number' && Number.isSafeInteger(body.target_rate_cents) && body.target_rate_cents > 0
+          ? body.target_rate_cents
+          : Math.round(Number(body.target_rate_usd || 1450) * 100),
+    });
+    const calculatedQuote = calculateShipmentTotalQuote(shipmentPricingProfile);
     const rateCents =
       typeof body.target_rate_cents === 'number' && Number.isSafeInteger(body.target_rate_cents) && body.target_rate_cents > 0
         ? body.target_rate_cents
-        : Math.round(Number(body.target_rate_usd || 1450) * 100);
+        : calculatedQuote.totalUsdCents > 0
+          ? calculatedQuote.totalUsdCents
+          : Math.round(Number(body.target_rate_usd || 1450) * 100);
+    shipmentPricingProfile.total_price = Math.round(rateCents) / 100;
 
     const bookingRaw = String(body.booking_mode || 'PUBLIC_BID').toUpperCase() as BookingMode;
     const bookingMode: BookingMode =
       bookingRaw === 'DIRECT_RENTAL' || bookingRaw === 'MANAGED_RATE' ? bookingRaw : 'PUBLIC_BID';
     const ref = `TRK-YE-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`;
-    const distKm = Math.max(
-      70,
-      Math.round(haversineKm(originHub.latitude, originHub.longitude, destHub.latitude, destHub.longitude) * 1.26)
-    );
 
     const skuItems: ShipmentSkuItem[] = Array.isArray(body.sku_items)
       ? (body.sku_items as ShipmentSkuItem[])
@@ -2905,7 +5717,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       : undefined;
 
     const created = {
-      id: `shp-${crypto.randomUUID().slice(0, 8)}`,
+      id: newSqliteUuid(),
       slug: normalizeSlug(ref),
       ref,
       trackingToken: ref,
@@ -2916,7 +5728,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
       routeAr: `${originHub.name_ar} ← ${destHub.name_ar}`,
       originHubCode: originHub.hub_code,
       destinationHubCode: destHub.hub_code,
-      cargoWeightKg: Number(body.cargo_weight_kg || 24000),
+      cargoWeightKg,
+      weightMt,
+      volumeCbm,
+      palletCount,
+      pricingProfile: shipmentPricingProfile,
+      humanitarian: shipmentPricingProfile.humanitarian,
       requiredTruckType: String(body.required_truck_type || 'FLATBED_12M'),
       commodityCategory: String(body.commodity_category || 'GENERAL_CARGO'),
       urgency: (String(body.urgency || 'STANDARD').toUpperCase() as UrgencyLevel) || 'STANDARD',
@@ -2952,6 +5769,52 @@ export async function POST(req: NextRequest, context: RouteContext) {
     };
     store.shipments.unshift(created);
 
+    await pgWriteTenantEntity(actor.tenantSlug, 'shipment', {
+      id: created.id,
+      reference_code: created.ref,
+      origin_hub_code: created.originHubCode,
+      destination_hub_code: created.destinationHubCode,
+      origin_address_en: originEn,
+      origin_address_ar: originHub.name_ar,
+      destination_address_en: destEn,
+      destination_address_ar: destHub.name_ar,
+      title_en: created.titleEn,
+      title_ar: created.titleAr,
+      commodity_category: created.commodityCategory,
+      required_truck_type: created.requiredTruckType,
+      cargo_weight_kg: cargoWeightKg,
+      weight_mt: weightMt,
+      volume_cbm: volumeCbm || 24,
+      pallet_count: palletCount ?? null,
+      distance_km: distKm,
+      requires_temperature_control: created.requiresTempControl,
+      target_temp_celsius: created.targetTempCelsius,
+      contact_phone: created.contactPhone,
+      target_rate_cents: rateCents,
+      currency: shipmentPricingProfile.currency,
+      pricing_mode: shipmentPricingProfile.pricing_mode,
+      unit_rate_cents: shipmentPricingProfile.unit_rate
+        ? Math.round(shipmentPricingProfile.unit_rate * 100)
+        : 0,
+      pricing_quantity: calculatedQuote.effectiveQuantity,
+      pricing_profile: shipmentPricingProfile as unknown as Record<string, unknown>,
+    });
+
+    const matchedTrucks = matchTrucksToShipment(store.trucks, {
+      origin: originEn,
+      destination: destEn,
+      distanceKm: distKm,
+      palletCount,
+      weightMt,
+      weightKg: cargoWeightKg,
+      volumeCbm,
+      targetRateUsdCents: rateCents,
+      pricingMode: shipmentPricingProfile.pricing_mode,
+      partialLoad: shipmentPricingProfile.partial_load,
+      requiredTruckType: created.requiredTruckType,
+      requiresTempControl: created.requiresTempControl,
+    }).slice(0, 6);
+
     recordAuditEvent({
       shipmentId: created.id,
       eventType: 'PUBLISHED',
@@ -2975,16 +5838,332 @@ export async function POST(req: NextRequest, context: RouteContext) {
       channels: ['IN_APP'],
     });
 
-    return NextResponse.json(created, { status: 201 });
+    return NextResponse.json({ ...created, matched_trucks: matchedTrucks }, { status: 201 });
+  }
+
+  // Receipt-backed Official Vouchers (سند), 24h Standby Logging, Proof Bundle & Shipper Settlement
+  if (path[0] === 'shipments' && path[1] && path[2] === 'expenses' && path[3]) {
+    const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json(
+        { detail: 'Authentication required to manage shipment expenses and proof documents.' },
+        { status: 401 }
+      );
+    }
+    const shipment = findShipmentByAnyIdentifier(path[1]);
+    if (!shipment) {
+      return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    if (isSampleDemoShipment(shipment)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase shipments are read-only previews and cannot record real expenses or proofs.',
+        },
+        { status: 400 }
+      );
+    }
+    if (isCustomsBrokerUser(authUser) && !isAuthorizedBrokerForShipment(authUser, shipment)) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only an AUTHORIZED assigned customs broker may attach expenses or proofs to this shipment.' },
+        { status: 403 }
+      );
+    }
+    const actor = resolveActorMeta(authUser, isCustomsBrokerUser(authUser) ? 'BROKER' : 'CARRIER');
+    const persistShipmentExpenses = async () => {
+      await pgWriteTenantEntity(shipment.shipperSlug || actor.tenantSlug || 'trucker-ye', 'shipment', {
+        id: shipment.id,
+        reference_code: shipment.ref,
+        title_en: shipment.titleEn,
+        title_ar: shipment.titleAr,
+        origin_hub_code: shipment.originHubCode || 'YE-HOD',
+        destination_hub_code: shipment.destinationHubCode || 'YE-SAH',
+        cargo_weight_kg: shipment.cargoWeightKg || 20000,
+        weight_mt: shipment.weightMt,
+        volume_cbm: shipment.volumeCbm || 24,
+        pallet_count: shipment.palletCount,
+        target_rate_cents: shipment.rate,
+        pricing_mode: shipment.pricingProfile?.pricing_mode || 'PER_LOAD',
+        pricing_profile: shipment.pricingProfile || {},
+        official_vouchers: shipment.officialVouchers || [],
+        standby_logs: shipment.standbyLogs || [],
+        proof_bundle: evaluateProofBundle(shipment.proofBundle),
+        customs_clearance: shipment.customs_clearance || {},
+      });
+    };
+
+    const action = path[3];
+
+    if (action === 'voucher') {
+      const voucherNumber = String(body.voucher_number || '').trim();
+      const authorityName = String(body.authority_name || '').trim();
+      const rawAmount = Number(body.amount);
+      if (!voucherNumber || !authorityName || !Number.isFinite(rawAmount) || rawAmount <= 0) {
+        return NextResponse.json(
+          {
+            detail:
+              'Official voucher number (رقم السند), issuing authority (الجهة), and positive amount are required.',
+          },
+          { status: 400 }
+        );
+      }
+      const rawCurr = String(body.currency || 'USD').toUpperCase() as CurrencyCode;
+      const currency: CurrencyCode = CURRENCY_CODES.includes(rawCurr) ? rawCurr : 'USD';
+      const ratePerUsd = CURRENCY_SPECS[currency]?.defaultRatePerUsd || 1;
+      const amountUsdCents = Math.max(1, Math.round((rawAmount / ratePerUsd) * 100));
+      const validCats: OfficialVoucherCategory[] = [
+        'HIGHWAY_TOLL',
+        'BORDER_CUSTOMS',
+        'PORT_GATE_FEE',
+        'WEIGHBRIDGE_FEE',
+        'SECURITY_CHECKPOINT',
+        'ESCORT_PERMIT',
+        'MUNICIPAL_TAX',
+        'OTHER_OFFICIAL',
+      ];
+      const rawCat = String(body.category || 'OTHER_OFFICIAL').toUpperCase() as OfficialVoucherCategory;
+      const category: OfficialVoucherCategory = validCats.includes(rawCat) ? rawCat : 'OTHER_OFFICIAL';
+
+      const voucher: ShipmentOfficialVoucher = {
+        id: `vnd-${crypto.randomUUID().slice(0, 8)}`,
+        shipmentId: shipment.id,
+        voucherNumber,
+        authorityName,
+        category,
+        amountUsdCents,
+        originalAmount: rawAmount,
+        currency,
+        receiptAttachmentUrl: String(body.receipt_attachment_url || body.receipt_attachment || '').trim() || undefined,
+        receiptFileName: String(body.receipt_file_name || '').trim() || undefined,
+        notes: String(body.notes || '').trim() || undefined,
+        status: 'PENDING_REVIEW',
+        submittedByName: actor.name,
+        submittedByRole: actor.role,
+        submittedAt: new Date().toISOString(),
+      };
+      shipment.officialVouchers = [voucher, ...(shipment.officialVouchers || [])];
+      await persistShipmentExpenses();
+
+      const summary = calculateShipmentExpenseSettlement(
+        shipment.rate,
+        shipment.officialVouchers,
+        shipment.standbyLogs || [],
+        shipment.proofBundle
+      );
+      return NextResponse.json({ voucher, summary }, { status: 201 });
+    }
+
+    if (action === 'standby') {
+      const waitingHours = Number(body.waiting_hours);
+      if (!Number.isFinite(waitingHours) || waitingHours <= 0) {
+        return NextResponse.json({ detail: 'waiting_hours must be a positive number.' }, { status: 400 });
+      }
+      const validStages: StandbyLocationStage[] = ['LOADING', 'UNLOADING', 'BORDER', 'PORT'];
+      const rawStage = String(body.location_stage || 'PORT').toUpperCase() as StandbyLocationStage;
+      const locationStage: StandbyLocationStage = validStages.includes(rawStage) ? rawStage : 'PORT';
+      const assignedTruck = shipment.assignedTruckId
+        ? store.trucks.find((tr) => tr.id === shipment.assignedTruckId)
+        : undefined;
+      const truckProf = assignedTruck?.pricingProfile
+        ? normalizeTruckPricingProfile(assignedTruck.pricingProfile)
+        : undefined;
+      const truckType = String(body.truck_type || assignedTruck?.type || shipment.requiredTruckType || 'FLATBED_12M');
+      const graceHours =
+        body.grace_hours !== undefined && Number.isFinite(Number(body.grace_hours))
+          ? Math.max(0, Number(body.grace_hours))
+          : (truckProf?.standby_grace_hours ?? 12);
+      const ratePer24h =
+        body.rate_per_24h !== undefined && Number(body.rate_per_24h) > 0
+          ? Number(body.rate_per_24h)
+          : (truckProf?.standby_rate_per_24h ?? getDefaultStandby24hRate(truckType));
+      const isReefer =
+        Boolean(body.is_reefer) ||
+        Boolean(shipment.requiresTempControl) ||
+        truckType.toUpperCase().includes('REEFER');
+      const reeferSurcharge =
+        body.reefer_standby_per_24h !== undefined && Number(body.reefer_standby_per_24h) >= 0
+          ? Number(body.reefer_standby_per_24h)
+          : (truckProf?.reefer_standby_per_24h ?? 0);
+      const rawCurr = String(body.currency || truckProf?.standby_currency || 'USD').toUpperCase() as CurrencyCode;
+      const currency: CurrencyCode = CURRENCY_CODES.includes(rawCurr) ? rawCurr : 'USD';
+
+      const calc = calculateStandbyCharge({
+        waitingHours,
+        graceHours,
+        ratePer24h,
+        reeferStandbyPer24h: reeferSurcharge,
+        isReefer,
+        standbyEnabled: true,
+      });
+
+      const standbyLog: ShipmentStandbyLog = {
+        id: `stb-${crypto.randomUUID().slice(0, 8)}`,
+        shipmentId: shipment.id,
+        locationStage,
+        waitingHours,
+        graceHours,
+        billableHours: calc.billableHours,
+        billable24hBlocks: calc.billable24hBlocks,
+        ratePer24hUsd: ratePer24h,
+        reeferSurchargePer24hUsd: isReefer && reeferSurcharge > 0 ? reeferSurcharge : undefined,
+        totalUsdCents: calc.totalUsdCents,
+        currency,
+        notes: String(body.notes || '').trim() || undefined,
+        status: 'PENDING_REVIEW',
+        loggedByName: actor.name,
+        loggedAt: new Date().toISOString(),
+      };
+      shipment.standbyLogs = [standbyLog, ...(shipment.standbyLogs || [])];
+      await persistShipmentExpenses();
+
+      const summary = calculateShipmentExpenseSettlement(
+        shipment.rate,
+        shipment.officialVouchers || [],
+        shipment.standbyLogs,
+        shipment.proofBundle
+      );
+      return NextResponse.json({ standbyLog, calc, summary }, { status: 201 });
+    }
+
+    if (action === 'proof-bundle') {
+      const cur = shipment.proofBundle || { isComplete: false };
+      const nextBundle = evaluateProofBundle({
+        ...cur,
+        deliveryNoteRef:
+          body.delivery_note_ref !== undefined
+            ? String(body.delivery_note_ref || '').trim() || undefined
+            : cur.deliveryNoteRef,
+        deliveryNoteUrl:
+          body.delivery_note_url !== undefined
+            ? String(body.delivery_note_url || '').trim() || undefined
+            : cur.deliveryNoteUrl,
+        epodRef:
+          body.epod_ref !== undefined
+            ? String(body.epod_ref || '').trim() || undefined
+            : cur.epodRef,
+        epodUrl:
+          body.epod_url !== undefined
+            ? String(body.epod_url || '').trim() || undefined
+            : cur.epodUrl,
+        epodSignerName:
+          body.epod_signer_name !== undefined
+            ? String(body.epod_signer_name || '').trim() || undefined
+            : cur.epodSignerName,
+        signedWaybillRef:
+          body.signed_waybill_ref !== undefined
+            ? String(body.signed_waybill_ref || '').trim() || undefined
+            : cur.signedWaybillRef,
+        signedWaybillUrl:
+          body.signed_waybill_url !== undefined
+            ? String(body.signed_waybill_url || '').trim() || undefined
+            : cur.signedWaybillUrl,
+        updatedAt: new Date().toISOString(),
+      });
+      shipment.proofBundle = nextBundle;
+      await persistShipmentExpenses();
+
+      const summary = calculateShipmentExpenseSettlement(
+        shipment.rate,
+        shipment.officialVouchers || [],
+        shipment.standbyLogs || [],
+        shipment.proofBundle
+      );
+      return NextResponse.json({ proofBundle: nextBundle, summary });
+    }
+
+    if (action === 'settle') {
+      const role = String(authUser.role || '').toUpperCase();
+      const activeRole = String(authUser.active_role || '').toUpperCase();
+      const allowed =
+        ['SUPER_ADMIN', 'PLATFORM_OPS', 'SHIPPER_ADMIN', 'BROKER_AGENT', 'ACCOUNTANT', 'WAREHOUSE_MANAGER'].includes(role) ||
+        ['SHIPPER', 'BROKER', 'ADMIN'].includes(activeRole);
+      if (!allowed) {
+        return NextResponse.json(
+          { detail: 'Only authorized Shipper, Accountant, or Platform Admin users may approve or settle expenses.' },
+          { status: 403 }
+        );
+      }
+
+      const itemKind = String(body.item_kind || 'VOUCHER').toUpperCase();
+      const itemId = String(body.item_id || '').trim();
+      const decision = String(body.decision || '').toUpperCase();
+      const settlementRef = String(body.settlement_ref || '').trim() || `STL-${shipment.ref}-${Date.now().toString().slice(-4)}`;
+      const statusMap: Record<string, OfficialVoucherStatus> = {
+        APPROVE: 'APPROVED',
+        REJECT: 'REJECTED',
+        PAY: 'PAID',
+      };
+      const nextStatus = statusMap[decision];
+      if (!itemId || !nextStatus) {
+        return NextResponse.json(
+          { detail: 'item_id and decision (APPROVE | REJECT | PAY) are required.' },
+          { status: 400 }
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      let updatedItem: ShipmentOfficialVoucher | ShipmentStandbyLog | null = null;
+
+      if (itemKind === 'STANDBY') {
+        const list = shipment.standbyLogs || [];
+        const target = list.find((s) => s.id === itemId);
+        if (!target) {
+          return NextResponse.json({ detail: 'Standby log not found.' }, { status: 404 });
+        }
+        target.status = nextStatus;
+        target.reviewedByName = actor.name;
+        target.reviewedAt = nowIso;
+        if (nextStatus === 'PAID') {
+          target.paidAt = nowIso;
+          target.settlementRef = settlementRef;
+        }
+        updatedItem = target;
+      } else {
+        const list = shipment.officialVouchers || [];
+        const target = list.find((v) => v.id === itemId);
+        if (!target) {
+          return NextResponse.json({ detail: 'Official voucher (سند) not found.' }, { status: 404 });
+        }
+        target.status = nextStatus;
+        target.reviewedByName = actor.name;
+        target.reviewedAt = nowIso;
+        if (nextStatus === 'PAID') {
+          target.paidAt = nowIso;
+          target.settlementRef = settlementRef;
+        }
+        updatedItem = target;
+      }
+
+      await persistShipmentExpenses();
+      const summary = calculateShipmentExpenseSettlement(
+        shipment.rate,
+        shipment.officialVouchers || [],
+        shipment.standbyLogs || [],
+        shipment.proofBundle
+      );
+      return NextResponse.json({ item: updatedItem, summary });
+    }
   }
 
   // PHASE 4: Carrier Places Bid or Instant-Books a Managed Load
   if (path[0] === 'shipments' && path[1] && path[2] === 'bids' && path.length === 3) {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to submit shipment bids.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'CARRIER');
     const shipment = findShipmentByAnyIdentifier(path[1]);
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    if (isSampleDemoShipment(shipment)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase shipments are read-only previews and cannot accept real bids or instant bookings.',
+        },
+        { status: 400 }
+      );
     }
     const instantBook = Boolean(body.instant_book);
     const offeredRateCents = instantBook
@@ -3061,6 +6240,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     dispatchPlatformNotification({
       recipientTenantSlug: shipment.shipperSlug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `load-bid:${shipment.id}:${bid.id}`,
       category: 'MARKETPLACE_BID',
       priority: 'HIGH',
       titleEn: instantBook
@@ -3071,10 +6251,26 @@ export async function POST(req: NextRequest, context: RouteContext) {
         : `عرض نقل جديد على الشحنة ${shipment.ref}`,
       bodyEn: `${actor.tenantNameEn} ${instantBook ? 'booked' : 'bid'} $${(offeredRateCents / 100).toFixed(2)} (${selectedTruck?.plate || 'Fleet Unit'}).`,
       bodyAr: `قدّم ${actor.tenantNameAr} ${instantBook ? 'حجزاً فورياً بقيمة' : 'عرضاً بقيمة'} $${(offeredRateCents / 100).toFixed(2)}.`,
-      deepLink: `/shipments/${shipment.id}`,
+      deepLink: instantBook
+        ? `/shipments/${shipment.id}?section=tracking`
+        : `/shipper-portal?tab=BIDS&entityId=${encodeURIComponent(shipment.id)}`,
       operationId: shipment.id,
-      channels: ['IN_APP', 'WHATSAPP'],
+      source: {
+        href: instantBook
+          ? `/shipments/${shipment.id}?section=tracking`
+          : `/shipper-portal?tab=BIDS&entityId=${encodeURIComponent(shipment.id)}`,
+        portal: instantBook ? 'shipments' : 'shipper-portal',
+        tab: instantBook ? undefined : 'BIDS',
+        section: instantBook ? 'tracking' : 'bids',
+        entityType: 'SHIPMENT_BID',
+        entityId: bid.id,
+        operationId: shipment.id,
+        labelEn: instantBook ? `Booking Confirmed · ${shipment.ref}` : `Shipper Bids · ${shipment.ref}`,
+        labelAr: instantBook ? `تأكيد الحجز · ${shipment.ref}` : `عروض النقل · ${shipment.ref}`,
+      },
+      channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       whatsappPhone: shipment.contactPhone,
+      emailTemplate: 'BID_AWARD_RENTAL',
     });
 
     return NextResponse.json(
@@ -3086,10 +6282,22 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: Shipper Awards, Counters, or Declines a Carrier Bid
   if (path[0] === 'shipments' && path[1] && path[2] === 'bids' && path[3] && path[4] === 'decision') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to decide shipment bids.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'SHIPPER');
     const shipment = findShipmentByAnyIdentifier(path[1]);
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    if (isSampleDemoShipment(shipment)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase shipments are read-only previews and cannot award or counter bids.',
+        },
+        { status: 400 }
+      );
     }
     const bid = store.bids.find((b) => b.id === path[3] && b.shipmentId === shipment.id);
     if (!bid) {
@@ -3167,17 +6375,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
     dispatchPlatformNotification({
       recipientTenantSlug: bid.carrierSlug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `bid-award:${shipment.id}:${bid.id}`,
       category: 'MARKETPLACE_BID',
       priority: 'HIGH',
       titleEn: `Bid Awarded — ${shipment.ref}`,
       titleAr: `تمت ترسية الشحنة لك — ${shipment.ref}`,
       bodyEn: `${actor.tenantNameEn} awarded ${shipment.ref} at $${(shipment.rate / 100).toFixed(2)}. Ready for dispatch.`,
       bodyAr: `رسّى ${actor.tenantNameAr} الشحنة ${shipment.ref} بقيمة $${(shipment.rate / 100).toFixed(2)}. جاهز للانطلاق.`,
-      deepLink: `/shipments/${shipment.id}`,
+      deepLink: `/shipments/${shipment.id}?section=tracking`,
       operationId: shipment.id,
+      source: {
+        href: `/shipments/${shipment.id}?section=tracking`,
+        portal: 'shipments',
+        section: 'tracking',
+        entityType: 'SHIPMENT_AWARD',
+        entityId: shipment.id,
+        operationId: shipment.id,
+        labelEn: `Awarded Trip · ${shipment.ref}`,
+        labelAr: `ترسية الرحلة · ${shipment.ref}`,
+      },
       channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       whatsappPhone: shipment.contactPhone,
-      emailTo: 'dispatch@al-saeed-overland.ye',
       emailTemplate: 'BID_AWARD_RENTAL',
     });
 
@@ -3190,9 +6408,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: Advance Shipment Lifecycle Transition & Shipper Delivery Confirmation
   if (path[0] === 'shipments' && path[1] && path[2] === 'transition') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to transition shipment status.' }, { status: 401 });
+    }
     const shipment = findShipmentByAnyIdentifier(path[1]);
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    if (isSampleDemoShipment(shipment)) {
+      return NextResponse.json(
+        {
+          code: 'SAMPLE_LISTING_READ_ONLY',
+          detail: 'Sample/demo showcase shipments are read-only previews and cannot transition live status.',
+        },
+        { status: 400 }
+      );
     }
     const nextStage = String(body.stage || body.next_status || '').toUpperCase();
     const note = String(body.notes || '').trim();
@@ -3309,6 +6539,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: Live GPS Telemetry Ping Ingestion with 0.5-Mile Geofence Detection
   if (route === 'telemetry/pings') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to ingest telemetry pings.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'DRIVER');
     const shipment = body.shipment_id ? findShipmentByAnyIdentifier(String(body.shipment_id)) : undefined;
     const truckId = String(body.truck_id || shipment?.assignedTruckId || 'trk-001');
@@ -3420,7 +6653,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (shipment && (geofenceState !== 'IN_TRANSIT' || healthStatus === 'DELAYED_EXCEPTION')) {
       const isDelayed = healthStatus === 'DELAYED_EXCEPTION';
       dispatchPlatformNotification({
+        recipientTenantSlug: shipment.shipperSlug,
         recipientRoleScope: 'ALL',
+        idempotencyKey: `geo:${shipment.id}:${geofenceState}:${healthStatus}:${ping.recordedAt.slice(0, 16)}`,
         category: isDelayed ? 'TELEMETRY_EXCEPTION' : 'GEOFENCE_ALERT',
         priority: isDelayed ? 'CRITICAL' : 'HIGH',
         titleEn: isDelayed
@@ -3431,10 +6666,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
           : `دخول السياج الجغرافي 0.5 ميل (${geofenceState.replace('_', ' ')}) — ${shipment.ref}`,
         bodyEn: ping.checkpointNoteEn || `Live GPS ping at (${ping.latitude}, ${ping.longitude}) · Speed ${speedKmh} km/h.`,
         bodyAr: ping.checkpointNoteAr || `إشارة GPS حية عند (${ping.latitude}, ${ping.longitude}) · السرعة ${speedKmh} كم/س.`,
-        deepLink: `/shipments/${shipment.id}`,
+        deepLink: `/shipments/${shipment.id}?section=tracking`,
         operationId: shipment.id,
-        channels: ['IN_APP', 'WHATSAPP'],
+        source: {
+          href: `/shipments/${shipment.id}?section=tracking`,
+          portal: 'shipments',
+          section: 'tracking',
+          entityType: 'GEOFENCE_PING',
+          entityId: shipment.id,
+          operationId: shipment.id,
+          labelEn: `Live Geofence · ${shipment.ref}`,
+          labelAr: `السياج الجغرافي · ${shipment.ref}`,
+        },
+        channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
         whatsappPhone: shipment.contactPhone,
+        emailTemplate: 'MILESTONE_GEOFENCE_EPOD',
       });
     }
 
@@ -3451,6 +6697,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // PHASE 4: 1-Click Shipper Escrow Funding (Balanced US GAAP Journal)
   if (route === 'accounting/escrow/fund') {
     const authUser = getAuthenticatedUser(req);
+    if (!authUser) {
+      return NextResponse.json({ detail: 'Authentication required to fund shipment escrow.' }, { status: 401 });
+    }
     const actor = resolveActorMeta(authUser, 'SHIPPER');
     const shipment = findShipmentByAnyIdentifier(String(body.shipment_id || ''));
     if (!shipment) {
@@ -3500,17 +6749,28 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
 
     dispatchPlatformNotification({
+      recipientTenantSlug: shipment.assignedCarrierSlug || shipment.shipperSlug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `escrow-fund:${shipment.id}:${entry.entryNumber}`,
       category: 'ESCROW_SETTLEMENT',
       priority: 'HIGH',
       titleEn: `Escrow Funded (${entry.entryNumber}) — ${shipment.ref}`,
       titleAr: `تم تمويل الضمان المالي (${entry.entryNumber}) — ${shipment.ref}`,
       bodyEn: `$${(shipment.rate / 100).toFixed(2)} locked in US GAAP Trust Escrow. Carrier can now draw up to 40% fuel advance.`,
       bodyAr: `تم إيداع $${(shipment.rate / 100).toFixed(2)} في حساب الضمان. يمكن للناقل الآن طلب سلفة وقود حتى 40%.`,
-      deepLink: `/shipments/${shipment.id}`,
+      deepLink: `/shipments/${shipment.id}?section=escrow`,
       operationId: shipment.id,
-      channels: ['IN_APP', 'EMAIL'],
-      emailTo: 'finance@al-saeed-overland.ye',
+      source: {
+        href: `/shipments/${shipment.id}?section=escrow`,
+        portal: 'shipments',
+        section: 'escrow',
+        entityType: 'ESCROW_FUND',
+        entityId: entry.id,
+        operationId: shipment.id,
+        labelEn: `Escrow Funded · ${shipment.ref}`,
+        labelAr: `تمويل الضمان · ${shipment.ref}`,
+      },
+      channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       emailTemplate: 'INVOICE_PAYOUT',
     });
 
@@ -3621,15 +6881,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
 
     dispatchPlatformNotification({
+      recipientTenantSlug: shipment.assignedCarrierSlug || authUser.tenant_slug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `fuel-adv:${shipment.id}:${entry.entryNumber}`,
       category: 'FUEL_ADVANCE',
       priority: 'HIGH',
       titleEn: `40% Fuel Advance Disbursed — ${shipment.ref}`,
       titleAr: `تم صرف سلفة الوقود — ${shipment.ref}`,
       bodyEn: `$${(split.fuelAdvanceCents / 100).toFixed(2)} posted to ledger (${entry.entryNumber}) after WhatsApp 2FA verification.`,
       bodyAr: `تم ترحيل سلفة وقود بقيمة $${(split.fuelAdvanceCents / 100).toFixed(2)} (${entry.entryNumber}) بعد التحقق عبر واتساب.`,
-      deepLink: `/shipments/${shipment.id}`,
+      deepLink: `/shipments/${shipment.id}?section=escrow`,
       operationId: shipment.id,
+      source: {
+        href: `/shipments/${shipment.id}?section=escrow`,
+        portal: 'shipments',
+        section: 'escrow',
+        entityType: 'FUEL_ADVANCE',
+        entityId: entry.id,
+        operationId: shipment.id,
+        labelEn: `Fuel Advance · ${shipment.ref}`,
+        labelAr: `سلفة الوقود · ${shipment.ref}`,
+      },
       channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       whatsappPhone: authUser.phone,
       emailTo: authUser.email,
@@ -3740,15 +7012,27 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
 
     dispatchPlatformNotification({
+      recipientTenantSlug: shipment.assignedCarrierSlug || shipment.shipperSlug,
       recipientRoleScope: 'ALL',
+      idempotencyKey: `settle:${shipment.id}:${entry.entryNumber}`,
       category: 'ESCROW_SETTLEMENT',
       priority: 'HIGH',
       titleEn: `${quickpayElected ? '48h QuickPay' : 'Final Escrow'} Settlement Posted — ${shipment.ref}`,
       titleAr: `تم ترحيل التسوية ${quickpayElected ? 'السريعة 48 ساعة' : 'النهائية'} — ${shipment.ref}`,
       bodyEn: `Net carrier payout $${(split.netCarrierSettlementCents / 100).toFixed(2)} settled via balanced journal ${entry.entryNumber}.`,
       bodyAr: `صافي مستحقات الناقل $${(split.netCarrierSettlementCents / 100).toFixed(2)} عبر القيد المتوازن ${entry.entryNumber}.`,
-      deepLink: `/shipments/${shipment.id}`,
+      deepLink: `/shipments/${shipment.id}?section=escrow`,
       operationId: shipment.id,
+      source: {
+        href: `/shipments/${shipment.id}?section=escrow`,
+        portal: 'shipments',
+        section: 'escrow',
+        entityType: 'ESCROW_SETTLEMENT',
+        entityId: entry.id,
+        operationId: shipment.id,
+        labelEn: `Settlement & Sanad · ${shipment.ref}`,
+        labelAr: `التسوية والسند · ${shipment.ref}`,
+      },
       channels: ['IN_APP', 'WHATSAPP', 'EMAIL'],
       whatsappPhone: authUser.phone,
       emailTo: authUser.email,
@@ -3975,6 +7259,183 @@ export async function POST(req: NextRequest, context: RouteContext) {
     return NextResponse.json({
       health,
       dbRouting: toPublicDbRouting(refreshed, targetSlug),
+    });
+  }
+
+  return NextResponse.json({ detail: 'Endpoint not found' }, { status: 404 });
+}
+
+export async function DELETE(req: NextRequest, context: RouteContext) {
+  const { path } = await context.params;
+  const store = getStore();
+
+  if (!verifySameOriginOrHeader(req)) {
+    return NextResponse.json({ detail: 'Cross-origin request rejected.' }, { status: 403 });
+  }
+
+  const authUser = getAuthenticatedUser(req);
+  if (!authUser) {
+    return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+  }
+
+  // DELETE /api/v2/fleet/units/:id/media/:mediaId — Remove uploaded truck media
+  if (
+    path[0] === 'fleet' &&
+    path[1] === 'units' &&
+    path[2] &&
+    path[3] === 'media' &&
+    path[4] &&
+    path.length === 5
+  ) {
+    const truck = store.trucks.find((tr) => tr.id === path[2] || tr.slug === path[2]);
+    if (!truck) {
+      return NextResponse.json({ detail: 'Truck unit not found.' }, { status: 404 });
+    }
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        { error: 'SAMPLE_LISTING_READ_ONLY', detail: 'Sample showcase trucks cannot be modified.' },
+        { status: 400 }
+      );
+    }
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const isOwner =
+      (truck.carrier_slug || '').toLowerCase() === (authUser.tenant_slug || '').toLowerCase();
+    if (!isAdmin && !isOwner) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the truck owner or platform admin can remove truck media.' },
+        { status: 403 }
+      );
+    }
+
+    const rich: TruckRichProfile = { ...(truck.richProfile || {}) };
+    const existingMedia: TruckMediaItem[] = Array.isArray(rich.media) ? [...rich.media] : [];
+    const targetIdx = existingMedia.findIndex((m) => m.id === path[4]);
+    if (targetIdx < 0) {
+      return NextResponse.json({ detail: 'Media item not found.' }, { status: 404 });
+    }
+    const [removed] = existingMedia.splice(targetIdx, 1);
+    if (removed?.fileName) {
+      deleteValidatedTruckMedia(removed.fileName);
+    }
+    const photoUrls = existingMedia
+      .filter((m) => m.mimeType.startsWith('image/'))
+      .map((m) => m.url);
+    let nextPrimary = rich.primary_photo_url;
+    if (!nextPrimary || nextPrimary === removed.url || !photoUrls.includes(nextPrimary)) {
+      nextPrimary = photoUrls[0];
+    }
+    const updatedMedia = existingMedia.map((m) => ({
+      ...m,
+      isPrimary: Boolean(nextPrimary && m.url === nextPrimary),
+    }));
+    const nextRich: TruckRichProfile = {
+      ...rich,
+      media: updatedMedia,
+      photo_urls: photoUrls,
+      primary_photo_url: nextPrimary,
+    };
+    truck.richProfile = nextRich;
+    truck.imageUrl =
+      nextPrimary ||
+      (truck.has_reefer_unit ? '/images/media_reefer_cold_chain.jpg' : '/images/hero_yemen_gcc_corridor.jpg');
+
+    persistTruckProfileOverride(truck.id, { richProfile: nextRich });
+    return NextResponse.json({ deleted_media_id: path[4], truck });
+  }
+
+  // DELETE /api/v2/fleet/units/:id — Guarded Truck Deletion
+  if (path[0] === 'fleet' && path[1] === 'units' && path[2] && path.length === 3) {
+    const truck = store.trucks.find((tr) => tr.id === path[2] || tr.slug === path[2]);
+    if (!truck) {
+      return NextResponse.json({ detail: 'Truck unit not found.' }, { status: 404 });
+    }
+    if (isSampleDemoTruck(truck)) {
+      return NextResponse.json(
+        { error: 'SAMPLE_LISTING_READ_ONLY', detail: 'Sample showcase trucks cannot be deleted.' },
+        { status: 400 }
+      );
+    }
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    const isOwner =
+      (truck.carrier_slug || '').toLowerCase() === (authUser.tenant_slug || '').toLowerCase();
+    if (!isAdmin && !isOwner) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the truck owner or platform admin can delete this truck.' },
+        { status: 403 }
+      );
+    }
+
+    const terminalShipmentStatuses = new Set(['DELIVERED', 'SETTLED', 'CANCELLED']);
+    const activeShipments = store.shipments.filter(
+      (sh) =>
+        !isSampleDemoShipment(sh) &&
+        !sh.deleted &&
+        !terminalShipmentStatuses.has(String(sh.status || '').toUpperCase()) &&
+        (sh.assignedTruckId === truck.id ||
+          (truck.assignedShipmentRef && sh.ref === truck.assignedShipmentRef))
+    );
+    const activeRentals = store.rentals.filter(
+      (r) =>
+        r.truckId === truck.id &&
+        ['PENDING_CARRIER', 'APPROVED', 'ACTIVE', 'CONFIRMED'].includes(
+          String(r.status || '').toUpperCase()
+        )
+    );
+    const openBids = store.bids.filter(
+      (b) =>
+        b.truckId === truck.id &&
+        !isSampleDemoShipment({ id: b.shipmentId }) &&
+        ['SUBMITTED', 'PENDING', 'SHORTLISTED', 'ACCEPTED'].includes(
+          String(b.status || '').toUpperCase()
+        )
+    );
+
+    if (activeShipments.length > 0 || activeRentals.length > 0 || openBids.length > 0) {
+      return NextResponse.json(
+        {
+          error: 'ACTIVE_OBLIGATIONS_EXIST',
+          detail:
+            'This truck has active trips, rental bookings, or open bids. Archive the truck instead to preserve audit history.',
+          detail_ar:
+            'ترتبط هذه الشاحنة برحلات نشطة أو حجوزات تأجير أو عروض أسعار مفتوحة. يرجى أرشفة الشاحنة بدلاً من الحذف للحفاظ على السجل المالي والتدقيق.',
+          activeCounts: {
+            shipments: activeShipments.length,
+            rentals: activeRentals.length,
+            bids: openBids.length,
+          },
+          suggestion: 'ARCHIVE',
+        },
+        { status: 409 }
+      );
+    }
+
+    // Remove uploaded media files safely
+    if (Array.isArray(truck.richProfile?.media)) {
+      for (const m of truck.richProfile.media) {
+        if (m.fileName) deleteValidatedTruckMedia(m.fileName);
+      }
+    }
+
+    try {
+      await pgWriteTenantEntity(truck.carrier_slug || authUser.tenant_slug, 'truck_delete', {
+        id: truck.id,
+        plate: truck.plate,
+      });
+    } catch {
+      // Non-fatal if PG unreachable
+    }
+    try {
+      deleteTruckInSqlite(truck.id, truck.plate);
+    } catch {
+      // Non-fatal if truck only existed in memory/state
+    }
+    markTruckDeleted(truck.id);
+    store.trucks = store.trucks.filter((tr) => tr.id !== truck.id);
+
+    return NextResponse.json({
+      deleted: true,
+      truck_id: truck.id,
+      plate: truck.plate,
     });
   }
 

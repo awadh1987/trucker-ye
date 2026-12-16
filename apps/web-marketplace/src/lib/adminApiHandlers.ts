@@ -6,6 +6,7 @@ import {
   calculateEscrowSplit,
   isReservedSlug,
   normalizeSlug,
+  normalizeTruckPricingProfile,
   validateBalancedJournalEntry,
   type BookingMode,
   type CurrencyCode,
@@ -402,6 +403,15 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
     });
   }
 
+  if (subRoute === 'super/tenants') {
+    const guard = requireSuperAdminAccess(req);
+    if (!guard.ok) return guard.response;
+    return NextResponse.json({
+      tenants: store.tenants,
+      count: store.tenants.length,
+    });
+  }
+
   if (path[1] === 'super' && path[2] === 'tenants' && path[3] && path[4] === 'isolation') {
     const guard = requireSuperAdminAccess(req);
     if (!guard.ok) return guard.response;
@@ -533,6 +543,10 @@ export async function handleAdminPost(
     const tenant = store.tenants.find((x) => x.slug === tenantSlug);
     const payloadKg = Math.max(1000, Math.round(Number(body.payload_kg || 30000)));
     const perKmRateCents = Math.max(100, Math.round(rateCents / 180));
+    const pricingProfile = normalizeTruckPricingProfile(
+      (body.pricing_profile as Record<string, unknown> | undefined) || undefined,
+      { dailyRateCents: rateCents, perKmRateCents }
+    );
     const truckTypeStr = String(body.type || 'FLATBED_12M');
     const gccApproved = Boolean(body.gcc_cross_border_approved ?? true);
     const publicVisible = Boolean(body.public_marketplace_visible ?? true);
@@ -545,7 +559,10 @@ export async function handleAdminPost(
       type: truckTypeStr,
       payload_kg: payloadKg,
       daily_rental_rate_cents: rateCents,
-      per_km_rate_cents: perKmRateCents,
+      per_km_rate_cents: pricingProfile.rate_per_km
+        ? Math.round(pricingProfile.rate_per_km * 100)
+        : perKmRateCents,
+      pricing_profile: pricingProfile as unknown as Record<string, unknown>,
       status: 'AVAILABLE_NOW',
       is_public_listed: publicVisible,
       gcc_approved: gccApproved,
@@ -584,6 +601,7 @@ export async function handleAdminPost(
       license: String(body.license || 'PENDING'),
       rate: rateCents,
       perKmRateCents,
+      pricingProfile,
       payloadKg,
       status: 'AVAILABLE_NOW',
       city_en: tenant?.city_en || "Sana'a",

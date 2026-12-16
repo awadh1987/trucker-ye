@@ -22,6 +22,7 @@ import {
 import { useTrucker } from '../context/TruckerContext';
 import { MediaFrame } from './MediaFrame';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { SelfGuidedJourneyBar } from './SelfGuidedJourneyBar';
 
 const SIMULATOR_TIERS = [
   { code: 'STARTER_FREE', en: 'Starter ($0)', ar: 'البداية ($0)', mktBps: 350, qpBps: 250 },
@@ -91,9 +92,9 @@ export function ForTruckersLanding() {
       titleEn: '1-Tap Fleet Availability Broadcast',
       titleAr: 'بث جاهزية الشاحنة بنقرة واحدة',
       descEn:
-        'Toggle units between Available Now, Available Soon, and En Route Loaded so shippers near Aden, Sana’a, Al Wadeeah, and Jeddah tender your trucks directly.',
+        'Toggle units between Available Now, Available Soon, and En Route Loaded with multi-model rate cards and optional 24h standby billing so shippers across all 22 Yemeni governorates, seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), and borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha) tender your trucks directly.',
       descAr:
-        'بدّل حالة شاحناتك بين متاح الآن ومتاح قريباً وفي الطريق ليتمكن الشاحنون قرب عدن وصنعاء والوديعة وجدة من طلب استئجارها مباشرة.',
+        'بدّل حالة شاحناتك بين متاح الآن ومتاح قريباً وفي الطريق مع بطاقات أسعار متعددة النماذج ورسوم انتظار 24 ساعة اختيارية ليتمكن الشاحنون عبر المحافظات الـ22 والموانئ (عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي) والمنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء) من طلبها مباشرة.',
     },
     {
       icon: Fuel,
@@ -118,9 +119,9 @@ export function ForTruckersLanding() {
       titleEn: 'Escrow-Protected Rates — Zero Ghost Loads',
       titleAr: 'أجور محمية بالضمان المالي — دون شحنات وهمية',
       descEn:
-        'Never burn diesel on unverified verbal promises. Every booked shipment holds verified shipper escrow in USD cents with transparent SAR & YER conversion.',
+        'Never burn diesel on unverified verbal promises. Every booked shipment holds verified shipper escrow in USD cents with transparent SAR & YER conversion plus سند expense reimbursement for verified border, toll, and standby receipts.',
       descAr:
-        'لا تتحرك شاحنتك بناءً على وعود شفهية؛ كل شحنة محجوزة مغطاة بضمان مالي موثق مع تسوية شفافة بـ USD و SAR والريال اليمني.',
+        'لا تتحرك شاحنتك بناءً على وعود شفهية؛ كل شحنة محجوزة مغطاة بضمان مالي موثق مع تسوية شفافة بـ USD و SAR والريال اليمني، بالإضافة إلى تعويض سندات المصاريف والانتظار الموثقة.',
     },
   ];
 
@@ -140,8 +141,8 @@ export function ForTruckersLanding() {
           </h1>
           <p className="text-base theme-muted leading-relaxed">
             {t(
-              'Publish available trucks for direct daily rental or bid on escrow-funded loads across Yemen and the GCC. Unlock up to 40% fuel advance at pickup and optional 2.5% QuickPay settlement upon ePOD.',
-              'اعرض شاحناتك للتأجير اليومي المباشر أو قدّم عروضك على شحنات مغطاة بالضمان المالي بين اليمن والخليج. استفد من سلفة وقود حتى 40% وخيار السداد السريع 2.5% فور توقيع الاستلام.'
+              'Publish available trucks with multi-model rate cards, optional 24h standby billing, and سند expense reimbursement across all 22 Yemeni governorates and 6 GCC states. Unlock up to 40% fuel advance at pickup and optional QuickPay upon ePOD.',
+              'اعرض شاحناتك ببطاقات أسعار متعددة النماذج ورسوم انتظار 24 ساعة اختيارية وتعويض مصاريف السند عبر جميع محافظات اليمن الـ22 ودول الخليج الست، مع سلفة وقود حتى 40% وسداد سريع فور توقيع الاستلام.'
             )}
           </p>
 
@@ -185,12 +186,18 @@ export function ForTruckersLanding() {
                 {t('VERIFIED CARRIER SETTLEMENT RAIL', 'مسار تسوية معتمد للناقلين')}
               </div>
               <div className="text-lg font-bold">
-                {t('Aden · Al Hudaydah · Sana’a · Al Wadeeah · Jeddah', 'عدن · الحديدة · صنعاء · الوديعة · جدة')}
+                {t(
+                  'All 22 Governorates · Aden · Al Hudaydah · Mukalla · Mocha · Jeddah · Dammam · Salalah · Jebel Ali',
+                  '22 محافظة · عدن · الحديدة · المكلا · المخا · جدة · الدمام · صلالة · جبل علي'
+                )}
               </div>
             </div>
           </MediaFrame>
         </div>
       </section>
+
+      {/* Self-Guided Carrier & Multi-Role Journey */}
+      <SelfGuidedJourneyBar defaultPersona="carrier" compact />
 
       {/* Capabilities 2x2 Grid */}
       <section className="space-y-6">
@@ -514,14 +521,14 @@ export function ForTruckersLanding() {
           </div>
           <h2 className="text-2xl font-extrabold">
             {t(
-              'Built for Al Wadeeah, Shahn, and Mountain Corridors Where Signal Drops',
-              'مصمم لمنفذ الوديعة وشحن والممرات الجبلية عند انقطاع الشبكة'
+              'Built for All Yemen & GCC Borders, Seaports & Mountain Highways Where Signal Drops',
+              'مصمم لجميع المنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء) والموانئ والممرات الجبلية عند انقطاع الشبكة'
             )}
           </h2>
           <p className="text-sm theme-muted leading-relaxed">
             {t(
-              'Drivers capture gate-in barcodes, seal numbers, cargo photos, and SVG receiver signatures directly on their phone even with zero cellular bars. Everything syncs cleanly to trigger immediate escrow settlement once back online.',
-              'يوثّق السائقون باركود الشحنات وأرقام الأختام وصور البضاعة وتوقيع المستلم مباشرة على الهاتف حتى دون تغطية إنترنت، وتتم المزامنة تلقائياً لتحرير الضمان المالي.'
+              'Across Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha, seaports, and remote mountain highways, drivers capture gate-in barcodes, seal numbers, cargo photos, سند expense receipts, and SVG receiver signatures directly on their phone even with zero cellular bars. Everything syncs cleanly to trigger immediate escrow settlement once back online.',
+              'عبر منافذ الوديعة وشحن وصرفيت والطوال والبطحاء وكافة الموانئ والممرات الجبلية، يوثّق السائقون باركود الشحنات وأرقام الأختام وصور البضاعة وسندات المصاريف وتوقيع المستلم على الهاتف دون تغطية إنترنت، وتتم المزامنة تلقائياً لتحرير الضمان المالي.'
             )}
           </p>
           <div className="flex flex-wrap gap-3 pt-1">

@@ -3,19 +3,282 @@ import {
   computeSubdomainRewritePath,
   resolveHostContext,
 } from '@trucker-os/shared-contracts';
+import {
+  SESSION_COOKIE_NAME,
+  verifySessionCookie,
+  type SessionCookiePayload,
+} from './lib/sessionCookie';
+
+const PROTECTED_TOP_LEVEL_PREFIXES = [
+  '/super-admin',
+  '/platform-admin',
+  '/truck-admin',
+  '/shipper-admin',
+  '/truck-portal',
+  '/shipper-portal',
+  '/ngo-portal',
+  '/customs-portal',
+  '/procurement-portal',
+  '/tenders-portal',
+  '/broker-portal',
+  '/warehouse-portal',
+  '/finance-portal',
+  '/operations-portal',
+  '/enterprise-portal',
+  '/account',
+  '/shipments',
+] as const;
+
+const PROTECTED_TENANT_SECTIONS = new Set([
+  'super-admin',
+  'platform-admin',
+  'truck-admin',
+  'shipper-admin',
+  'truck-portal',
+  'shipper-portal',
+  'ngo-portal',
+  'customs-portal',
+  'procurement-portal',
+  'tenders-portal',
+  'broker-portal',
+  'warehouse-portal',
+  'finance-portal',
+  'operations-portal',
+  'enterprise-portal',
+  'admin',
+  'portal',
+  'setup',
+  'settings',
+  'account',
+  'dashboard',
+  'control-tower',
+  'fleet',
+  'drivers',
+  'shipments',
+  'finance',
+  'accounting',
+  'wms',
+  'governance',
+  'users',
+  'config',
+  'isolation',
+]);
+
+const PUBLIC_TOP_LEVEL_ROOTS = new Set([
+  '',
+  'login',
+  'register',
+  'forgot-password',
+  'reset-password',
+  'enterprise',
+  'for-truckers',
+  'for-shippers',
+  'market',
+  'search',
+  'track',
+  'api',
+  '_next',
+]);
+
+interface ProtectedRouteMatch {
+  section: string;
+  tenantSlug: string | null;
+}
+
+function classifyProtectedPath(path: string): ProtectedRouteMatch | null {
+  const normalized = path.replace(/\/+$/, '') || '/';
+  const lower = normalized.toLowerCase();
+
+  for (const prefix of PROTECTED_TOP_LEVEL_PREFIXES) {
+    if (lower === prefix || lower.startsWith(`${prefix}/`)) {
+      return {
+        section: prefix.slice(1),
+        tenantSlug: null,
+      };
+    }
+  }
+
+  const segments = lower.split('/').filter(Boolean);
+  if (segments.length >= 2) {
+    const [first, second] = segments;
+    if (!PUBLIC_TOP_LEVEL_ROOTS.has(first) && PROTECTED_TENANT_SECTIONS.has(second)) {
+      return {
+        section: second,
+        tenantSlug: first,
+      };
+    }
+  }
+
+  return null;
+}
+
+function isRoleAllowedForSection(session: SessionCookiePayload, section: string): boolean {
+  const role = (session.role || '').toUpperCase();
+  const ttype = (session.ttype || '').toUpperCase();
+  const aroles = (session.aroles || []).map((r) => r.toUpperCase());
+
+  if (role === 'SUPER_ADMIN') return true;
+  if (section === 'super-admin') return false;
+
+  if (section === 'platform-admin') {
+    return role === 'PLATFORM_OPS';
+  }
+
+  if (role === 'PLATFORM_OPS') return true;
+
+  if (section === 'truck-admin') {
+    return (
+      role === 'CARRIER_ADMIN' ||
+      role === 'TENANT_ADMIN' ||
+      (ttype === 'HYBRID' && (role === 'SHIPPER_ADMIN' || aroles.includes('CARRIER')))
+    );
+  }
+
+  if (section === 'shipper-admin') {
+    return (
+      role === 'SHIPPER_ADMIN' ||
+      role === 'BROKER_AGENT' ||
+      role === 'TENANT_ADMIN' ||
+      (ttype === 'HYBRID' && (role === 'CARRIER_ADMIN' || aroles.includes('SHIPPER')))
+    );
+  }
+
+  if (section === 'truck-portal' || section === 'fleet' || section === 'drivers') {
+    return (
+      role === 'CARRIER_ADMIN' ||
+      role === 'DRIVER' ||
+      role === 'DISPATCHER' ||
+      role === 'BROKER_AGENT' ||
+      role === 'TENANT_ADMIN' ||
+      ['CARRIER', 'HYBRID', 'BROKER', 'WAREHOUSE_3PL'].includes(ttype) ||
+      aroles.some((r) => ['CARRIER', 'DRIVER', 'BROKER', 'ADMIN'].includes(r))
+    );
+  }
+
+  if (section === 'ngo-portal') {
+    return (
+      role === 'NGO_ADMIN' ||
+      role === 'NGO_LOGISTICS_OFFICER' ||
+      role === 'TENANT_ADMIN' ||
+      ttype === 'NGO_HUMANITARIAN' ||
+      aroles.includes('NGO')
+    );
+  }
+
+  if (section === 'customs-portal') {
+    return (
+      role === 'CUSTOMS_BROKER' ||
+      role === 'SHIPPER_ADMIN' ||
+      role === 'WAREHOUSE_MANAGER' ||
+      role === 'NGO_ADMIN' ||
+      role === 'NGO_LOGISTICS_OFFICER' ||
+      role === 'CARRIER_ADMIN' ||
+      role === 'DISPATCHER' ||
+      role === 'BROKER_AGENT' ||
+      role === 'TENANT_ADMIN' ||
+      role === 'ACCOUNTANT' ||
+      ['CUSTOMS_BROKER', 'SHIPPER', 'HYBRID', 'BROKER', 'WAREHOUSE_3PL', 'NGO_HUMANITARIAN', 'CARRIER'].includes(ttype) ||
+      aroles.some((r) => ['CUSTOMS_BROKER', 'SHIPPER', 'BROKER', 'NGO', 'CARRIER', 'ADMIN'].includes(r))
+    );
+  }
+
+  if (section === 'procurement-portal' || section === 'tenders-portal') {
+    return (
+      role === 'SHIPPER_ADMIN' ||
+      role === 'WAREHOUSE_MANAGER' ||
+      role === 'NGO_ADMIN' ||
+      role === 'NGO_LOGISTICS_OFFICER' ||
+      role === 'CARRIER_ADMIN' ||
+      role === 'DISPATCHER' ||
+      role === 'BROKER_AGENT' ||
+      role === 'CUSTOMS_BROKER' ||
+      role === 'TENANT_ADMIN' ||
+      role === 'ACCOUNTANT' ||
+      ['SHIPPER', 'HYBRID', 'BROKER', 'WAREHOUSE_3PL', 'NGO_HUMANITARIAN', 'CARRIER', 'CUSTOMS_BROKER'].includes(ttype) ||
+      aroles.some((r) => ['SHIPPER', 'NGO', 'CARRIER', 'BROKER', 'CUSTOMS_BROKER', 'ADMIN'].includes(r))
+    );
+  }
+
+  if (section === 'shipper-portal') {
+    return (
+      role === 'SHIPPER_ADMIN' ||
+      role === 'BROKER_AGENT' ||
+      role === 'WAREHOUSE_MANAGER' ||
+      role === 'ACCOUNTANT' ||
+      role === 'NGO_ADMIN' ||
+      role === 'NGO_LOGISTICS_OFFICER' ||
+      role === 'TENANT_ADMIN' ||
+      ['SHIPPER', 'HYBRID', 'BROKER', 'WAREHOUSE_3PL', 'NGO_HUMANITARIAN'].includes(ttype) ||
+      aroles.some((r) => ['SHIPPER', 'BROKER', 'NGO', 'ADMIN'].includes(r))
+    );
+  }
+
+  if (section === 'admin' || section === 'setup' || section === 'settings' || section === 'config' || section === 'isolation' || section === 'governance' || section === 'users') {
+    return ['CARRIER_ADMIN', 'SHIPPER_ADMIN', 'NGO_ADMIN', 'TENANT_ADMIN', 'BROKER_AGENT'].includes(role);
+  }
+
+  // Other authenticated internal sections (account, shipments, wms, finance, etc.)
+  return Boolean(session.uid);
+}
+
+function isLocalHostname(host: string): boolean {
+  const lower = host.trim().toLowerCase();
+  return (
+    !lower ||
+    lower.startsWith('localhost') ||
+    lower.startsWith('127.0.0.1') ||
+    lower.startsWith('[::1]') ||
+    lower.startsWith('0.0.0.0')
+  );
+}
+
+function buildPublicOrigin(req: NextRequest): string {
+  const rawHost = (req.headers.get('x-forwarded-host') || req.headers.get('host') || '')
+    .split(',')[0]
+    .trim();
+  const rawProto = (req.headers.get('x-forwarded-proto') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+
+  if (rawHost && !isLocalHostname(rawHost)) {
+    const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+    return `${proto}://${rawHost}`;
+  }
+
+  // If the proxy passed localhost/127.0.0.1 without x-forwarded-host, inspect Origin/Referer first
+  for (const headerName of ['origin', 'referer']) {
+    const rawHeader = req.headers.get(headerName);
+    if (!rawHeader) continue;
+    try {
+      const parsed = new URL(rawHeader);
+      if (!isLocalHostname(parsed.host)) {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // Ignore malformed origin/referer
+    }
+  }
+
+  // Never emit http://localhost:13040 in production redirects
+  const configuredOrigin = (
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.TRUCKER_PUBLIC_ORIGIN ||
+    'https://trucker-ye.online'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  if (configuredOrigin && !isLocalHostname(configuredOrigin.replace(/^https?:\/\//i, ''))) {
+    return configuredOrigin;
+  }
+
+  return 'https://trucker-ye.online';
+}
 
 /**
- * Trucker OS (trucker-ye.online) — Subdomain & Dynamic <slug> Hierarchy Middleware.
- *
- * Inspects `x-forwarded-host` / `host` headers (with safe `?subdomain=` preview fallback on
- * localhost / port 3000) to map:
- *   - market.trucker-ye.online        -> /market
- *   - driver.trucker-ye.online        -> /truck-portal
- *   - shipper.trucker-ye.online       -> /shipper-portal
- *   - track.trucker-ye.online/{token} -> /track/{token}
- *   - {tenant}.trucker-ye.online/*    -> /{tenant}/*
+ * Trucker OS (trucker-ye.online) — Subdomain, Dynamic <slug> Hierarchy & Auth/RBAC Middleware.
  */
-export function middleware(req: NextRequest) {
+export async function middleware(req: NextRequest) {
   const { pathname, searchParams } = req.nextUrl;
 
   // Skip Next.js static assets, API routes, and files with extensions (except known SEO routes)
@@ -32,12 +295,115 @@ export function middleware(req: NextRequest) {
   const previewSubdomain = searchParams.get('subdomain');
   const hostContext = resolveHostContext(forwardedHost, previewSubdomain);
 
+  // Normalize redundant /<slug> prefix when already on https://<slug>.trucker-ye.online/
+  // Skip when already internally rewritten by this middleware so Next.js 15 rewrite passes don't loop.
+  if (
+    !req.headers.get('x-trucker-rewritten') &&
+    !req.headers.get('x-trucker-host-mode') &&
+    hostContext.kind === 'TENANT_WHITE_LABEL' &&
+    hostContext.tenantSlug
+  ) {
+    const slugPrefix = `/${hostContext.tenantSlug.toLowerCase()}`;
+    const lowerPath = pathname.toLowerCase();
+    if (lowerPath === slugPrefix || lowerPath.startsWith(`${slugPrefix}/`)) {
+      const strippedPath = pathname.slice(slugPrefix.length) || '/';
+      const normalizedUrl = new URL(
+        `${strippedPath}${req.nextUrl.search || ''}`,
+        buildPublicOrigin(req),
+      );
+      return NextResponse.redirect(normalizedUrl, 308);
+    }
+  }
+
   const rewritePath = computeSubdomainRewritePath(hostContext, pathname);
+
+  // Enforce authentication & RBAC on both direct paths and subdomain-rewritten paths
+  const protectedMatch =
+    classifyProtectedPath(pathname) ||
+    (rewritePath ? classifyProtectedPath(rewritePath) : null);
+
+  if (protectedMatch) {
+    const rawCookie = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+    const session = await verifySessionCookie(rawCookie);
+
+    if (!session) {
+      const targetNext = `${pathname}${req.nextUrl.search || ''}`;
+      const loginUrl = new URL(
+        `/login?next=${encodeURIComponent(targetNext)}`,
+        buildPublicOrigin(req),
+      );
+      return NextResponse.redirect(loginUrl, 307);
+    }
+
+    // Retire standalone public /tenders-portal and /procurement-portal routes:
+    // route authenticated tenant users directly into their sovereign tenant workspace tab.
+    if (
+      protectedMatch.section === 'tenders-portal' ||
+      protectedMatch.section === 'procurement-portal'
+    ) {
+      const targetTab = protectedMatch.section === 'tenders-portal' ? 'tenders' : 'procurement';
+      const targetSlug = (
+        protectedMatch.tenantSlug ||
+        hostContext.tenantSlug ||
+        session.tslug ||
+        ''
+      )
+        .trim()
+        .toLowerCase();
+      if (
+        targetSlug &&
+        targetSlug !== 'platform-root' &&
+        (session.role === 'SUPER_ADMIN' ||
+          session.role === 'PLATFORM_OPS' ||
+          session.tslug.toLowerCase() === targetSlug)
+      ) {
+        const dest = new URL(`https://${targetSlug}.trucker-ye.online/portal`);
+        dest.searchParams.set('section', targetTab);
+        const entityId = req.nextUrl.searchParams.get('entityId');
+        if (entityId) dest.searchParams.set('entityId', entityId);
+        return NextResponse.redirect(dest, 307);
+      }
+      if (session.tslug && session.tslug.toLowerCase() !== 'platform-root') {
+        const ownSlug = session.tslug.trim().toLowerCase();
+        const dest = new URL(`https://${ownSlug}.trucker-ye.online/portal`);
+        dest.searchParams.set('section', targetTab);
+        return NextResponse.redirect(dest, 307);
+      }
+      return NextResponse.redirect(new URL('/platform-admin', buildPublicOrigin(req)), 307);
+    }
+
+    if (!isRoleAllowedForSection(session, protectedMatch.section)) {
+      return new NextResponse('403 Forbidden: Insufficient role permissions for this portal.', {
+        status: 403,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+
+    const effectiveTenantSlug = protectedMatch.tenantSlug || hostContext.tenantSlug || null;
+    if (
+      effectiveTenantSlug &&
+      session.role !== 'SUPER_ADMIN' &&
+      session.role !== 'PLATFORM_OPS' &&
+      session.tslug.toLowerCase() !== effectiveTenantSlug.toLowerCase()
+    ) {
+      return new NextResponse('403 Forbidden: Cross-tenant portal access is blocked.', {
+        status: 403,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+  }
 
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set('x-trucker-host-mode', hostContext.kind);
   if (hostContext.tenantSlug) {
     requestHeaders.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+    requestHeaders.set('x-tenant-slug', hostContext.tenantSlug);
   }
   if (hostContext.kind === 'CUSTOM_DOMAIN' && hostContext.customDomain) {
     requestHeaders.set('x-trucker-custom-domain', hostContext.customDomain);
@@ -45,6 +411,7 @@ export function middleware(req: NextRequest) {
 
   let response: NextResponse;
   if (rewritePath) {
+    requestHeaders.set('x-trucker-rewritten', '1');
     const rewriteUrl = req.nextUrl.clone();
     rewriteUrl.pathname = rewritePath;
     if (
@@ -65,6 +432,7 @@ export function middleware(req: NextRequest) {
   response.headers.set('x-trucker-host-mode', hostContext.kind);
   if (hostContext.tenantSlug) {
     response.headers.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+    response.headers.set('x-tenant-slug', hostContext.tenantSlug);
   }
   if (hostContext.kind === 'CUSTOM_DOMAIN' && hostContext.customDomain) {
     response.headers.set('x-trucker-custom-domain', hostContext.customDomain);

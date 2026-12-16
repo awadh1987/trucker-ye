@@ -335,6 +335,9 @@ export async function resolveTenantContextAsync(params: {
 
     const enrichedTenant: TenantPublicProfile = {
       ...tenant,
+      kyc_verified: isoPg?.kyc_verified !== undefined ? Boolean(isoPg.kyc_verified) : tenant.kyc_verified,
+      kyb_status: isoPg?.kyb_status || tenant.kyb_status || (tenant.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT'),
+      kyb_dossier: isoPg?.kyb_dossier || tenant.kyb_dossier,
       subdomain: pgCfg?.subdomain || tenant.subdomain || tenant.slug,
       custom_domain: pgCfg?.custom_domain || tenant.custom_domain || undefined,
       home_config: homeConfig,

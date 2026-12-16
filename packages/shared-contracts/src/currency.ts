@@ -10,6 +10,7 @@
 import type {
   BalancedJournalValidation,
   CurrencyCode,
+  CurrencyGroup,
   EscrowSplitResult,
   JournalLineSpec,
   LocaleCode,
@@ -17,8 +18,13 @@ import type {
 
 export interface CurrencySpec {
   code: CurrencyCode;
+  group: CurrencyGroup;
+  groupLabelEn: string;
+  groupLabelAr: string;
   symbolEn: string;
   symbolAr: string;
+  shortLabelEn: string;
+  shortLabelAr: string;
   nameEn: string;
   nameAr: string;
   minorUnitDecimals: number;
@@ -26,18 +32,50 @@ export interface CurrencySpec {
   defaultRatePerUsd: number;
 }
 
-export const CURRENCY_CODES: readonly CurrencyCode[] = [
+export const YEMEN_GCC_CURRENCY_CODES: readonly CurrencyCode[] = [
+  'USD',
+  'SAR',
+  'YER_ADEN',
+  'YER_SANAA',
+  'AED',
+  'QAR',
+  'KWD',
+  'BHD',
+  'OMR',
+] as const;
+
+export const GLOBAL_CURRENCY_CODES: readonly CurrencyCode[] = [
+  'EUR',
+  'GBP',
+  'CNY',
+  'TRY',
+  'EGP',
+  'JOD',
+  'INR',
+] as const;
+
+export const CORE_YEMEN_GCC_CURRENCY_CODES: readonly CurrencyCode[] = [
   'USD',
   'SAR',
   'YER_ADEN',
   'YER_SANAA',
 ] as const;
 
+export const CURRENCY_CODES: readonly CurrencyCode[] = [
+  ...YEMEN_GCC_CURRENCY_CODES,
+  ...GLOBAL_CURRENCY_CODES,
+] as const;
+
 export const CURRENCY_SPECS: Record<CurrencyCode, CurrencySpec> = {
   USD: {
     code: 'USD',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
     symbolEn: '$',
     symbolAr: '$',
+    shortLabelEn: 'USD $',
+    shortLabelAr: 'دولار $',
     nameEn: 'US Dollar',
     nameAr: 'دولار أمريكي',
     minorUnitDecimals: 2,
@@ -46,8 +84,13 @@ export const CURRENCY_SPECS: Record<CurrencyCode, CurrencySpec> = {
   },
   SAR: {
     code: 'SAR',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
     symbolEn: 'SAR',
     symbolAr: 'ر.س',
+    shortLabelEn: 'SAR',
+    shortLabelAr: 'ر.س',
     nameEn: 'Saudi Riyal',
     nameAr: 'ريال سعودي',
     minorUnitDecimals: 2,
@@ -56,8 +99,13 @@ export const CURRENCY_SPECS: Record<CurrencyCode, CurrencySpec> = {
   },
   YER_ADEN: {
     code: 'YER_ADEN',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
     symbolEn: 'YER (Aden)',
     symbolAr: 'ر.ي (عدن)',
+    shortLabelEn: 'YER · Aden',
+    shortLabelAr: 'ر.ي عدن',
     nameEn: 'Yemeni Rial — Aden',
     nameAr: 'ريال يمني — عدن',
     minorUnitDecimals: 0,
@@ -66,24 +114,232 @@ export const CURRENCY_SPECS: Record<CurrencyCode, CurrencySpec> = {
   },
   YER_SANAA: {
     code: 'YER_SANAA',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
     symbolEn: "YER (Sana'a)",
     symbolAr: 'ر.ي (صنعاء)',
+    shortLabelEn: "YER · Sana'a",
+    shortLabelAr: 'ر.ي صنعاء',
     nameEn: "Yemeni Rial — Sana'a",
     nameAr: 'ريال يمني — صنعاء',
     minorUnitDecimals: 0,
     minorUnitScale: 1,
     defaultRatePerUsd: 535,
   },
+  AED: {
+    code: 'AED',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
+    symbolEn: 'AED',
+    symbolAr: 'د.إ',
+    shortLabelEn: 'AED',
+    shortLabelAr: 'د.إ',
+    nameEn: 'UAE Dirham',
+    nameAr: 'درهم إماراتي',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 3.6725,
+  },
+  QAR: {
+    code: 'QAR',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
+    symbolEn: 'QAR',
+    symbolAr: 'ر.ق',
+    shortLabelEn: 'QAR',
+    shortLabelAr: 'ر.ق',
+    nameEn: 'Qatari Riyal',
+    nameAr: 'ريال قطري',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 3.64,
+  },
+  KWD: {
+    code: 'KWD',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
+    symbolEn: 'KWD',
+    symbolAr: 'د.ك',
+    shortLabelEn: 'KWD',
+    shortLabelAr: 'د.ك',
+    nameEn: 'Kuwaiti Dinar',
+    nameAr: 'دينار كويتي',
+    minorUnitDecimals: 3,
+    minorUnitScale: 1000,
+    defaultRatePerUsd: 0.307,
+  },
+  BHD: {
+    code: 'BHD',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
+    symbolEn: 'BHD',
+    symbolAr: 'د.ب',
+    shortLabelEn: 'BHD',
+    shortLabelAr: 'د.ب',
+    nameEn: 'Bahraini Dinar',
+    nameAr: 'دينار بحريني',
+    minorUnitDecimals: 3,
+    minorUnitScale: 1000,
+    defaultRatePerUsd: 0.376,
+  },
+  OMR: {
+    code: 'OMR',
+    group: 'YEMEN_GCC',
+    groupLabelEn: 'Yemen & GCC',
+    groupLabelAr: 'اليمن والخليج',
+    symbolEn: 'OMR',
+    symbolAr: 'ر.ع',
+    shortLabelEn: 'OMR',
+    shortLabelAr: 'ر.ع',
+    nameEn: 'Omani Rial',
+    nameAr: 'ريال عماني',
+    minorUnitDecimals: 3,
+    minorUnitScale: 1000,
+    defaultRatePerUsd: 0.385,
+  },
+  EUR: {
+    code: 'EUR',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: '€',
+    symbolAr: '€',
+    shortLabelEn: 'EUR €',
+    shortLabelAr: 'يورو €',
+    nameEn: 'Euro',
+    nameAr: 'يورو',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 0.92,
+  },
+  GBP: {
+    code: 'GBP',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: '£',
+    symbolAr: '£',
+    shortLabelEn: 'GBP £',
+    shortLabelAr: 'إسترليني £',
+    nameEn: 'British Pound',
+    nameAr: 'جنيه إسترليني',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 0.79,
+  },
+  CNY: {
+    code: 'CNY',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: 'CNY',
+    symbolAr: 'يوان',
+    shortLabelEn: 'CNY',
+    shortLabelAr: 'يوان',
+    nameEn: 'Chinese Yuan',
+    nameAr: 'يوان صيني',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 7.25,
+  },
+  TRY: {
+    code: 'TRY',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: 'TRY',
+    symbolAr: 'ل.ت',
+    shortLabelEn: 'TRY',
+    shortLabelAr: 'ل.ت',
+    nameEn: 'Turkish Lira',
+    nameAr: 'ليرة تركية',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 35.0,
+  },
+  EGP: {
+    code: 'EGP',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: 'EGP',
+    symbolAr: 'ج.م',
+    shortLabelEn: 'EGP',
+    shortLabelAr: 'ج.م',
+    nameEn: 'Egyptian Pound',
+    nameAr: 'جنيه مصري',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 50.5,
+  },
+  JOD: {
+    code: 'JOD',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: 'JOD',
+    symbolAr: 'د.أ',
+    shortLabelEn: 'JOD',
+    shortLabelAr: 'د.أ',
+    nameEn: 'Jordanian Dinar',
+    nameAr: 'دينار أردني',
+    minorUnitDecimals: 3,
+    minorUnitScale: 1000,
+    defaultRatePerUsd: 0.709,
+  },
+  INR: {
+    code: 'INR',
+    group: 'GLOBAL',
+    groupLabelEn: 'Global Trade & Humanitarian',
+    groupLabelAr: 'التجارة العالمية والإغاثة',
+    symbolEn: 'INR',
+    symbolAr: 'روبية',
+    shortLabelEn: 'INR',
+    shortLabelAr: 'روبية',
+    nameEn: 'Indian Rupee',
+    nameAr: 'روبية هندية',
+    minorUnitDecimals: 2,
+    minorUnitScale: 100,
+    defaultRatePerUsd: 84.5,
+  },
 };
 
 export type FxRateMap = Record<CurrencyCode, number>;
 
-export const DEFAULT_FX_RATES: FxRateMap = {
-  USD: CURRENCY_SPECS.USD.defaultRatePerUsd,
-  SAR: CURRENCY_SPECS.SAR.defaultRatePerUsd,
-  YER_ADEN: CURRENCY_SPECS.YER_ADEN.defaultRatePerUsd,
-  YER_SANAA: CURRENCY_SPECS.YER_SANAA.defaultRatePerUsd,
-};
+export const DEFAULT_FX_RATES: FxRateMap = Object.fromEntries(
+  CURRENCY_CODES.map((code) => [code, CURRENCY_SPECS[code].defaultRatePerUsd])
+) as FxRateMap;
+
+export function isSupportedCurrencyCode(raw: unknown): raw is CurrencyCode {
+  return typeof raw === 'string' && (CURRENCY_CODES as readonly string[]).includes(raw);
+}
+
+export function getCurrencyMeta(code: CurrencyCode): CurrencySpec {
+  return CURRENCY_SPECS[code] ?? CURRENCY_SPECS.USD;
+}
+
+export function getFxRateSnapshot(partial?: Partial<Record<string, number>>): FxRateMap {
+  const snapshot = { ...DEFAULT_FX_RATES };
+  if (partial) {
+    for (const code of CURRENCY_CODES) {
+      if (code === 'USD') {
+        snapshot.USD = 1;
+        continue;
+      }
+      const candidate = Number(partial[code]);
+      if (Number.isFinite(candidate) && candidate > 0) {
+        snapshot[code] = candidate;
+      }
+    }
+  }
+  snapshot.USD = 1;
+  return snapshot;
+}
 
 export const GAAP_ACCOUNTS = {
   OPERATING_CASH: { code: '1000', en: 'Operating Cash — USD Treasury', ar: 'النقد التشغيلي - الخزينة بالدولار' },
@@ -162,17 +418,16 @@ export interface FormattedCurrencyConversion {
   formattedAr: string;
 }
 
-export function formatCurrencyFromUsdCents(
-  usdCents: number,
+export function formatCurrencyValue(
+  localMinor: number,
   currency: CurrencyCode,
-  locale: LocaleCode = 'en',
-  rates: FxRateMap = DEFAULT_FX_RATES
+  locale: LocaleCode = 'en'
 ): string {
-  const spec = CURRENCY_SPECS[currency];
-  const localMinor = usdCentsToLocalMinor(usdCents, currency, rates);
-  const major = localMinor / spec.minorUnitScale;
+  const spec = getCurrencyMeta(currency);
+  const safeMinor = assertSafeIntegerCents(Math.round(localMinor), 'localMinor');
+  const major = safeMinor / spec.minorUnitScale;
   const absMajor = Math.abs(major);
-  const sign = localMinor < 0 ? '-' : '';
+  const sign = safeMinor < 0 ? '-' : '';
 
   const numericStr = absMajor.toLocaleString('en-US', {
     minimumFractionDigits: spec.minorUnitDecimals,
@@ -182,8 +437,71 @@ export function formatCurrencyFromUsdCents(
   if (currency === 'USD') {
     return `${sign}$${numericStr}`;
   }
+  if (currency === 'EUR') {
+    return `${sign}€${numericStr}`;
+  }
+  if (currency === 'GBP') {
+    return `${sign}£${numericStr}`;
+  }
   const symbol = locale === 'ar' ? spec.symbolAr : spec.symbolEn;
   return `${sign}${numericStr} ${symbol}`;
+}
+
+export function formatCurrencyFromUsdCents(
+  usdCents: number,
+  currency: CurrencyCode,
+  locale: LocaleCode = 'en',
+  rates: FxRateMap = DEFAULT_FX_RATES
+): string {
+  const localMinor = usdCentsToLocalMinor(usdCents, currency, rates);
+  return formatCurrencyValue(localMinor, currency, locale);
+}
+
+export interface CrossCurrencyConversionResult {
+  usdCents: number;
+  fromCurrency: CurrencyCode;
+  toCurrency: CurrencyCode;
+  fxRateFromUsd: number;
+  fxRateToUsd: number;
+  crossRate: number;
+  localMinorUnits: number;
+  localMajorAmount: number;
+  formattedEn: string;
+  formattedAr: string;
+}
+
+export function convertCurrencyAmount(params: {
+  amountMinor: number;
+  fromCurrency: CurrencyCode;
+  toCurrency: CurrencyCode;
+  rates?: FxRateMap;
+}): CrossCurrencyConversionResult {
+  const rates = getFxRateSnapshot(params.rates);
+  const fromSpec = getCurrencyMeta(params.fromCurrency);
+  const toSpec = getCurrencyMeta(params.toCurrency);
+  const fxRateFromUsd = params.fromCurrency === 'USD' ? 1 : rates[params.fromCurrency] ?? fromSpec.defaultRatePerUsd;
+  const fxRateToUsd = params.toCurrency === 'USD' ? 1 : rates[params.toCurrency] ?? toSpec.defaultRatePerUsd;
+  const usdCents =
+    params.fromCurrency === 'USD'
+      ? assertSafeIntegerCents(Math.round(params.amountMinor), 'usdCents')
+      : localMinorToUsdCents(params.amountMinor, params.fromCurrency, rates);
+  const localMinorUnits =
+    params.fromCurrency === params.toCurrency
+      ? assertSafeIntegerCents(Math.round(params.amountMinor), 'localMinorUnits')
+      : usdCentsToLocalMinor(usdCents, params.toCurrency, rates);
+  const localMajorAmount = localMinorUnits / toSpec.minorUnitScale;
+  return {
+    usdCents,
+    fromCurrency: params.fromCurrency,
+    toCurrency: params.toCurrency,
+    fxRateFromUsd,
+    fxRateToUsd,
+    crossRate: fxRateToUsd / fxRateFromUsd,
+    localMinorUnits,
+    localMajorAmount,
+    formattedEn: formatCurrencyValue(localMinorUnits, params.toCurrency, 'en'),
+    formattedAr: formatCurrencyValue(localMinorUnits, params.toCurrency, 'ar'),
+  };
 }
 
 export function convertFromUsdCents(

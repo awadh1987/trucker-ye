@@ -18,7 +18,7 @@ export default function OpenGraphImage() {
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ color: '#FBBF24', fontSize: 50, fontWeight: 900 }}>Yemen &amp; GCC Smart Freight Marketplace</div>
-          <div style={{ color: '#E2E8F0', fontSize: 32, fontWeight: 700 }}>Live GPS Truck Marketplace • Dual-Zone Escrow • 4 Currencies</div>
+          <div style={{ color: '#E2E8F0', fontSize: 32, fontWeight: 700 }}>Live GPS Truck Marketplace • Dual-Zone Escrow • Multi-Currency (16 FX)</div>
         </div>
         <div style={{ display: 'flex', color: '#94A3B8', fontSize: 22, fontWeight: 700 }}>Sana&apos;a • Aden • Al Hudaydah • Taiz • Al Wadeeah • Riyadh • Jeddah</div>
       </div>

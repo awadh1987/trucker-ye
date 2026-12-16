@@ -25,6 +25,8 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
+from apps.api_python.auth_profile_router import _resolve_session_user_id
+
 router = APIRouter(prefix="/api/v2", tags=["Phase 6 Communications & Notifications"])
 
 MAX_CHAT_MEDIA_BYTES = 8 * 1024 * 1024  # 8 MB strict cap
@@ -34,6 +36,43 @@ _MESSAGES: list[dict[str, Any]] = []
 _ATTACHMENTS: list[dict[str, Any]] = []
 _NOTIFICATIONS: list[dict[str, Any]] = []
 _OUTBOX: list[dict[str, Any]] = []
+
+
+def _require_auth_viewer(request: Request) -> dict[str, Any]:
+    auth_header = request.headers.get("authorization")
+    if not auth_header:
+        cookie_tok = request.cookies.get("trucker_sid")
+        if cookie_tok:
+            auth_header = f"Bearer {cookie_tok}"
+    uid = _resolve_session_user_id(auth_header)
+    if not uid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required for communications and notifications.",
+        )
+    return {
+        "user_id": uid,
+        "tenant_slug": request.headers.get("x-tenant-slug", "").strip() or None,
+        "role": request.headers.get("x-user-role", "USER").strip().upper(),
+    }
+
+
+def _can_access_notification(item: dict[str, Any], viewer: dict[str, Any]) -> bool:
+    role = (viewer.get("role") or "").upper()
+    if role == "SUPER_ADMIN":
+        return True
+    uid = viewer.get("user_id")
+    tslug = (viewer.get("tenant_slug") or "").lower()
+    if item.get("recipientUserId"):
+        return bool(uid and item["recipientUserId"] == uid)
+    if item.get("recipientTenantSlug"):
+        return bool(tslug and item["recipientTenantSlug"].lower() == tslug)
+    scope = (item.get("recipientRoleScope") or "ALL").upper()
+    if scope == "SUPER_ADMIN":
+        return False
+    if scope == "ADMIN":
+        return role in ("SUPER_ADMIN", "PLATFORM_OPS")
+    return True
 
 
 def _chat_media_dir() -> Path:
@@ -134,6 +173,11 @@ class EmailSendRequest(BaseModel):
 
 
 class NotificationDispatchRequest(BaseModel):
+    recipient_user_id: str | None = None
+    recipient_tenant_id: str | None = None
+    recipient_tenant_slug: str | None = None
+    recipient_role_scope: str = "ALL"
+    idempotency_key: str | None = None
     title_en: str = Field(..., min_length=1)
     title_ar: str | None = None
     body_en: str = Field(..., min_length=1)
@@ -142,11 +186,17 @@ class NotificationDispatchRequest(BaseModel):
     priority: str = "NORMAL"
     deep_link: str = "/"
     operation_id: str | None = None
+    source: dict[str, Any] | None = None
     channels: list[str] = Field(default_factory=lambda: ["IN_APP"])
 
 
+class NotificationReadRequest(BaseModel):
+    notification_id: str = Field(..., min_length=1)
+
+
 @router.get("/communications/threads/{operation_id}")
-async def get_operation_thread(operation_id: str) -> dict[str, Any]:
+async def get_operation_thread(operation_id: str, request: Request) -> dict[str, Any]:
+    _require_auth_viewer(request)
     msgs = [m for m in _MESSAGES if m["operationId"] == operation_id]
     atts = [a for a in _ATTACHMENTS if a["operationId"] == operation_id]
     return {
@@ -159,13 +209,18 @@ async def get_operation_thread(operation_id: str) -> dict[str, Any]:
 
 
 @router.post("/communications/threads/{operation_id}/messages", status_code=status.HTTP_201_CREATED)
-async def post_operation_message(operation_id: str, payload: ChatMessageRequest) -> dict[str, Any]:
+async def post_operation_message(
+    operation_id: str, payload: ChatMessageRequest, request: Request
+) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
     now = datetime.now(timezone.utc).isoformat()
+    op_ref = payload.operation_ref or operation_id.upper()
     msg = {
         "id": f"msg-{uuid.uuid4().hex[:8]}",
         "operationId": operation_id,
         "operationType": payload.operation_type.upper(),
-        "operationRef": payload.operation_ref or operation_id.upper(),
+        "operationRef": op_ref,
+        "senderUserId": viewer["user_id"],
         "senderName": payload.sender_name,
         "senderRole": payload.sender_role,
         "channelOrigin": "IN_APP",
@@ -173,16 +228,56 @@ async def post_operation_message(operation_id: str, payload: ChatMessageRequest)
         "structuredChip": payload.structured_chip,
         "attachments": [],
         "deliveryState": "DELIVERED",
-        "readByUserIds": [],
+        "readByUserIds": [viewer["user_id"]],
         "createdAt": now,
     }
     _MESSAGES.append(msg)
-    return {"message": msg}
+    chat_href = f"/shipments/{operation_id}?section=chat&threadId={operation_id}#operation-comms-hub"
+    notif = {
+        "id": f"ntf-{uuid.uuid4().hex[:8]}",
+        "idempotencyKey": f"chat:{msg['id']}",
+        "recipientTenantSlug": viewer.get("tenant_slug"),
+        "recipientRoleScope": "ALL",
+        "actorUserId": viewer["user_id"],
+        "category": "CHAT_MESSAGE",
+        "priority": "NORMAL",
+        "titleEn": f"New Message on {op_ref}",
+        "titleAr": f"رسالة جديدة على العملية {op_ref}",
+        "bodyEn": f"{payload.sender_name}: {msg['body'][:140]}",
+        "bodyAr": f"{payload.sender_name}: {msg['body'][:140]}",
+        "deepLink": chat_href,
+        "operationId": operation_id,
+        "source": {
+            "href": chat_href,
+            "portal": "shipments",
+            "section": "chat",
+            "entityType": "CHAT_THREAD",
+            "entityId": operation_id,
+            "operationId": operation_id,
+            "threadId": operation_id,
+            "labelEn": f"Operation Chat · {op_ref}",
+            "labelAr": f"محادثة العملية · {op_ref}",
+        },
+        "channelsDispatched": ["IN_APP"],
+        "channelDeliveries": [
+            {
+                "channel": "IN_APP",
+                "status": "DELIVERED",
+                "provider": "TRUCKER_IN_APP",
+                "updatedAt": now,
+            }
+        ],
+        "readByUserIds": [],
+        "createdAt": now,
+    }
+    _NOTIFICATIONS.insert(0, notif)
+    return {"message": msg, "notification": notif}
 
 
 @router.post("/communications/threads/{operation_id}/upload", status_code=status.HTTP_201_CREATED)
 async def upload_operation_media(
     operation_id: str,
+    request: Request,
     file: UploadFile = File(...),
     body: str = Form(default=""),
     category: str = Form(default="CARGO_PHOTO"),
@@ -191,6 +286,7 @@ async def upload_operation_media(
     operation_ref: str = Form(default=""),
     sender_name: str = Form(default="Operations User"),
 ) -> dict[str, Any]:
+    _require_auth_viewer(request)
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded attachment is empty.")
@@ -247,7 +343,8 @@ async def upload_operation_media(
 
 
 @router.get("/media/chat/{filename}")
-async def serve_chat_media(filename: str, download: int = Query(default=0)) -> Response:
+async def serve_chat_media(filename: str, request: Request, download: int = Query(default=0)) -> Response:
+    _require_auth_viewer(request)
     if not SAFE_MEDIA_FILENAME_RE.match(filename):
         raise HTTPException(status_code=404, detail="Attachment not found.")
     base_dir = _chat_media_dir()
@@ -315,7 +412,8 @@ async def receive_whatsapp_webhook(request: Request) -> dict[str, Any]:
 
 
 @router.post("/communications/whatsapp/send", status_code=status.HTTP_201_CREATED)
-async def send_whatsapp_message(payload: WhatsAppSendRequest) -> dict[str, Any]:
+async def send_whatsapp_message(payload: WhatsAppSendRequest, request: Request) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
     entry = {
         "id": f"wa-{uuid.uuid4().hex[:8]}",
         "channel": "WHATSAPP",
@@ -324,6 +422,8 @@ async def send_whatsapp_message(payload: WhatsAppSendRequest) -> dict[str, Any]:
         "status": "SANDBOX_LOGGED",
         "destination": payload.phone,
         "operationId": payload.operation_id,
+        "recipientUserId": viewer["user_id"],
+        "recipientTenantSlug": viewer.get("tenant_slug"),
         "bodyPreviewEn": payload.body_en,
         "bodyPreviewAr": payload.body_ar or payload.body_en,
         "createdAt": datetime.now(timezone.utc).isoformat(),
@@ -333,7 +433,8 @@ async def send_whatsapp_message(payload: WhatsAppSendRequest) -> dict[str, Any]:
 
 
 @router.post("/communications/email/send", status_code=status.HTTP_201_CREATED)
-async def send_bilingual_email(payload: EmailSendRequest) -> dict[str, Any]:
+async def send_bilingual_email(payload: EmailSendRequest, request: Request) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
     if "@" not in payload.to:
         raise HTTPException(status_code=400, detail="Valid recipient email is required.")
     html_body = _render_bilingual_email_html(
@@ -351,6 +452,8 @@ async def send_bilingual_email(payload: EmailSendRequest) -> dict[str, Any]:
         "status": "SANDBOX_LOGGED",
         "destination": payload.to,
         "operationId": payload.operation_id,
+        "recipientUserId": viewer["user_id"],
+        "recipientTenantSlug": viewer.get("tenant_slug"),
         "templateType": payload.template_type,
         "subjectEn": payload.subject_en,
         "subjectAr": payload.subject_ar or payload.subject_en,
@@ -362,26 +465,93 @@ async def send_bilingual_email(payload: EmailSendRequest) -> dict[str, Any]:
 
 
 @router.get("/notifications")
-async def list_notifications() -> dict[str, Any]:
-    unread = sum(1 for n in _NOTIFICATIONS if "guest" not in n["readByUserIds"])
-    return {"notifications": _NOTIFICATIONS[:60], "unreadCount": unread}
+async def list_notifications(request: Request) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
+    reader_key = viewer["user_id"]
+    scoped = [n for n in _NOTIFICATIONS if _can_access_notification(n, viewer)]
+    unread = sum(1 for n in scoped if reader_key not in n.get("readByUserIds", []))
+    return {
+        "notifications": scoped[:60],
+        "unreadCount": unread,
+        "readerKey": reader_key,
+    }
 
 
 @router.post("/notifications/dispatch", status_code=status.HTTP_201_CREATED)
-async def dispatch_notification(payload: NotificationDispatchRequest) -> dict[str, Any]:
+async def dispatch_notification(
+    payload: NotificationDispatchRequest, request: Request
+) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
+    if payload.idempotency_key:
+        for existing in _NOTIFICATIONS:
+            if existing.get("idempotencyKey") == payload.idempotency_key:
+                return {"notification": existing}
+    now = datetime.now(timezone.utc).isoformat()
+    channels = payload.channels or ["IN_APP"]
+    deliveries = [
+        {
+            "channel": ch,
+            "status": "DELIVERED" if ch == "IN_APP" else "SANDBOX_LOGGED",
+            "provider": "TRUCKER_IN_APP" if ch == "IN_APP" else "SANDBOX_OUTBOX",
+            "updatedAt": now,
+        }
+        for ch in channels
+    ]
+    source_meta = payload.source or {
+        "href": payload.deep_link,
+        "operationId": payload.operation_id,
+    }
     rec = {
         "id": f"ntf-{uuid.uuid4().hex[:8]}",
+        "idempotencyKey": payload.idempotency_key,
+        "recipientUserId": payload.recipient_user_id,
+        "recipientTenantId": payload.recipient_tenant_id,
+        "recipientTenantSlug": payload.recipient_tenant_slug or viewer.get("tenant_slug"),
+        "recipientRoleScope": payload.recipient_role_scope.upper(),
         "category": payload.category.upper(),
         "priority": payload.priority.upper(),
         "titleEn": payload.title_en,
         "titleAr": payload.title_ar or payload.title_en,
         "bodyEn": payload.body_en,
         "bodyAr": payload.body_ar or payload.body_en,
-        "deepLink": payload.deep_link,
+        "deepLink": source_meta.get("href", payload.deep_link),
         "operationId": payload.operation_id,
-        "channelsDispatched": payload.channels,
+        "source": source_meta,
+        "channelsDispatched": channels,
+        "channelDeliveries": deliveries,
         "readByUserIds": [],
-        "createdAt": datetime.now(timezone.utc).isoformat(),
+        "createdAt": now,
     }
     _NOTIFICATIONS.insert(0, rec)
     return {"notification": rec}
+
+
+@router.post("/notifications/read")
+async def mark_notification_read(
+    payload: NotificationReadRequest, request: Request
+) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
+    reader_key = viewer["user_id"]
+    for item in _NOTIFICATIONS:
+        if item["id"] == payload.notification_id:
+            if not _can_access_notification(item, viewer):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: notification does not belong to your identity or tenant.",
+                )
+            if reader_key not in item["readByUserIds"]:
+                item["readByUserIds"].append(reader_key)
+            return {"ok": True, "notification": item}
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found.")
+
+
+@router.post("/notifications/read-all")
+async def mark_all_notifications_read(request: Request) -> dict[str, Any]:
+    viewer = _require_auth_viewer(request)
+    reader_key = viewer["user_id"]
+    marked = 0
+    for item in _NOTIFICATIONS:
+        if _can_access_notification(item, viewer) and reader_key not in item["readByUserIds"]:
+            item["readByUserIds"].append(reader_key)
+            marked += 1
+    return {"ok": True, "markedCount": marked}

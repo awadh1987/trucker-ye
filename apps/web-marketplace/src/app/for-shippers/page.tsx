@@ -4,7 +4,7 @@ import { ForShippersLanding } from '@/components/ForShippersLanding';
 export const metadata: Metadata = {
   title: 'For Shippers, Traders & Brokers | Trucker OS (trucker-ye.online)',
   description:
-    'Book vetted commercial trucks or publish freight loads for competitive bidding across Yemen and GCC with milestone escrow, 4-currency quoting, and ePOD verification.',
+    'Book vetted commercial trucks or publish freight loads for competitive bidding across Yemen and GCC with milestone escrow, multi-currency quoting, and ePOD verification.',
   alternates: { canonical: 'https://trucker-ye.online/for-shippers' },
   openGraph: {
     title: 'For Shippers, Traders & Brokers — Trucker OS',

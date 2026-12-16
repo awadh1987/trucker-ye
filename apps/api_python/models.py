@@ -106,10 +106,24 @@ class TimestampMixin:
 class CurrencyCode(str, enum.Enum):
     """Supported display & settlement currencies (ledger base is always USD cents)."""
 
+    # Yemen & GCC (9 — YER_ADEN and YER_SANAA kept strictly distinct)
     USD = "USD"
     SAR = "SAR"
     YER_ADEN = "YER_ADEN"
     YER_SANAA = "YER_SANAA"
+    AED = "AED"
+    QAR = "QAR"
+    KWD = "KWD"
+    BHD = "BHD"
+    OMR = "OMR"
+    # Global Trade & Humanitarian (7)
+    EUR = "EUR"
+    GBP = "GBP"
+    CNY = "CNY"
+    TRY = "TRY"
+    EGP = "EGP"
+    JOD = "JOD"
+    INR = "INR"
 
 
 class LocaleCode(str, enum.Enum):
@@ -129,6 +143,8 @@ class TenantType(str, enum.Enum):
     TRADER_WHOLESALER = "TRADER_WHOLESALER"
     FREIGHT_BROKER = "FREIGHT_BROKER"
     WAREHOUSE_OPERATOR = "WAREHOUSE_OPERATOR"
+    NGO_HUMANITARIAN = "NGO_HUMANITARIAN"
+    CUSTOMS_BROKER = "CUSTOMS_BROKER"
 
 
 class UserRole(str, enum.Enum):
@@ -148,6 +164,9 @@ class UserRole(str, enum.Enum):
     WAREHOUSE_MANAGER = "WAREHOUSE_MANAGER"
     WAREHOUSE_SUPERVISOR = "WAREHOUSE_SUPERVISOR"
     WAREHOUSE_SCANNER = "WAREHOUSE_SCANNER"
+    NGO_ADMIN = "NGO_ADMIN"
+    NGO_LOGISTICS_OFFICER = "NGO_LOGISTICS_OFFICER"
+    CUSTOMS_BROKER = "CUSTOMS_BROKER"
 
 
 class TruckAvailabilityStatus(str, enum.Enum):
@@ -400,6 +419,9 @@ class User(Base, TimestampMixin):
     )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    broker_profile: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
 
     tenant: Mapped[Tenant] = relationship(back_populates="users")
     driver_profile: Mapped[DriverProfile | None] = relationship(
@@ -504,9 +526,14 @@ class Truck(Base, TimestampMixin):
     is_public_listed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     allow_direct_rental: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
-    # Financial Pricing (Always Integer USD Cents BIGINT)
+    # Financial Pricing (Always Integer USD Cents BIGINT + Multi-Model Owner Pricing Profile)
     daily_rental_rate_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     per_km_rate_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    pricing_profile: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE,
+        default=dict,
+        nullable=False,
+    )
 
     # Latest Broadcasted GPS Snapshot (PostGIS Geography Point)
     current_latitude: Mapped[Decimal | None] = mapped_column(Numeric(9, 6), nullable=True)
@@ -633,13 +660,39 @@ class Shipment(Base, TimestampMixin):
     shipper_contact_phone: Mapped[str] = mapped_column(String(32), nullable=False)
     consignee_contact_phone: Mapped[str] = mapped_column(String(32), nullable=False)
 
-    # Monetary Amounts (Always Integer USD Cents BIGINT)
+    # Monetary Amounts (Always Integer USD Cents BIGINT + Multi-Model Shipment Pricing)
     target_rate_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
     agreed_rate_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     display_currency: Mapped[CurrencyCode] = mapped_column(
         SAEnum(CurrencyCode, name="currency_code_enum"),
         default=CurrencyCode.USD,
         nullable=False,
+    )
+    pricing_mode: Mapped[str] = mapped_column(
+        String(32), default="PER_LOAD", server_default=text("'PER_LOAD'"), nullable=False
+    )
+    unit_rate_cents: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default=text("0"), nullable=False
+    )
+    pricing_quantity: Mapped[Decimal] = mapped_column(
+        Numeric(12, 3), default=Decimal("1.000"), server_default=text("1.000"), nullable=False
+    )
+    pallet_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    weight_mt: Mapped[Decimal | None] = mapped_column(Numeric(10, 3), nullable=True)
+    pricing_profile: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    official_vouchers: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    standby_logs: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, nullable=False
+    )
+    proof_bundle: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    customs_clearance: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
     )
 
     # S3 Proof of Delivery & Bill of Lading References
@@ -1154,6 +1207,161 @@ class CarrierSettlement(Base, TimestampMixin):
 
 
 # ==============================================================================
+# 6b. End-to-End Supply Chain & Procurement (PR -> RFQ/Bid -> PO/LTA -> GRN)
+# ==============================================================================
+
+
+class ProcurementRequisitionRecord(Base, TimestampMixin):
+    """Procurement Requisition (PR) across all 9 freight & 3PL pricing models."""
+
+    __tablename__ = "procurement_requisitions"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), nullable=False, index=True)
+    pr_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    category: Mapped[str] = mapped_column(String(40), default="SPOT_HAULAGE", nullable=False)
+    donor_or_cost_center: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    origin: Mapped[str] = mapped_column(String(180), nullable=False)
+    destination: Mapped[str] = mapped_column(String(180), nullable=False)
+    origin_hub_code: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    destination_hub_code: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    pallet_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    weight_mt: Mapped[Decimal] = mapped_column(Numeric(10, 3), default=Decimal("0.000"), nullable=False)
+    volume_cbm: Mapped[Decimal] = mapped_column(Numeric(10, 2), default=Decimal("0.00"), nullable=False)
+    pricing_mode: Mapped[str] = mapped_column(String(32), default="PER_LOAD", nullable=False)
+    estimated_budget_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), default="USD", nullable=False)
+    needed_by_date: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    approval_stage: Mapped[str] = mapped_column(String(32), default="DRAFT", nullable=False, index=True)
+    approver_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+class ProcurementQuoteRecord(Base, TimestampMixin):
+    """Supplier, Carrier, 3PL, or Licensed Customs Broker quote on an RFQ/PR."""
+
+    __tablename__ = "procurement_quotes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    pr_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", nullable=False, index=True)
+    vendor_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    vendor_tenant_slug: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    vendor_role: Mapped[str] = mapped_column(String(32), default="CARRIER", nullable=False)
+    quoted_amount_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), default="USD", nullable=False)
+    pricing_mode: Mapped[str] = mapped_column(String(32), default="PER_LOAD", nullable=False)
+    standby_24h_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    transit_days: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    compliance_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="SUBMITTED", nullable=False, index=True)
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+class ProcurementOrderRecord(Base, TimestampMixin):
+    """Purchase / Transport Order (PO/LTA) tracking full supply chain fulfillment to Settlement."""
+
+    __tablename__ = "procurement_orders"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", nullable=False, index=True)
+    po_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    pr_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    quote_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    shipment_id: Mapped[str] = mapped_column(String(64), default="", nullable=False, index=True)
+    customs_clearance_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    vendor_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    vendor_tenant_slug: Mapped[str | None] = mapped_column(String(80), nullable=True, index=True)
+    origin: Mapped[str] = mapped_column(String(180), nullable=False)
+    destination: Mapped[str] = mapped_column(String(180), nullable=False)
+    total_amount_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), default="USD", nullable=False)
+    supply_chain_stage: Mapped[str] = mapped_column(String(40), default="PO_ISSUED", nullable=False, index=True)
+    grn_reference: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    received_pallets: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    received_mt: Mapped[Decimal] = mapped_column(Numeric(10, 3), default=Decimal("0.000"), nullable=False)
+    proof_complete: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    sanad_total_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+class TenderDbRecord(Base, TimestampMixin):
+    """End-to-End Freight & Humanitarian Tender (UN/NGO >= 5 certified trucks & Commercial Shippers)."""
+
+    __tablename__ = "tenders"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tender_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", nullable=False, index=True)
+    issuer_type: Mapped[str] = mapped_column(String(32), default="UN_NGO", nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(240), nullable=False)
+    tender_type: Mapped[str] = mapped_column(String(32), default="SPOT_TENDER", nullable=False)
+    cluster_or_sector: Mapped[str] = mapped_column(String(40), default="FSAC", nullable=False)
+    donor_or_grant_ref: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    origin: Mapped[str] = mapped_column(String(180), nullable=False)
+    destination: Mapped[str] = mapped_column(String(180), nullable=False)
+    lots: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    pricing_mode: Mapped[str] = mapped_column(String(32), default="PER_LOAD", nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), default="USD", nullable=False)
+    estimated_budget_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    standby_24h_allowed: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    road_sanad_reimbursable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    require_customs_clearance: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    min_certified_trucks: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    require_un_ngo_standards: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    submission_deadline: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="DRAFT", nullable=False, index=True)
+    awarded_bid_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    linked_shipment_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+class TenderBidDbRecord(Base, TimestampMixin):
+    """Structured Carrier / 3PL Bid with Fleet Eligibility Snapshot & Weighted Scoring."""
+
+    __tablename__ = "tender_bids"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tender_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", nullable=False, index=True)
+    bidder_tenant_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    bidder_tenant_slug: Mapped[str] = mapped_column(String(80), default="", nullable=False, index=True)
+    bidder_name: Mapped[str] = mapped_column(String(180), nullable=False)
+    bidder_user_id: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    lot_codes: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    pricing_mode: Mapped[str] = mapped_column(String(32), default="PER_LOAD", nullable=False)
+    unit_rate_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_bid_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency: Mapped[str] = mapped_column(String(16), default="USD", nullable=False)
+    offered_trucks_count: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    assigned_truck_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    standby_24h_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    transit_days: Mapped[int] = mapped_column(Integer, default=2, nullable=False)
+    no_commingling_attested: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    deconfliction_ready: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    proposal_notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    eligibility_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    score_breakdown: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="SUBMITTED", nullable=False, index=True)
+    is_test_data: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+# ==============================================================================
 # 7. Built-In Seed Data (Yemen & GCC Hubs + US GAAP Chart of Accounts + FX)
 # ==============================================================================
 
@@ -1384,6 +1592,56 @@ async def bootstrap_database(target_engine: AsyncEngine | None = None) -> None:
             if has_timescaledb:
                 await conn.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb CASCADE;"))
         await conn.run_sync(Base.metadata.create_all)
+        if not is_sqlite:
+            has_tenant_enum = bool(
+                (
+                    await conn.execute(
+                        text("SELECT 1 FROM pg_type WHERE typname = 'tenant_type_enum';")
+                    )
+                ).scalar()
+            )
+            if has_tenant_enum:
+                await conn.execute(
+                    text("ALTER TYPE tenant_type_enum ADD VALUE IF NOT EXISTS 'CUSTOMS_BROKER';")
+                )
+            has_role_enum = bool(
+                (
+                    await conn.execute(
+                        text("SELECT 1 FROM pg_type WHERE typname = 'user_role_enum';")
+                    )
+                ).scalar()
+            )
+            if has_role_enum:
+                await conn.execute(
+                    text("ALTER TYPE user_role_enum ADD VALUE IF NOT EXISTS 'CUSTOMS_BROKER';")
+                )
+            await conn.execute(
+                text(
+                    "ALTER TABLE users ADD COLUMN IF NOT EXISTS "
+                    "broker_profile JSONB NOT NULL DEFAULT '{}'::jsonb;"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE trucks ADD COLUMN IF NOT EXISTS "
+                    "pricing_profile JSONB NOT NULL DEFAULT '{}'::jsonb;"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE shipments "
+                    "ADD COLUMN IF NOT EXISTS pricing_mode VARCHAR(32) NOT NULL DEFAULT 'PER_LOAD', "
+                    "ADD COLUMN IF NOT EXISTS unit_rate_cents BIGINT NOT NULL DEFAULT 0, "
+                    "ADD COLUMN IF NOT EXISTS pricing_quantity NUMERIC(12, 3) NOT NULL DEFAULT 1.000, "
+                    "ADD COLUMN IF NOT EXISTS pallet_count INTEGER, "
+                    "ADD COLUMN IF NOT EXISTS weight_mt NUMERIC(10, 3), "
+                    "ADD COLUMN IF NOT EXISTS pricing_profile JSONB NOT NULL DEFAULT '{}'::jsonb, "
+                    "ADD COLUMN IF NOT EXISTS official_vouchers JSONB NOT NULL DEFAULT '[]'::jsonb, "
+                    "ADD COLUMN IF NOT EXISTS standby_logs JSONB NOT NULL DEFAULT '[]'::jsonb, "
+                    "ADD COLUMN IF NOT EXISTS proof_bundle JSONB NOT NULL DEFAULT '{}'::jsonb, "
+                    "ADD COLUMN IF NOT EXISTS customs_clearance JSONB NOT NULL DEFAULT '{}'::jsonb;"
+                )
+            )
         if not is_sqlite and has_timescaledb:
             await conn.execute(
                 text(

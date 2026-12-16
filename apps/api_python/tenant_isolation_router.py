@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api_python.admin_rbac_router import AdminActor, require_super_admin
 from apps.api_python.models import Tenant, TenantDbConfig, get_async_session
 from apps.api_python.tenant_db import (
     bootstrap_tenant_engine_schema,
@@ -112,7 +113,10 @@ async def resolve_tenant_endpoint(
 
 
 @router.post("/db-connectivity-test")
-async def db_connectivity_test_endpoint(body: DbConnectivityTestRequest) -> dict[str, Any]:
+async def db_connectivity_test_endpoint(
+    body: DbConnectivityTestRequest,
+    _actor: AdminActor = Depends(require_super_admin),
+) -> dict[str, Any]:
     """Validate and probe a SQLite or PostgreSQL external custom server DSN with credential redaction."""
     return await test_dsn_connectivity(body.dsn, bootstrap_schema=body.bootstrap_schema)
 
@@ -121,6 +125,7 @@ async def db_connectivity_test_endpoint(body: DbConnectivityTestRequest) -> dict
 async def bootstrap_tenant_db_endpoint(
     slug: str,
     _body: BootstrapTenantDbRequest | None = None,
+    _actor: AdminActor = Depends(require_super_admin),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Bootstrap core schema on a tenant's isolated local SQLite or configured external custom DB."""

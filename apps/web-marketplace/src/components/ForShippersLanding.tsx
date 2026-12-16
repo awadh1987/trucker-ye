@@ -15,15 +15,17 @@ import {
 import {
   EQUIPMENT_CATEGORIES,
   MASTER_EQUIPMENT_CATALOG,
+  formatTruckPrimaryPrice,
   type TruckUnitSummary,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
 import { MediaFrame } from './MediaFrame';
 import { CorridorRateEstimator } from './CorridorRateEstimator';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
+import { SelfGuidedJourneyBar } from './SelfGuidedJourneyBar';
 
 export function ForShippersLanding() {
-  const { t, formatMoney, apiBase } = useTrucker();
+  const { t, isAr, formatMoney, apiBase } = useTrucker();
   const [readyTrucks, setReadyTrucks] = useState<TruckUnitSummary[]>([]);
 
   useEffect(() => {
@@ -47,18 +49,21 @@ export function ForShippersLanding() {
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
         <div className="lg:col-span-6 space-y-6">
           <div className="text-xs font-semibold text-amber-500 tracking-wide">
-            {t('SHIPPERS, COMMODITY TRADERS & FREIGHT BROKERS', 'بوابة الشاحنين والتجار ووسطاء الشحن')}
+            {t(
+              'SHIPPERS, WAREHOUSES (WHs), COMPANIES & UN / NGOs · $0 FREE BASE',
+              'بوابة الشاحنين والمستودعات والشركات والمنظمات · تسجيل مجاني $0'
+            )}
           </div>
           <h1 className="text-3xl sm:text-5xl font-extrabold leading-[1.12] tracking-tight">
             {t(
-              'Source Verified Capacity Across Yemen & GCC Without Brokerage Blind Spots.',
-              'وفّر شاحنات موثوقة بين اليمن والخليج بضمان مالي وتتبع كامل.'
+              'Source Verified Capacity Across All 22 Yemen Governorates & 6 GCC States.',
+              'وفّر شاحنات موثوقة عبر جميع محافظات اليمن الـ22 ودول الخليج الست.'
             )}
           </h1>
           <p className="text-base theme-muted leading-relaxed">
             {t(
-              'Publish freight loads for competitive bidding or directly rent vetted flatbeds, reefers, and container chassis. Every shipment is protected by milestone escrow, digital ePOD verification, and guest PII masking.',
-              'انشر شحناتك للمنافسة بين الناقلين أو استأجر مباشرة شاحنات سطحات وبرادات وشاسيهات حاويات معتمدة، مع ضمان مالي مرحلي وإثبات تسليم رقمي وإخفاء بيانات الاتصال عن الضيوف.'
+              'Register free ($0) to activate your isolated tenant workspace (<slug>.trucker-ye.online/portal): publish freight loads across 9 pricing units, rent vetted fleets, link licensed customs brokers, run PR→PO→GRN procurement, and launch multi-lot tenders.',
+              'سجّل مجاناً ($0) لتفعيل مساحة مؤسستك المعزولة (<slug>.trucker-ye.online/portal): انشر الشحنات بـ 9 وحدات تسعير، استأجر شاحنات معتمدة، اربط المخلّصين الجمركيين، وأدر المشتريات والمناقصات متعددة الدفعات من مكان واحد.'
             )}
           </p>
 
@@ -82,7 +87,7 @@ export function ForShippersLanding() {
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs theme-muted pt-2 border-t border-[var(--border-subtle)]">
             <span>{t('KYC-Verified Fleets', 'أساطيل موثّقة')}</span>
             <span>·</span>
-            <span>{t('USD / SAR / YER Dual-Zone Quotes', 'تسعير بـ 4 عملات')}</span>
+            <span>{t('Multi-Currency Quotes (16 Yemen, GCC & Global)', 'تسعير متعدد العملات (16 عملة)')}</span>
             <span>·</span>
             <span>{t('48-Hour Post-ePOD Escrow Release', 'تحرير الضمان بعد إثبات التسليم')}</span>
           </div>
@@ -91,21 +96,30 @@ export function ForShippersLanding() {
         <div className="lg:col-span-6">
           <MediaFrame
             src="/images/media_aden_port_terminal.jpg"
-            alt={t('Aden Port container terminal and freight dispatch', 'ميناء عدن ومنصة تحميل الحاويات')}
+            alt={t(
+              'Yemen and GCC seaport container terminals and freight dispatch across Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah and Jebel Ali',
+              'محطات الحاويات والموانئ اليمنية والخليجية في عدن والحديدة والمكلا والمخا وجدة والدمام وصلالة وجبل علي'
+            )}
             aspectClassName="aspect-[16/10]"
             className="rounded-3xl border border-[var(--border-subtle)] shadow-2xl"
           >
             <div className="space-y-1">
               <div className="text-xs font-mono text-amber-300">
-                {t('PORT-TO-INLAND & CROSS-BORDER DISPATCH', 'شحن من الموانئ وإلى الممرات الحدودية')}
+                {t(
+                  'ALL YEMEN & GCC SEAPORTS & LAND BORDERS (AL-WADEEAH · SHAHN · SARFAIT · AL-TUWAL · AL-BATHA)',
+                  'جميع موانئ ومنافذ اليمن والخليج (الوديعة · شحن · صرفيت · الطوال · البطحاء)'
+                )}
               </div>
               <div className="text-lg font-bold">
-                {t('Direct Truck Rental + Competitive Load Bidding', 'تأجير شاحنات مباشر + عروض أسعار تنافسية')}
+                {t('Direct Truck Rental + Competitive Bidding + Customs & Tenders', 'تأجير مباشر + عروض تنافسية + تخليص جمركي ومناقصات')}
               </div>
             </div>
           </MediaFrame>
         </div>
       </section>
+
+      {/* Self-Guided Shipper & Multi-Role Journey */}
+      <SelfGuidedJourneyBar defaultPersona="shipper" compact />
 
       {/* Two Booking Modes Comparison */}
       <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -122,8 +136,8 @@ export function ForShippersLanding() {
             </h2>
             <p className="text-sm theme-muted leading-relaxed">
               {t(
-                'Need an urgent reefer in Aden or a 40ft container chassis at Al Hudaydah? Filter live trucks by equipment class, GPS proximity, and daily rate, then send a binding rental tender in seconds.',
-                'تحتاج براد عاجل في عدن أو شاسيه حاويات 40 قدم في الحديدة؟ صفِّ الشاحنات الحية حسب نوع المعدة والموقع والسعر اليومي وأرسل طلب استئجار ملزم خلال ثوانٍ.'
+                'Need an urgent reefer, flatbed, or 40ft container chassis at Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, or Jebel Ali—or across Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, and Al-Batha? Filter live trucks by equipment class, GPS proximity, and 9 pricing units, then send a binding rental tender in seconds.',
+                'تحتاج براد عاجل أو سطحة أو شاسيه حاويات 40 قدم في عدن أو الحديدة أو المكلا أو المخا أو جدة أو الدمام أو صلالة أو جبل علي، أو عبر منافذ الوديعة وشحن وصرفيت والطوال والبطحاء؟ صفِّ الشاحنات الحية حسب نوع المعدة والموقع ووحدات التسعير الـ9 وأرسل طلب استئجار ملزم خلال ثوانٍ.'
               )}
             </p>
           </div>
@@ -221,9 +235,9 @@ export function ForShippersLanding() {
               titleEn: 'Audit-Ready GAAP Invoices',
               titleAr: 'فواتير متوافقة مع US GAAP',
               descEn:
-                'Every freight order produces balanced double-entry receipts across USD, SAR, YER Aden, and YER Sana’a.',
+                'Every freight order produces balanced double-entry receipts across USD, SAR, YER Aden, YER Sana’a, GCC, and global trade currencies.',
               descAr:
-                'كل شحنة تُصدر قيوداً محاسبية متوازنة وفواتير جاهزة للمراجعة بجميع العملات الأربع.',
+                'كل شحنة تُصدر قيوداً محاسبية متوازنة وفواتير جاهزة للمراجعة عبر العملات اليمنية والخليجية والعالمية.',
             },
           ].map((item) => {
             const Icon = item.icon;
@@ -333,14 +347,19 @@ export function ForShippersLanding() {
                 </div>
 
                 <div className="pt-3 border-t border-[var(--border-subtle)] flex items-center justify-between">
-                  <div>
-                    <div className="text-[11px] theme-muted">{t('Daily Rate', 'الأجر اليومي')}</div>
-                    <div className="font-mono font-extrabold text-amber-500">
-                      {formatMoney(truck.rate)}
-                    </div>
-                  </div>
+                  {(() => {
+                    const priced = formatTruckPrimaryPrice(truck, formatMoney, isAr);
+                    return (
+                      <div>
+                        <div className="text-[11px] theme-muted">{priced.modeLabel}</div>
+                        <div className="font-mono font-extrabold text-amber-500 text-sm">
+                          {priced.headline}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <span className="text-xs font-bold text-emerald-500">
-                    {t('Inspect & Rent →', 'معاينة واستئجار ←')}
+                    {t('Inspect & Quote →', 'معاينة وطلب تسعيرة ←')}
                   </span>
                 </div>
               </Link>

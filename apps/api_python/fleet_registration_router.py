@@ -6,10 +6,11 @@ import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from typing import Any
 
 from dotenv import load_dotenv
 from geoalchemy2 import Geography
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import JSONB
@@ -20,6 +21,7 @@ load_dotenv()
 compiles(Geography, "sqlite")(lambda e, c, **kw: "TEXT")
 compiles(JSONB, "sqlite")(lambda e, c, **kw: "JSON")
 
+from apps.api_python.admin_rbac_router import AdminActor, require_fleet_admin
 from apps.api_python.models import (
     Base, CurrencyCode, DriverProfile, LocaleCode, Tenant, TenantType,
     Truck, TruckAvailabilityStatus, TruckType, User, UserRole
@@ -58,9 +60,10 @@ class DriverTruckRegisterRequest(BaseModel):
     payload_capacity_kg: int = 30000
     daily_rental_rate_usd: float = 450.0
     per_km_rate_usd: float = 2.20
+    pricing_profile: dict[str, Any] | None = None
 
 @router.get("/registered-units")
-async def list_registered_units():
+async def list_registered_units(_actor: AdminActor = Depends(require_fleet_admin)):
     engine, factory = _get_session_factory()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -80,13 +83,18 @@ async def list_registered_units():
                 "driver": f"{drv.full_name_ar or drv.full_name_en} ({drv.phone_e164})" if drv else "Unassigned",
                 "license": prof.heavy_license_number if prof else "VERIFIED-YE",
                 "rate": tr.daily_rental_rate_cents or 42000,
+                "perKmRateCents": tr.per_km_rate_cents or 0,
+                "pricingProfile": tr.pricing_profile if isinstance(tr.pricing_profile, dict) else {},
                 "status": tr.availability_status.value,
             })
     await engine.dispose()
     return result
 
 @router.post("/register-driver-and-truck")
-async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
+async def register_driver_and_truck(
+    payload: DriverTruckRegisterRequest,
+    _actor: AdminActor = Depends(require_fleet_admin),
+):
     engine, factory = _get_session_factory()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -175,6 +183,7 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
             allow_direct_rental=True,
             daily_rental_rate_cents=int(round(payload.daily_rental_rate_usd * 100)),
             per_km_rate_cents=int(round(payload.per_km_rate_usd * 100)),
+            pricing_profile=payload.pricing_profile if isinstance(payload.pricing_profile, dict) else {},
             current_latitude=15.3694,
             current_longitude=44.1910,
             last_gps_ping_at=now,
@@ -190,6 +199,8 @@ async def register_driver_and_truck(payload: DriverTruckRegisterRequest):
             "driver": f"{driver_user.full_name_ar} ({driver_user.phone_e164})",
             "license": payload.license_number.strip().upper(),
             "rate": new_truck.daily_rental_rate_cents,
+            "perKmRateCents": new_truck.per_km_rate_cents,
+            "pricingProfile": new_truck.pricing_profile if isinstance(new_truck.pricing_profile, dict) else {},
             "status": new_truck.availability_status.value,
         }
     await engine.dispose()
@@ -200,10 +211,15 @@ class TruckAvailabilityUpdateRequest(BaseModel):
     status: str | None = None
     latitude: float | None = None
     longitude: float | None = None
+    pricing_profile: dict[str, Any] | None = None
 
 
 @router.post("/units/{truck_id}/update")
-async def update_truck_availability(truck_id: str, payload: TruckAvailabilityUpdateRequest):
+async def update_truck_availability(
+    truck_id: str,
+    payload: TruckAvailabilityUpdateRequest,
+    _actor: AdminActor = Depends(require_fleet_admin),
+):
     engine, factory = _get_session_factory()
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -226,11 +242,14 @@ async def update_truck_availability(truck_id: str, payload: TruckAvailabilityUpd
             truck.current_latitude = Decimal(str(payload.latitude))
             truck.current_longitude = Decimal(str(payload.longitude))
             truck.last_gps_ping_at = datetime.now(timezone.utc)
+        if isinstance(payload.pricing_profile, dict):
+            truck.pricing_profile = payload.pricing_profile
         await db.commit()
         out = {
             "id": str(truck.id),
             "plate": truck.plate_number,
             "status": truck.availability_status.value,
+            "pricingProfile": truck.pricing_profile if isinstance(truck.pricing_profile, dict) else {},
             "latitude": float(truck.current_latitude) if truck.current_latitude else None,
             "longitude": float(truck.current_longitude) if truck.current_longitude else None,
         }

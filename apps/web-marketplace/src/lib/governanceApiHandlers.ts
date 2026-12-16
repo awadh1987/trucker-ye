@@ -113,6 +113,12 @@ function canAccessShipment(user: StoredUser, shipment: ShipmentSummary): boolean
 export async function handleGovernanceGet(req: NextRequest, path: string[]): Promise<NextResponse> {
   const sub = path.slice(1).join('/');
   const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for governance endpoints.' },
+      { status: 401 }
+    );
+  }
   const store = getStore();
   syncMockStoreFromSqlite(store);
   const gov = getGovernanceStore();
@@ -303,6 +309,12 @@ export async function handleGovernancePost(
 ): Promise<NextResponse> {
   const sub = path.slice(1).join('/');
   const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for operational governance and financial mutations.' },
+      { status: 401 }
+    );
+  }
   const clientIp = extractClientIp(req);
   const store = getStore();
   const gov = getGovernanceStore();

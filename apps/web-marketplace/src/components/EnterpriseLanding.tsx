@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Database,
   Globe2,
+  HeartHandshake,
   Layers,
   Scale,
   ShieldCheck,
@@ -18,6 +19,7 @@ import { useTrucker } from '../context/TruckerContext';
 import { MediaFrame } from './MediaFrame';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { TenantIsolationConfigPanel } from './TenantIsolationConfigPanel';
+import { SelfGuidedJourneyBar } from './SelfGuidedJourneyBar';
 
 export function EnterpriseLanding() {
   const { t, apiBase, user } = useTrucker();
@@ -114,9 +116,9 @@ export function EnterpriseLanding() {
       titleEn: 'Bilingual AI Dispatch & Customs Agents',
       titleAr: 'وكلاء ذكاء اصطناعي للإرسال والجمارك',
       descEn:
-        'Automated Arabic/English dispatch matching, customs document pre-checks for Al Wadeeah & Shahn borders, and predictive corridor pricing.',
+        'Automated Arabic/English dispatch matching, customs document pre-checks (ACD, HS codes, exemptions) across all Yemen & GCC seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali) and borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha), and predictive corridor pricing.',
       descAr:
-        'مطابقة آلية للشحنات باللغتين العربية والإنجليزية، ومراجعة مستندات الجمارك لمنافذ الوديعة وشحن، وتسعير تنبؤي للممرات.',
+        'مطابقة آلية للشحنات باللغتين العربية والإنجليزية، ومراجعة مستندات الجمارك (ACD ورموز HS والإعفاءات) عبر كافة الموانئ اليمنية والخليجية ومنافذ الوديعة وشحن وصرفيت والطوال والبطحاء، وتسعير تنبؤي للممرات.',
     },
     {
       icon: ShieldCheck,
@@ -187,6 +189,9 @@ export function EnterpriseLanding() {
         </div>
       </section>
 
+      {/* Self-Guided Role & Enterprise Onboarding Journey */}
+      <SelfGuidedJourneyBar defaultPersona="enterprise" compact />
+
       {/* Architecture Capabilities Grid */}
       <section className="space-y-6">
         <div className="max-w-2xl space-y-2">
@@ -211,6 +216,48 @@ export function EnterpriseLanding() {
               </div>
             );
           })}
+        </div>
+      </section>
+
+      {/* Dedicated UN & NGO Humanitarian Free Base + Optional Upgrade Highlight */}
+      <section className="lightable-card rounded-3xl p-6 sm:p-8 border border-sky-500/40 bg-sky-500/5 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="space-y-2.5 max-w-3xl">
+          <div className="inline-flex items-center gap-2 text-xs font-mono font-bold text-sky-400">
+            <HeartHandshake className="w-4 h-4 shrink-0" />
+            <span>
+              {t(
+                'FREE BASE ($0) FOR SHIPPERS, WAREHOUSES, COMPANIES & UN / NGOs',
+                'وصول أساسي مجاني ($0) للشاحنين والمستودعات والشركات والمنظمات الأممية والإنسانية'
+              )}
+            </span>
+          </div>
+          <h2 className="text-2xl font-extrabold">
+            {t(
+              'UN Agencies & Humanitarian NGOs Operate at $0 Base + 0% Commercial Platform Fee',
+              'الوكالات الأممية والمنظمات الإنسانية تعمل مجاناً ($0) وبعمولة منصة تجارية 0%'
+            )}
+          </h2>
+          <p className="text-sm theme-muted leading-relaxed">
+            {t(
+              'Every shipper, warehouse (WH), company, UN agency, and NGO gets free registration, an isolated PostgreSQL DB (trucker_tenant_<slug>), and standalone branded home page. UN & NGOs also unlock the dedicated /ngo-portal for FSAC, WHO/UNICEF cold-chain, WASH & NFI convoys. Paid enterprise plans (SHIPPER_ENTERPRISE & NGO_ENTERPRISE_UPGRADE) are strictly optional upgrades for multi-WH WMS, custom domain + TLS, and ERP webhooks.',
+              'يحصل كل شاحن ومستودع وشركة ومنظمة أممية وإنسانية على تسجيل مجاني وقاعدة بيانات PostgreSQL معزولة وصفحة مستقلة بهويته. كما تحصل المنظمات على بوابة /ngo-portal المستقلة بعمولة 0%، وتبقى الباقات المدفوعة ترقيات اختيارية بالكامل.'
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <Link
+            href="/register?role=ngo&plan=FREE_NGO_HUMANITARIAN"
+            className="px-5 py-3 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5"
+          >
+            <HeartHandshake className="w-4 h-4 shrink-0" />
+            <span>{t('Register UN / NGO Free ($0)', 'تسجيل منظمة مجاناً ($0)')}</span>
+          </Link>
+          <Link
+            href="/register?role=shipper&plan=FREE_SHIPPER"
+            className="px-5 py-3 rounded-xl border border-amber-500/45 bg-amber-500/10 hover:bg-amber-500/20 text-amber-400 font-extrabold text-xs whitespace-nowrap"
+          >
+            {t('Register Shipper / WH Free ($0)', 'تسجيل شاحن / مستودع مجاناً ($0)')}
+          </Link>
         </div>
       </section>
 
@@ -472,8 +519,8 @@ export function EnterpriseLanding() {
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder={t(
-                      'Tell us about your primary hubs (e.g. Aden, Jeddah, Salalah), fleet count, or ERP integration needs...',
-                      'أخبرنا عن المراكز الرئيسية (مثل عدن، جدة، صلالة) وعدد الشاحنات أو متطلبات الربط مع نظام ERP...'
+                      'Tell us about your primary hubs (e.g. Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), fleet count, or ERP integration needs...',
+                      'أخبرنا عن المراكز الرئيسية (مثل عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي) وعدد الشاحنات أو متطلبات الربط مع نظام ERP...'
                     )}
                     className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                   />

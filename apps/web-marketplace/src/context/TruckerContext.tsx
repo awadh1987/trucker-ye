@@ -2,14 +2,17 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CURRENCY_CODES,
   CURRENCY_SPECS,
   DEFAULT_FX_RATES,
+  getFxRateSnapshot,
   convertFromUsdCents,
   formatCurrencyFromUsdCents,
   getLocaleDirection,
   localMinorToUsdCents,
   pickLocalizedPair,
   resolveEffectiveFeeSchedule,
+  resolveHostContext,
   type ActivePortalRole,
   type CurrencyCode,
   type CurrencySpec,
@@ -77,23 +80,85 @@ interface TruckerContextValue {
   refreshFeeSchedule: () => Promise<void>;
   authFetch: (path: string, init?: RequestInit) => Promise<Response>;
   apiBase: string;
+  isStandaloneTenantHost: boolean;
+  tenantSubdomain: string | null;
 }
 
 const Ctx = createContext<TruckerContextValue | null>(null);
 
-export function TruckerProvider({ children }: { children: React.ReactNode }) {
+const THEME_COOKIE_NAME = 'trucker_theme';
+
+function readCookieValue(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const prefix = `${name}=`;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      return decodeURIComponent(trimmed.slice(prefix.length));
+    }
+  }
+  return null;
+}
+
+function writeCrossSubdomainCookie(name: string, value: string): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  const host = window.location.hostname.toLowerCase();
+  const isTruckerDomain = host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online');
+  const isHttps = window.location.protocol === 'https:';
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'Max-Age=31536000',
+    'SameSite=Lax',
+  ];
+  if (isTruckerDomain) {
+    parts.push('Domain=.trucker-ye.online');
+  }
+  if (isHttps) {
+    parts.push('Secure');
+  }
+  document.cookie = parts.join('; ');
+}
+
+export function TruckerProvider({
+  children,
+  initialStandaloneTenantHost = false,
+  initialTenantSubdomain = null,
+  initialTheme = 'dark',
+}: {
+  children: React.ReactNode;
+  initialStandaloneTenantHost?: boolean;
+  initialTenantSubdomain?: string | null;
+  initialTheme?: ThemeMode;
+}) {
   const [locale, setLocaleState] = useState<LocaleCode>('ar');
   const [currency, setCurrencyState] = useState<CurrencyCode>('USD');
-  const [theme, setThemeState] = useState<ThemeMode>('dark');
+  const [theme, setThemeState] = useState<ThemeMode>(initialTheme);
   const [fxRates, setFxRatesState] = useState<FxRateMap>(DEFAULT_FX_RATES);
   const [user, setUserState] = useState<UserSession | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(true);
+  const [isStandaloneTenantHost, setIsStandaloneTenantHost] = useState<boolean>(
+    initialStandaloneTenantHost
+  );
+  const [tenantSubdomain, setTenantSubdomain] = useState<string | null>(initialTenantSubdomain);
   const [feeSchedule, setFeeSchedule] = useState<ResolvedFeeSchedule>(() =>
     resolveEffectiveFeeSchedule({})
   );
   // Session token lives strictly in JS/React memory (never persisted to localStorage)
   const accessTokenRef = useRef<string | null>(null);
   const apiBase = API_BASE_URL;
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const hostCtx = resolveHostContext(window.location.host);
+    if (hostCtx.kind === 'TENANT_WHITE_LABEL' || hostCtx.kind === 'CUSTOM_DOMAIN') {
+      setIsStandaloneTenantHost(true);
+      if (hostCtx.tenantSlug) {
+        setTenantSubdomain(hostCtx.tenantSlug);
+      }
+    }
+  }, []);
 
   const authFetch = useCallback(
     async (path: string, init: RequestInit = {}) => {
@@ -103,6 +168,9 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
       }
       if (!headers.has('X-Requested-With')) {
         headers.set('X-Requested-With', 'XMLHttpRequest');
+      }
+      if (tenantSubdomain && !headers.has('X-Tenant-Slug')) {
+        headers.set('X-Tenant-Slug', tenantSubdomain);
       }
       const url = buildApiUrl(apiBase, path);
       if (typeof window !== 'undefined' && !path.includes('security/session-config')) {
@@ -114,7 +182,7 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
         credentials: 'include',
       });
     },
-    [apiBase]
+    [apiBase, tenantSubdomain]
   );
 
   // Hydrate UI preferences from URL ?lang= or localStorage (clean up any legacy stored user objects)
@@ -135,20 +203,19 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
       const savedCurrency = localStorage.getItem('trucker_currency') as CurrencyCode | null;
       if (savedCurrency && savedCurrency in CURRENCY_SPECS) setCurrencyState(savedCurrency);
 
-      const savedTheme = localStorage.getItem('trucker_theme') as ThemeMode | null;
+      const cookieTheme = readCookieValue(THEME_COOKIE_NAME) as ThemeMode | null;
+      const savedTheme = (cookieTheme || localStorage.getItem('trucker_theme')) as ThemeMode | null;
       if (savedTheme === 'dark' || savedTheme === 'light' || savedTheme === 'desert') {
         setThemeState(savedTheme);
+        if (!cookieTheme) {
+          writeCrossSubdomainCookie(THEME_COOKIE_NAME, savedTheme);
+        }
       }
 
       const savedFx = localStorage.getItem('trucker_fx_rates');
       if (savedFx) {
-        const parsed = JSON.parse(savedFx) as Partial<FxRateMap>;
-        setFxRatesState((prev) => ({
-          USD: 1,
-          SAR: Number(parsed.SAR) > 0 ? Number(parsed.SAR) : prev.SAR,
-          YER_ADEN: Number(parsed.YER_ADEN) > 0 ? Number(parsed.YER_ADEN) : prev.YER_ADEN,
-          YER_SANAA: Number(parsed.YER_SANAA) > 0 ? Number(parsed.YER_SANAA) : prev.YER_SANAA,
-        }));
+        const parsed = JSON.parse(savedFx) as Partial<Record<string, number>>;
+        setFxRatesState((prev) => getFxRateSnapshot({ ...prev, ...parsed }));
       }
 
       // Remove legacy insecure localStorage user cache if present
@@ -212,18 +279,20 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
       .then((res) => (res.ok ? res.json() : null))
       .then((data: Record<string, { rate_per_usd?: number | string }> | null) => {
         if (!active || !data) return;
-        setFxRatesState((prev) => ({
-          USD: 1,
-          SAR: Number(data.SAR?.rate_per_usd) > 0 ? Number(data.SAR?.rate_per_usd) : prev.SAR,
-          YER_ADEN:
-            Number(data.YER_ADEN?.rate_per_usd) > 0
-              ? Number(data.YER_ADEN?.rate_per_usd)
-              : prev.YER_ADEN,
-          YER_SANAA:
-            Number(data.YER_SANAA?.rate_per_usd) > 0
-              ? Number(data.YER_SANAA?.rate_per_usd)
-              : prev.YER_SANAA,
-        }));
+        setFxRatesState((prev) => {
+          const incoming: Partial<Record<string, number>> = { ...prev };
+          for (const code of CURRENCY_CODES) {
+            if (code === 'USD') {
+              incoming.USD = 1;
+              continue;
+            }
+            const val = Number(data[code]?.rate_per_usd);
+            if (Number.isFinite(val) && val > 0) {
+              incoming[code] = val;
+            }
+          }
+          return getFxRateSnapshot(incoming);
+        });
       })
       .catch(() => {});
     return () => {
@@ -249,17 +318,13 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
     setThemeState(next);
     try {
       localStorage.setItem('trucker_theme', next);
+      writeCrossSubdomainCookie(THEME_COOKIE_NAME, next);
     } catch {}
   }, []);
 
   const updateFxRates = useCallback((partial: Partial<FxRateMap>) => {
     setFxRatesState((prev) => {
-      const next: FxRateMap = {
-        USD: 1,
-        SAR: Number(partial.SAR) > 0 ? Number(partial.SAR) : prev.SAR,
-        YER_ADEN: Number(partial.YER_ADEN) > 0 ? Number(partial.YER_ADEN) : prev.YER_ADEN,
-        YER_SANAA: Number(partial.YER_SANAA) > 0 ? Number(partial.YER_SANAA) : prev.YER_SANAA,
-      };
+      const next = getFxRateSnapshot({ ...prev, ...partial });
       try {
         localStorage.setItem('trucker_fx_rates', JSON.stringify(next));
       } catch {}
@@ -384,6 +449,8 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
       refreshFeeSchedule,
       authFetch,
       apiBase,
+      isStandaloneTenantHost,
+      tenantSubdomain,
     }),
     [
       locale,
@@ -410,25 +477,31 @@ export function TruckerProvider({ children }: { children: React.ReactNode }) {
       refreshFeeSchedule,
       authFetch,
       apiBase,
+      isStandaloneTenantHost,
+      tenantSubdomain,
     ]
   );
 
   return (
     <Ctx.Provider value={value}>
       <FeedbackAndSafetyProvider>
-        <AppShell
-          locale={locale}
-          setLocale={setLocale}
-          currency={currency}
-          setCurrency={setCurrency}
-          fxRates={fxRates}
-          theme={theme}
-          setTheme={setTheme}
-          user={user}
-          t={t}
-        >
-          {children}
-        </AppShell>
+        {isStandaloneTenantHost ? (
+          children
+        ) : (
+          <AppShell
+            locale={locale}
+            setLocale={setLocale}
+            currency={currency}
+            setCurrency={setCurrency}
+            fxRates={fxRates}
+            theme={theme}
+            setTheme={setTheme}
+            user={user}
+            t={t}
+          >
+            {children}
+          </AppShell>
+        )}
       </FeedbackAndSafetyProvider>
     </Ctx.Provider>
   );

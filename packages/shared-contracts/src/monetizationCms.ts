@@ -13,6 +13,7 @@ import { calculateEscrowSplit } from './currency';
 export type SubscriptionTierCategory =
   | 'CARRIER_FLEET'
   | 'SHIPPER_ENTERPRISE'
+  | 'NGO_HUMANITARIAN'
   | 'BROKER_3PL'
   | 'WHITE_LABEL';
 
@@ -272,11 +273,19 @@ export function resolveEffectiveFeeSchedule(params: {
   );
 
   const tier = params.activeTier || null;
+  const isHumanitarianZeroFee = Boolean(
+    tier &&
+      (tier.category === 'NGO_HUMANITARIAN' ||
+        tier.code === 'FREE_NGO_HUMANITARIAN' ||
+        tier.code === 'NGO_ENTERPRISE_UPGRADE')
+  );
   const rawMktDiscount = Math.max(0, Math.round(tier?.feePerks?.marketplaceFeeDiscountBps ?? 0));
   const rawQpDiscount = Math.max(0, Math.round(tier?.feePerks?.quickpayFeeDiscountBps ?? 0));
 
-  // Enforce safe positive platform floors (min 0.50% marketplace, min 0.50% QuickPay)
-  const effectiveMarketplaceBps = Math.max(50, baseMarketplaceBps - rawMktDiscount);
+  // Enforce 0% commercial platform fee on humanitarian aid tiers; 0.50% floor on commercial tiers
+  const effectiveMarketplaceBps = isHumanitarianZeroFee
+    ? 0
+    : Math.max(50, baseMarketplaceBps - rawMktDiscount);
   const marketplaceDiscountBps = Math.max(0, baseMarketplaceBps - effectiveMarketplaceBps);
 
   const effectiveQuickpayBps = Math.max(50, baseQuickpayBps - rawQpDiscount);
