@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "next dev -p 3000 -H 0.0.0.0",
     "build": "next build",
+    "postbuild": "rm -rf .next/standalone/apps/web-marketplace/public .next/standalone/apps/web-marketplace/.next/static && ln -sfn \"$PWD/public\" .next/standalone/apps/web-marketplace/public && ln -sfn \"$PWD/.next/static\" .next/standalone/apps/web-marketplace/.next/static",
     "start": "next start -p 3000 -H 0.0.0.0",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit"

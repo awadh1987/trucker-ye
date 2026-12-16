@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Truck } from 'lucide-react';
 
 interface MediaFrameProps {
   src?: string;
@@ -13,10 +12,13 @@ interface MediaFrameProps {
   children?: React.ReactNode;
 }
 
+const FALLBACK_CORRIDOR_SVG = '/images/hero_yemen_gcc_corridor_map.svg';
+
 /**
  * Resilient media frame implementing the Zero-Broken-Image policy.
- * Displays the generated editorial image with a measured contrast scrim when children
- * are overlaid, and gracefully renders a styled typographic + SVG fallback if loading fails.
+ * Displays the editorial image with a measured contrast scrim when children are overlaid,
+ * falls back first to the crisp local Yemen & GCC corridor SVG map, and never renders a
+ * broken browser <img> icon or raw alt-text border.
  */
 export function MediaFrame({
   src,
@@ -27,30 +29,37 @@ export function MediaFrame({
   fallbackSubtitle,
   children,
 }: MediaFrameProps) {
-  const [failed, setFailed] = useState(false);
+  const [stage, setStage] = useState<'primary' | 'svg' | 'gradient'>(
+    src ? 'primary' : 'svg'
+  );
 
   useEffect(() => {
-    setFailed(false);
+    setStage(src ? 'primary' : 'svg');
   }, [src]);
+
+  const activeSrc = stage === 'primary' ? src : stage === 'svg' ? FALLBACK_CORRIDOR_SVG : undefined;
 
   return (
     <div
-      className={`relative overflow-hidden bg-slate-900 ${aspectClassName} ${className}`}
+      className={`relative overflow-hidden bg-slate-950 ${aspectClassName} ${className}`}
     >
-      {src && !failed ? (
+      {activeSrc ? (
         <img
-          src={src}
+          src={activeSrc}
           alt={alt}
           referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
+          onError={() =>
+            setStage((prev) => (prev === 'primary' && activeSrc !== FALLBACK_CORRIDOR_SVG ? 'svg' : 'gradient'))
+          }
           className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
         />
       ) : (
-        <div className="w-full h-full bg-gradient-to-br from-slate-900 via-slate-800 to-amber-950/70 flex flex-col items-center justify-center p-6 text-center text-slate-200">
-          <div className="p-3 rounded-xl bg-amber-500/15 text-amber-400 mb-3">
-            <Truck className="w-6 h-6" />
-          </div>
-          <div className="font-bold text-sm">{fallbackTitle || alt}</div>
+        <div
+          role="img"
+          aria-label={fallbackTitle || alt}
+          className="w-full h-full bg-gradient-to-br from-slate-950 via-slate-900 to-amber-950/70 flex flex-col items-center justify-center p-6 text-center text-slate-200"
+        >
+          {fallbackTitle && <div className="font-bold text-sm">{fallbackTitle}</div>}
           {fallbackSubtitle && (
             <div className="text-xs text-slate-400 mt-1">{fallbackSubtitle}</div>
           )}
@@ -58,7 +67,7 @@ export function MediaFrame({
       )}
 
       {children && (
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent flex flex-col justify-end p-5 text-white">
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-transparent flex flex-col justify-end p-5 text-white">
           {children}
         </div>
       )}
