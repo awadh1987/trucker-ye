@@ -29,6 +29,7 @@ import { CorridorRateEstimator } from './CorridorRateEstimator';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { AppDownloadSection } from './AppDownloadSection';
 import { SelfGuidedJourneyBar } from './SelfGuidedJourneyBar';
+import { SlideIn, Tilt3DCard, type SlideDirection } from './SlideMotion';
 
 const MEDIA_SHOWCASE = [
   {
@@ -165,7 +166,7 @@ export function PlatformHomeView() {
   const activeGallery = cms?.gallery?.filter((g) => g.visible) || [];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-16">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-16 overflow-x-clip">
       {/* Live CMS Top Announcement Banner */}
       {cms?.announcement?.enabled && (
         <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -188,59 +189,68 @@ export function PlatformHomeView() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           <div className="lg:col-span-6 flex flex-col justify-between gap-6 py-2">
             <div className="space-y-5">
-              <div className="text-xs font-semibold text-amber-500">
-                {cms?.hero
-                  ? t(cms.hero.eyebrowEn, cms.hero.eyebrowAr)
-                  : t(
-                      'Yemen & GCC Freight Exchange · Bilingual RTL/LTR · US GAAP Escrow',
-                      'بورصة الشحن لليمن والخليج · عربي وإنجليزي · ضمان مالي ومحاسبة مزدوجة'
-                    )}
-              </div>
-              <h1
-                className="font-extrabold tracking-tight leading-[1.12]"
-                style={{ fontSize: 'clamp(2.15rem, 4vw, 3.5rem)' }}
-              >
-                {cms?.hero
-                  ? t(cms.hero.headlineEn, cms.hero.headlineAr)
-                  : t(
-                      'Verified Trucks and Escrow-Backed Cargo Across Yemen & the GCC.',
-                      'شاحنات موثقة وشحنات محمية بالضمان المالي عبر اليمن والخليج.'
-                    )}
-              </h1>
-              <p className="text-sm sm:text-base theme-muted max-w-xl leading-relaxed">
-                {cms?.hero
-                  ? t(cms.hero.subheadlineEn, cms.hero.subheadlineAr)
-                  : t(
-                      'Connect shippers, warehouses, UN/NGOs, carriers, customs brokers, and 3PLs across all 22 Yemeni governorates, seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), and land borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha).',
-                      'اربط الشاحنين والمستودعات والمنظمات الأممية والإنسانية والناقلين والمخلّصين الجمركيين ومشغلي 3PL عبر جميع محافظات اليمن الـ22 والموانئ البحرية (عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي) والمنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء).'
-                    )}
-              </p>
+              <SlideIn direction="drop-bounce" immediate delayMs={40} durationMs={560}>
+                <div className="text-xs font-semibold text-amber-500">
+                  {cms?.hero
+                    ? t(cms.hero.eyebrowEn, cms.hero.eyebrowAr)
+                    : t(
+                        'Yemen & GCC Freight Exchange · Bilingual RTL/LTR · US GAAP Escrow',
+                        'بورصة الشحن لليمن والخليج · عربي وإنجليزي · ضمان مالي ومحاسبة مزدوجة'
+                      )}
+                </div>
+              </SlideIn>
+              <SlideIn direction="curtain-up" immediate delayMs={110} durationMs={680}>
+                <h1
+                  className="font-extrabold tracking-tight leading-[1.12]"
+                  style={{ fontSize: 'clamp(2.15rem, 4vw, 3.5rem)' }}
+                >
+                  {cms?.hero
+                    ? t(cms.hero.headlineEn, cms.hero.headlineAr)
+                    : t(
+                        'Verified Trucks and Escrow-Backed Cargo Across Yemen & the GCC.',
+                        'شاحنات موثقة وشحنات محمية بالضمان المالي عبر اليمن والخليج.'
+                      )}
+                </h1>
+              </SlideIn>
+              <SlideIn direction="blur-rise" immediate delayMs={190} durationMs={640}>
+                <p className="text-sm sm:text-base theme-muted max-w-xl leading-relaxed">
+                  {cms?.hero
+                    ? t(cms.hero.subheadlineEn, cms.hero.subheadlineAr)
+                    : t(
+                        'Connect shippers, warehouses, UN/NGOs, carriers, customs brokers, and 3PLs across all 22 Yemeni governorates, seaports (Aden, Al Hudaydah, Mukalla, Mocha, Jeddah, Dammam, Salalah, Jebel Ali), and land borders (Al-Wadeeah, Shahn, Sarfait, Al-Tuwal, Al-Batha).',
+                        'اربط الشاحنين والمستودعات والمنظمات الأممية والإنسانية والناقلين والمخلّصين الجمركيين ومشغلي 3PL عبر جميع محافظات اليمن الـ22 والموانئ البحرية (عدن، الحديدة، المكلا، المخا، جدة، الدمام، صلالة، جبل علي) والمنافذ البرية (الوديعة، شحن، صرفيت، الطوال، البطحاء).'
+                      )}
+                </p>
+              </SlideIn>
             </div>
 
-            <div className="flex flex-wrap items-center gap-4 pt-2">
-              <Link
-                href={cms?.hero?.primaryCtaHref || '/market'}
-                className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm whitespace-nowrap flex items-center gap-2 transition-colors"
-              >
-                <span>
+            <SlideIn direction="from-bottom" immediate delayMs={260} durationMs={580}>
+              <div className="flex flex-wrap items-center gap-4 pt-2">
+                <Link
+                  href={cms?.hero?.primaryCtaHref || '/market'}
+                  className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-sm whitespace-nowrap flex items-center gap-2 transition-colors"
+                >
+                  <span>
+                    {cms?.hero
+                      ? t(cms.hero.primaryCtaEn, cms.hero.primaryCtaAr)
+                      : t('Explore Live Marketplace', 'استعراض السوق المفتوح')}
+                  </span>
+                  <ArrowRight className="w-4 h-4 rtl:rotate-180" />
+                </Link>
+                <a
+                  href={cms?.hero?.secondaryCtaHref || '#rate-estimator'}
+                  className="px-5 py-3 rounded-xl border theme-surface text-sm font-bold whitespace-nowrap hover:border-amber-500/60 transition-colors"
+                >
                   {cms?.hero
-                    ? t(cms.hero.primaryCtaEn, cms.hero.primaryCtaAr)
-                    : t('Explore Live Marketplace', 'استعراض السوق المفتوح')}
-                </span>
-                <ArrowRight className="w-4 h-4 rtl:rotate-180" />
-              </Link>
-              <a
-                href={cms?.hero?.secondaryCtaHref || '#rate-estimator'}
-                className="px-5 py-3 rounded-xl border theme-surface text-sm font-bold whitespace-nowrap hover:border-amber-500/60 transition-colors"
-              >
-                {cms?.hero
-                  ? t(cms.hero.secondaryCtaEn, cms.hero.secondaryCtaAr)
-                  : t('Estimate Corridor Rate', 'احسب سعر الشحن')}
-              </a>
-            </div>
+                    ? t(cms.hero.secondaryCtaEn, cms.hero.secondaryCtaAr)
+                    : t('Estimate Corridor Rate', 'احسب سعر الشحن')}
+                </a>
+              </div>
+            </SlideIn>
           </div>
 
-          <div className="lg:col-span-6 group">
+          <SlideIn direction="perspective-rise" immediate delayMs={160} durationMs={720} className="lg:col-span-6 h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full group">
             <div className="relative min-h-[340px] lg:h-full lg:min-h-[420px] rounded-3xl overflow-hidden border border-[var(--border-subtle)] bg-slate-950 flex flex-col justify-between shadow-xl">
               {/* Primary Editorial Photo with Instant Crisp Corridor Map SVG Fallback (Zero Plain Icon Box) */}
               <img
@@ -318,11 +328,13 @@ export function PlatformHomeView() {
                 </div>
               </div>
             </div>
-          </div>
+            </Tilt3DCard>
+          </SlideIn>
         </div>
 
         {/* 4-Column Quantified Trust & Compliance Bar (Synced with Home CMS) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-subtle)] rounded-2xl overflow-hidden border border-[var(--border-subtle)]">
+        <SlideIn direction="zoom-out-settle" delayMs={120} durationMs={620}>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-[var(--border-subtle)] rounded-2xl overflow-hidden border border-[var(--border-subtle)]">
           {cms?.trustMetrics && cms.trustMetrics.filter((m) => m.visible).length > 0
             ? cms.trustMetrics
                 .filter((m) => m.visible)
@@ -346,31 +358,38 @@ export function PlatformHomeView() {
                   </div>
                 </div>
               ))}
-        </div>
+          </div>
+        </SlideIn>
       </section>
 
       {/* 1B. Self-Guided Interactive Onboarding & Role Journey Bar */}
-      <SelfGuidedJourneyBar defaultPersona="shipper" />
+      <SlideIn direction="curtain-side" durationMs={640}>
+        <SelfGuidedJourneyBar defaultPersona="shipper" />
+      </SlideIn>
 
       {/* 2. Six-Pillar Ecosystem Architecture (All Target Categories) */}
       <section className="space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-          <div className="space-y-1">
-            <div className="text-xs font-semibold text-amber-500">
-              {t('Six-Pillar Regional Operating System', 'نظام تشغيل إقليمي متكامل من 6 ركائز')}
+        <SlideIn direction="curtain-up">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-amber-500">
+                {t('Six-Pillar Regional Operating System', 'نظام تشغيل إقليمي متكامل من 6 ركائز')}
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-extrabold">
+                {t('Purpose-Built Portals for Every Logistics, Humanitarian & Customs Participant', 'بوابات متخصصة لجميع أطراف الشحن والإغاثة والتخليص الجمركي والمشتريات')}
+              </h2>
             </div>
-            <h2 className="text-2xl sm:text-3xl font-extrabold">
-              {t('Purpose-Built Portals for Every Logistics, Humanitarian & Customs Participant', 'بوابات متخصصة لجميع أطراف الشحن والإغاثة والتخليص الجمركي والمشتريات')}
-            </h2>
           </div>
-        </div>
+        </SlideIn>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {/* Pillar 1 — Shippers, Warehouses (WHs) & Companies */}
-          <Link
-            href="/for-shippers"
-            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="from-top-left" delayMs={0} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href="/for-shippers"
+                className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-emerald-400">
@@ -394,13 +413,17 @@ export function PlatformHomeView() {
               <span className="font-mono" dir="ltr">/for-shippers</span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Pillar 2 — UN Agencies & Humanitarian NGOs */}
-          <Link
-            href="/ngo-portal"
-            prefetch={false}
-            className="lightable-card rounded-2xl p-6 border border-sky-500/40 bg-sky-500/5 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="zoom-in" delayMs={70} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href="/ngo-portal"
+                prefetch={false}
+                className="lightable-card rounded-2xl p-6 border border-sky-500/40 bg-sky-500/5 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-sky-400">
@@ -424,12 +447,16 @@ export function PlatformHomeView() {
               <span className="font-mono" dir="ltr">/ngo-portal</span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Pillar 3 — Carriers, Fleet Owners & Drivers */}
-          <Link
-            href="/for-truckers"
-            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="from-top-right" delayMs={140} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href="/for-truckers"
+                className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-amber-500">
@@ -453,13 +480,17 @@ export function PlatformHomeView() {
               <span className="font-mono" dir="ltr">/for-truckers</span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Pillar 4 — 3PL Operators & Licensed Customs Brokers */}
-          <Link
-            href="/customs-portal"
-            prefetch={false}
-            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="from-bottom-left" delayMs={180} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href="/customs-portal"
+                prefetch={false}
+                className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-violet-400">
@@ -483,13 +514,17 @@ export function PlatformHomeView() {
               <span className="font-mono" dir="ltr">/customs-portal</span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Pillar 5 — End-to-End Procurement & Supply Chain */}
-          <Link
-            href={procurementHref}
-            prefetch={false}
-            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="swivel-3d" delayMs={240} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href={procurementHref}
+                prefetch={false}
+                className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-emerald-400">
@@ -519,13 +554,17 @@ export function PlatformHomeView() {
               </span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Pillar 6 — Tendering & Multi-Lot Convoys */}
-          <Link
-            href={tendersHref}
-            prefetch={false}
-            className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group"
-          >
+          <SlideIn direction="from-bottom-right" delayMs={300} className="h-full">
+            <Tilt3DCard maxTiltDeg={4.5} className="h-full">
+              <Link
+                href={tendersHref}
+                prefetch={false}
+                className="lightable-card rounded-2xl p-6 flex flex-col justify-between gap-5 group h-full"
+              >
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-bold text-amber-500">
@@ -555,9 +594,12 @@ export function PlatformHomeView() {
               </span>
             </div>
           </Link>
+            </Tilt3DCard>
+          </SlideIn>
 
           {/* Enterprise & White-Label Infrastructure Callout (Full-Width Span 3) */}
-          <div className="md:col-span-2 lg:col-span-3 lightable-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch group">
+          <SlideIn direction="perspective-rise" delayMs={100} durationMs={700} className="md:col-span-2 lg:col-span-3">
+            <div className="lightable-card rounded-2xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch group">
             <div className="lg:col-span-7 p-7 sm:p-8 flex flex-col justify-between gap-5">
               <div className="space-y-3">
                 <div className="font-mono text-xs font-bold text-amber-500">
@@ -608,23 +650,28 @@ export function PlatformHomeView() {
                 aspectClassName="aspect-[16/10] lg:h-full lg:aspect-auto min-h-[240px]"
               />
             </div>
-          </div>
+            </div>
+          </SlideIn>
         </div>
       </section>
 
       {/* 3. Instant Corridor & 4-Currency Rate Estimator */}
-      <CorridorRateEstimator />
+      <SlideIn direction="blur-rise" durationMs={660}>
+        <CorridorRateEstimator />
+      </SlideIn>
 
       {/* 4. Regional Operations Media Gallery */}
       <section className="space-y-6">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold text-amber-500">
-            {t('Corridor Operations Gallery', 'معرض عمليات الممرات الإقليمية')}
+        <SlideIn direction="curtain-side">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-amber-500">
+              {t('Corridor Operations Gallery', 'معرض عمليات الممرات الإقليمية')}
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold">
+              {t('Built for Real Ports, Cold Chains & Border Crossings', 'مصمم للموانئ الحقيقية وسلاسل التبريد والمنافذ البرية')}
+            </h2>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold">
-            {t('Built for Real Ports, Cold Chains & Border Crossings', 'مصمم للموانئ الحقيقية وسلاسل التبريد والمنافذ البرية')}
-          </h2>
-        </div>
+        </SlideIn>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {(activeGallery.length > 0
@@ -639,64 +686,79 @@ export function PlatformHomeView() {
                 descAr: g.captionAr,
               }))
             : MEDIA_SHOWCASE
-          ).map((card, idx) => (
-            <Link
-              key={`${card.slug}-${idx}`}
-              href={card.slug}
-              className="lightable-card rounded-2xl overflow-hidden flex flex-col group"
-            >
-              <MediaFrame
-                src={card.src}
-                alt={t(card.titleEn, card.titleAr)}
-                aspectClassName="aspect-[4/3]"
-              />
-              <div className="p-5 flex-1 flex flex-col justify-between gap-3">
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-amber-500">
-                    {t(card.kickerEn, card.kickerAr)}
-                  </div>
-                  <h3 className="font-bold text-base group-hover:text-amber-500 transition-colors">
-                    {t(card.titleEn, card.titleAr)}
-                  </h3>
-                  <p className="text-xs theme-muted leading-relaxed">
-                    {t(card.descEn, card.descAr)}
-                  </p>
-                </div>
-                <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-semibold text-amber-500">
-                  <span>{t('Inspect Live Corridor Page', 'عرض صفحة الممر الحية')}</span>
-                  <ArrowUpRight className="w-4 h-4" />
-                </div>
-              </div>
-            </Link>
-          ))}
+          ).map((card, idx) => {
+            const galleryDirs: SlideDirection[] = ['flip-3d-y', 'zoom-out-settle', 'flip-3d-x'];
+            return (
+              <SlideIn key={`${card.slug}-${idx}`} direction={galleryDirs[idx % galleryDirs.length]} delayMs={idx * 100} className="h-full">
+                <Tilt3DCard maxTiltDeg={5} className="h-full">
+                  <Link
+                    href={card.slug}
+                    className="lightable-card rounded-2xl overflow-hidden flex flex-col group h-full"
+                  >
+                    <MediaFrame
+                      src={card.src}
+                      alt={t(card.titleEn, card.titleAr)}
+                      aspectClassName="aspect-[4/3]"
+                    />
+                    <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                      <div className="space-y-1.5">
+                        <div className="text-xs font-semibold text-amber-500">
+                          {t(card.kickerEn, card.kickerAr)}
+                        </div>
+                        <h3 className="font-bold text-base group-hover:text-amber-500 transition-colors">
+                          {t(card.titleEn, card.titleAr)}
+                        </h3>
+                        <p className="text-xs theme-muted leading-relaxed">
+                          {t(card.descEn, card.descAr)}
+                        </p>
+                      </div>
+                      <div className="flex items-center justify-between pt-3 border-t border-[var(--border-subtle)] text-xs font-semibold text-amber-500">
+                        <span>{t('Inspect Live Corridor Page', 'عرض صفحة الممر الحية')}</span>
+                        <ArrowUpRight className="w-4 h-4" />
+                      </div>
+                    </div>
+                  </Link>
+                </Tilt3DCard>
+              </SlideIn>
+            );
+          })}
         </div>
       </section>
 
       {/* 5. Visual 4-Step Operational Workflow */}
       <section className="space-y-6">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold text-amber-500">
-            {t('End-to-End Execution', 'آلية العمل الموثقة')}
+        <SlideIn direction="curtain-up">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-amber-500">
+              {t('End-to-End Execution', 'آلية العمل الموثقة')}
+            </div>
+            <h2 className="text-2xl sm:text-3xl font-extrabold">
+              {t('From Freight Tender to Balanced US GAAP Settlement', 'من نشر الشحنة وحتى التسوية المحاسبية المتوازنة')}
+            </h2>
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold">
-            {t('From Freight Tender to Balanced US GAAP Settlement', 'من نشر الشحنة وحتى التسوية المحاسبية المتوازنة')}
-          </h2>
-        </div>
+        </SlideIn>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          {WORKFLOW_STEPS.map((step) => (
-            <div key={step.num} className="lightable-card rounded-2xl p-6 space-y-3">
-              <div className="font-mono text-2xl font-extrabold text-amber-500">{step.num}.</div>
-              <h3 className="font-bold text-base">{t(step.titleEn, step.titleAr)}</h3>
-              <p className="text-xs theme-muted leading-relaxed">{t(step.descEn, step.descAr)}</p>
-            </div>
-          ))}
+          {WORKFLOW_STEPS.map((step, idx) => {
+            const stepDirs: SlideDirection[] = ['from-top-left', 'from-bottom', 'from-top', 'from-bottom-right'];
+            return (
+              <SlideIn key={step.num} direction={stepDirs[idx % stepDirs.length]} delayMs={idx * 85} className="h-full">
+                <Tilt3DCard maxTiltDeg={4} className="h-full">
+                  <div className="lightable-card rounded-2xl p-6 space-y-3 h-full">
+                    <div className="font-mono text-2xl font-extrabold text-amber-500">{step.num}.</div>
+                    <h3 className="font-bold text-base">{t(step.titleEn, step.titleAr)}</h3>
+                    <p className="text-xs theme-muted leading-relaxed">{t(step.descEn, step.descAr)}</p>
+                  </div>
+                </Tilt3DCard>
+              </SlideIn>
+            );
+          })}
         </div>
       </section>
 
       {/* 6. Live Marketplace Preview Strip */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="space-y-3">
+        <SlideIn direction="from-left" delayMs={40} className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-extrabold text-xl flex items-center gap-2">
               <Truck className="w-5 h-5 text-amber-500" />
@@ -734,9 +796,9 @@ export function PlatformHomeView() {
               </Link>
             );
           })}
-        </div>
+        </SlideIn>
 
-        <div className="space-y-3">
+        <SlideIn direction="from-right" delayMs={120} className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="font-extrabold text-xl flex items-center gap-2">
               <Package className="w-5 h-5 text-amber-500" />
@@ -773,17 +835,23 @@ export function PlatformHomeView() {
               </div>
             </Link>
           ))}
-        </div>
+        </SlideIn>
       </section>
 
       {/* 6B. Live-Synced 4-Currency Subscription Plans */}
-      <SubscriptionPricingShowcase />
+      <SlideIn direction="perspective-rise" durationMs={680}>
+        <SubscriptionPricingShowcase />
+      </SlideIn>
 
       {/* 6C. Official Android APK & Windows Desktop Downloads */}
-      <AppDownloadSection />
+      <SlideIn direction="curtain-up" durationMs={640}>
+        <AppDownloadSection />
+      </SlideIn>
 
       {/* 7. Bottom Compliance & Conversion Bar */}
-      <section className="lightable-card rounded-3xl p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
+      <SlideIn direction="zoom-in" durationMs={660}>
+        <Tilt3DCard maxTiltDeg={3}>
+          <section className="lightable-card rounded-3xl p-8 flex flex-col md:flex-row items-start md:items-center justify-between gap-6">
         <div className="space-y-2 max-w-2xl">
           <div className="flex flex-wrap items-center gap-4 text-xs theme-muted">
             <span className="flex items-center gap-1.5">
@@ -822,7 +890,9 @@ export function PlatformHomeView() {
             {t('Create Free Account', 'إنشاء حساب مجاني')}
           </Link>
         </div>
-      </section>
+          </section>
+        </Tilt3DCard>
+      </SlideIn>
     </div>
   );
 }

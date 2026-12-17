@@ -39,6 +39,7 @@ import { NotificationInboxBell } from './NotificationInboxBell';
 import { GlassSelect } from './GlassSelect';
 import { CommandQuickJump } from './CommandQuickJump';
 import { AiVoiceConciergeHub, openAiVoiceConcierge } from './AiVoiceConciergeHub';
+import { MotionModeToggle } from './SlideMotion';
 import { canSeePortalPath, getPortalRoleLabel } from '../lib/portalVisibility';
 
 interface AppShellProps {
@@ -130,7 +131,7 @@ export function AppShell({
   }, [accountMenuOpen]);
 
   return (
-    <div className="min-h-screen flex flex-col">
+    <div className="min-h-screen flex flex-col overflow-x-clip">
       {/* Modern Soft UI Translucent Glass Sticky Top Navigation Bar */}
       <header className="sticky top-0 z-50 border-b soft-nav-glass">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 h-16 flex items-center justify-between gap-3 lg:gap-6">
@@ -219,6 +220,9 @@ export function AppShell({
                 };
               })}
             />
+
+            {/* Compact Motion Mode Toggle (Full / Calm) */}
+            <MotionModeToggle locale={locale} className="hidden md:inline-flex theme-input px-2.5 py-1.5 rounded-xl text-xs font-bold items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer hover:border-amber-500/60 transition-colors disabled:opacity-60" />
 
             {/* Compact Language Toggle */}
             <button

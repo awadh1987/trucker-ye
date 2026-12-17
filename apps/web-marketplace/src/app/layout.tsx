@@ -4,6 +4,7 @@ import { IBM_Plex_Sans_Arabic, JetBrains_Mono, Plus_Jakarta_Sans } from 'next/fo
 import { resolveHostContext, type ThemeMode } from '@trucker-os/shared-contracts';
 import './globals.css';
 import { TruckerProvider } from '../context/TruckerContext';
+import { SlideMotionProvider } from '../components/SlideMotion';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -109,13 +110,15 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             dangerouslySetInnerHTML={{ __html: JSON.stringify(WEB_APP_JSON_LD) }}
           />
         )}
-        <TruckerProvider
-          initialStandaloneTenantHost={isStandaloneTenantHost}
-          initialTenantSubdomain={resolvedSubdomain}
-          initialTheme={initialTheme}
-        >
-          {children}
-        </TruckerProvider>
+        <SlideMotionProvider className="min-h-screen flex flex-col">
+          <TruckerProvider
+            initialStandaloneTenantHost={isStandaloneTenantHost}
+            initialTenantSubdomain={resolvedSubdomain}
+            initialTheme={initialTheme}
+          >
+            {children}
+          </TruckerProvider>
+        </SlideMotionProvider>
       </body>
     </html>
   );

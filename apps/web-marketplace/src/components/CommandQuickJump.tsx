@@ -632,7 +632,7 @@ export function CommandQuickJump({
       onClick={onClose}
     >
       <div
-        className="glass-popover w-full max-w-2xl rounded-2xl overflow-hidden flex flex-col max-h-[min(78vh,620px)]"
+        className="glass-popover sm-modal-pop w-full max-w-2xl rounded-2xl overflow-hidden flex flex-col max-h-[min(78vh,620px)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Search Input Row */}
