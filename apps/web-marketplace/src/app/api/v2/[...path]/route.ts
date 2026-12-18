@@ -597,7 +597,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
     const targetSlug = resolved.tenant?.slug || authUser.tenant_slug;
     if (!targetSlug) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -637,7 +637,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -686,7 +686,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -715,7 +715,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         req.headers.get('x-tenant-slug'),
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const iso = await pgFetchTenantIsolatedData(resolved.tenant.slug);
     return NextResponse.json({
@@ -767,7 +767,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
         req.headers.get('x-tenant-slug'),
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     if (!refQuery) {
       return NextResponse.json({ detail: 'Tracking reference or سند code is required.' }, { status: 400 });
@@ -1653,7 +1653,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     const targetSlug = isSuper && requestedSlug ? requestedSlug : normalizeSlug(authUser.tenant_slug || '');
     const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === targetSlug);
     if (!tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const dbCfg = getTenantDbConfigBySlug(targetSlug);
     const diagnostics = getTenantIsolatedDbDiagnostics(targetSlug);
@@ -1834,7 +1834,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       explicitSlug: explicitSlug || req.headers.get('x-tenant-slug') || authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -1886,7 +1886,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         explicitSlug: formSlug || req.headers.get('x-tenant-slug') || authUser.tenant_slug,
       });
       if (!resolved.tenant) {
-        return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+        return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
       }
       const isAllowed =
         authUser.role === 'SUPER_ADMIN' ||
@@ -2407,7 +2407,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2454,7 +2454,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
     const targetSlug = resolved.tenant?.slug || authUser.tenant_slug;
     if (!targetSlug) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2494,7 +2494,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2542,7 +2542,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2625,7 +2625,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2673,7 +2673,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2712,7 +2712,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2763,7 +2763,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2800,7 +2800,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -2847,7 +2847,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
         authUser.tenant_slug,
     });
     if (!resolved.tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isAllowed =
       authUser.role === 'SUPER_ADMIN' ||
@@ -7091,7 +7091,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
     const tenant = store.tenants.find((t) => normalizeSlug(t.slug) === targetSlug);
     if (!tenant) {
-      return NextResponse.json({ detail: 'Tenant not found.' }, { status: 404 });
+      return NextResponse.json({ detail: 'Workspace not found.' }, { status: 404 });
     }
     const isolationModeRaw = String(body.isolation_mode || '').toUpperCase();
     const isolationMode =

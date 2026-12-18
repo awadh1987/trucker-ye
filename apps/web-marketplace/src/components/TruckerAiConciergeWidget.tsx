@@ -3,10 +3,13 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import {
+  AlertTriangle,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Compass,
   Cpu,
+  Edit3,
   FileText,
   GraduationCap,
   Loader2,
@@ -82,6 +85,20 @@ interface ChatAttachment {
   dataUrl: string;
 }
 
+interface ConfirmationGateData {
+  required: boolean;
+  intent: string;
+  titleAr: string;
+  titleEn: string;
+  summaryAr: string;
+  summaryEn: string;
+  targetRoute: string;
+  safetyTier: string;
+  fields: Array<{ labelAr: string; labelEn: string; value: string }>;
+  originalCommand?: string;
+  status?: "pending" | "confirmed" | "cancelled";
+}
+
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
@@ -93,6 +110,7 @@ interface ChatMessage {
   followUpChips?: FollowUpChip[];
   actionChips?: ActionChip[];
   executionTrace?: ExecutionTrace;
+  confirmationGate?: ConfirmationGateData;
   voiceAudioDataUrl?: string;
   voiceAudioAccent?: ArabicAccentId;
 }
@@ -532,8 +550,12 @@ export function TruckerAiConciergeWidget() {
         actionChips?: ActionChip[];
         executionTrace?: ExecutionTrace;
         contextEnvelope?: ContextEnvelope;
+        confirmationGate?: ConfirmationGateData;
       };
       if (data.contextEnvelope) setContextEnvelope(data.contextEnvelope);
+      const gateObj: ConfirmationGateData | undefined = data.confirmationGate?.required
+        ? { ...data.confirmationGate, originalCommand: query, status: "pending" }
+        : undefined;
       setMessages((prev) => [
         ...prev,
         {
@@ -546,6 +568,7 @@ export function TruckerAiConciergeWidget() {
           followUpChips: Array.isArray(data.followUpChips) && data.followUpChips.length > 0 ? data.followUpChips.slice(0, 3) : STARTER_CHIPS,
           actionChips: Array.isArray(data.actionChips) ? data.actionChips.slice(0, 3) : undefined,
           executionTrace: data.executionTrace,
+          confirmationGate: gateObj,
         },
       ]);
     } catch {
@@ -638,6 +661,101 @@ export function TruckerAiConciergeWidget() {
                       </div>
                     )}
                     <div dir="auto" style={{ unicodeBidi: "plaintext" }}>{renderFormatted(msg.text)}</div>
+                    {!isUser && msg.confirmationGate?.required && (
+                      <div
+                        data-testid="trucker-confirmation-gate-card"
+                        className="mt-2.5 p-2.5 rounded-xl bg-amber-50/95 dark:bg-amber-950/45 border border-amber-300 dark:border-amber-700/70 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-900 dark:text-amber-200">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                            <span>{isAr ? msg.confirmationGate.titleAr : msg.confirmationGate.titleEn}</span>
+                          </span>
+                          {msg.confirmationGate.status === "confirmed" && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/60 text-emerald-800 dark:text-emerald-200 text-[9.5px] font-bold">
+                              <CheckCircle2 className="w-3 h-3" />
+                              {isAr ? "تم التأكيد" : "Confirmed"}
+                            </span>
+                          )}
+                          {msg.confirmationGate.status === "cancelled" && (
+                            <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[9.5px] font-bold">
+                              {isAr ? "ملغى" : "Cancelled"}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[10.5px] text-amber-900/90 dark:text-amber-100/90 leading-relaxed">
+                          {isAr ? msg.confirmationGate.summaryAr : msg.confirmationGate.summaryEn}
+                        </p>
+                        {msg.confirmationGate.fields?.length > 0 && (
+                          <div className="grid grid-cols-1 gap-1 text-[10px] bg-white/75 dark:bg-slate-900/70 rounded-lg p-1.5 border border-amber-200/70 dark:border-amber-800/50">
+                            {msg.confirmationGate.fields.map((f, idx) => (
+                              <div key={idx} className="flex items-center justify-between gap-2">
+                                <span className="text-slate-500 dark:text-slate-400">{isAr ? f.labelAr : f.labelEn}:</span>
+                                <span className="font-mono font-semibold text-slate-800 dark:text-slate-200 truncate">{f.value}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                        {(!msg.confirmationGate.status || msg.confirmationGate.status === "pending") && (
+                          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const target = msg.confirmationGate?.targetRoute;
+                                setMessages((prev) =>
+                                  prev.map((m) =>
+                                    m.id === msg.id && m.confirmationGate
+                                      ? { ...m, confirmationGate: { ...m.confirmationGate, status: "confirmed" } }
+                                      : m
+                                  )
+                                );
+                                setNotice(isAr ? "تم تأكيد الإجراء — جاري فتح الشاشة المعنية للمراجعة." : "Action confirmed — opening target screen for review.");
+                                if (target && target.startsWith("/")) router.push(target);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10px] font-bold"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>{isAr ? "تأكيد ومتابعة" : "Confirm"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const orig = msg.confirmationGate?.originalCommand || "";
+                                setMessages((prev) =>
+                                  prev.map((m) =>
+                                    m.id === msg.id && m.confirmationGate
+                                      ? { ...m, confirmationGate: { ...m.confirmationGate, status: "cancelled" } }
+                                      : m
+                                  )
+                                );
+                                if (orig) setInput(orig);
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 text-[10px] font-bold"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>{isAr ? "تعديل" : "Edit"}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMessages((prev) =>
+                                  prev.map((m) =>
+                                    m.id === msg.id && m.confirmationGate
+                                      ? { ...m, confirmationGate: { ...m.confirmationGate, status: "cancelled" } }
+                                      : m
+                                  )
+                                );
+                                setNotice(isAr ? "تم إلغاء الإجراء دون أي تغيير." : "Action cancelled with no changes.");
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 text-[10px] font-bold"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>{isAr ? "إلغاء" : "Cancel"}</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                     {!isUser && msg.executionTrace && (
                       <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70">
                         <button type="button" onClick={() => setExpandedTraces((p) => ({ ...p, [msg.id]: !p[msg.id] }))} className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400 hover:underline">

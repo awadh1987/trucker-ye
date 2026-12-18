@@ -41,7 +41,7 @@ export async function generateMetadata({ params }: TenantLoginPageProps): Promis
     };
   }
   return {
-    title: 'Tenant Portal Login',
+    title: 'Workspace Portal Login',
     robots: { index: false, follow: true },
   };
 }

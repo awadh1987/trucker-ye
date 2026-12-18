@@ -25,6 +25,87 @@ const ACCENT_HINTS: Record<ArabicAccentId, string> = {
     "Naturally weave in light, approachable Ta'izzi Yemeni phrasing (أهلاً وسهلاً، تمام، من عيوني، خطوة بخطوة) while keeping all details clear.",
 };
 
+interface TruckerConfirmationGate {
+  required: boolean;
+  intent: string;
+  titleAr: string;
+  titleEn: string;
+  summaryAr: string;
+  summaryEn: string;
+  targetRoute: string;
+  safetyTier: "confirmation_required";
+  fields: Array<{ labelAr: string; labelEn: string; value: string }>;
+}
+
+const WRITE_GATE_RULES: Array<{
+  intent: string;
+  pattern: RegExp;
+  titleAr: string;
+  titleEn: string;
+  targetRoute: string;
+}> = [
+  {
+    intent: "escrow_or_settlement_release",
+    pattern:
+      /(?:حرّر|حرر|اعتمد|صرف|إطلاق|اطلاق)\s+(?:الضمان|التسوية|الدفعة|المستحقات)|(?:release|approve|commit|settle)\s+(?:the\s+)?(?:escrow|milestone|settlement|payout)/i,
+    titleAr: "بوابة تأكيد تحرير الضمان والتسوية المالية",
+    titleEn: "Escrow Release & Milestone Settlement Confirmation Gate",
+    targetRoute: "/shipper",
+  },
+  {
+    intent: "dispatch_or_load_mutation",
+    pattern:
+      /(?:إسناد|اسناد|توجيه|ألغِ|الغِ|احذف|أنشئ|انشئ|ترحيل)\s+(?:الشحنة|شحنة|رحلة|أمر\s*تشغيل|سائق)|(?:dispatch|assign|cancel|delete|create)\s+(?:a\s+|the\s+)?(?:load|shipment|trip|carrier|driver)/i,
+    titleAr: "بوابة تأكيد إسناد وتعديل الشحنات والتشغيل",
+    titleEn: "Freight Dispatch & Load Mutation Confirmation Gate",
+    targetRoute: "/carrier",
+  },
+  {
+    intent: "workspace_webhook_mutation",
+    pattern:
+      /(?:أنشئ|انشئ|احذف|دوّر|دور|حدّث|حدث)\s+(?:ويب\s*هوك|مفتاح\s*الويب|webhook)|(?:create|delete|rotate|disable|update)\s+(?:a\s+|the\s+)?webhook/i,
+    titleAr: "بوابة تأكيد إعدادات الويب هوك (HMAC)",
+    titleEn: "Workspace Webhook (HMAC) Confirmation Gate",
+    targetRoute: "/account",
+  },
+  {
+    intent: "custom_domain_mutation",
+    pattern:
+      /(?:اربط|فك\s*ربط|احذف|فعّل|فعل)\s+(?:نطاق|دومين)|(?:link|unlink|remove|activate|verify)\s+(?:a\s+|the\s+)?(?:custom\s+)?domain/i,
+    titleAr: "بوابة تأكيد ربط أو فك ربط النطاق المخصص",
+    titleEn: "Custom Domain Link / Unlink Confirmation Gate",
+    targetRoute: "/account",
+  },
+];
+
+function detectTruckerConfirmationGate(
+  message: string,
+  envelope: Awaited<ReturnType<typeof resolveTruckerContextEnvelope>>
+): TruckerConfirmationGate | null {
+  const cleaned = message.trim();
+  if (!cleaned) return null;
+  for (const rule of WRITE_GATE_RULES) {
+    if (rule.pattern.test(cleaned)) {
+      return {
+        required: true,
+        intent: rule.intent,
+        titleAr: rule.titleAr,
+        titleEn: rule.titleEn,
+        summaryAr: `تم رصد أمر تشغيل/تعديل حساس داخل (${envelope.workspaceLabel}): «${cleaned.slice(0, 140)}». لن يتم تحرير الضمان أو تعديل الشحنة أو إعدادات الويب هوك/النطاق تلقائياً قبل تأكيدك الصريح.`,
+        summaryEn: `Detected sensitive write/operational command in (${envelope.workspaceLabel}): "${cleaned.slice(0, 140)}". No escrow release, dispatch mutation, webhook, or custom domain change will be committed without your explicit confirmation.`,
+        targetRoute: rule.targetRoute,
+        safetyTier: "confirmation_required",
+        fields: [
+          { labelAr: "الأمر المستخرج", labelEn: "Extracted Intent", value: rule.intent },
+          { labelAr: "مساحة العمل", labelEn: "Workspace", value: envelope.workspaceLabel },
+          { labelAr: "الدور", labelEn: "Role", value: envelope.displayRoleEn },
+        ],
+      };
+    }
+  }
+  return null;
+}
+
 const stripMarkdown = (text: string): string =>
   text
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
@@ -65,6 +146,7 @@ export async function POST(req: NextRequest) {
     );
     const subMeta = TRUCKER_SUBAGENTS[activeSub];
     const { followUpChips, actionChips } = buildTruckerGroundedChips(envelope, accent);
+    const confirmationGate = detectTruckerConfirmationGate(message, envelope);
 
     // RBAC guard against unauthenticated dispatch/escrow mutations
     if (
@@ -96,6 +178,7 @@ export async function POST(req: NextRequest) {
           workspaceScope: `${envelope.workspaceLabel} · ${envelope.activeScreen}`,
         },
         contextEnvelope: envelope,
+        ...(confirmationGate ? { confirmationGate } : {}),
       });
     }
 
@@ -105,7 +188,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ...deterministic,
         speechFriendlyReply: stripMarkdown(deterministic.reply),
+        executionTrace: {
+          ...deterministic.executionTrace,
+          ...(confirmationGate ? { intent: confirmationGate.intent, safetyTier: "confirmation_required" } : {}),
+        },
         contextEnvelope: envelope,
+        ...(confirmationGate ? { confirmationGate } : {}),
       });
     }
 
@@ -113,7 +201,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ...deterministic,
         speechFriendlyReply: stripMarkdown(deterministic.reply),
+        executionTrace: {
+          ...deterministic.executionTrace,
+          ...(confirmationGate ? { intent: confirmationGate.intent, safetyTier: "confirmation_required" } : {}),
+        },
         contextEnvelope: envelope,
+        ...(confirmationGate ? { confirmationGate } : {}),
       });
     }
 
@@ -185,7 +278,7 @@ export async function POST(req: NextRequest) {
       contents.push({ role: "user", parts: currentParts });
     }
 
-    for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
+    for (const model of ["gemini-2.5-flash"]) {
       try {
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -235,17 +328,22 @@ export async function POST(req: NextRequest) {
             followUpChips: chips.length >= 2 ? chips : followUpChips.slice(0, 3),
             actionChips: actionChips.slice(0, 3),
             executionTrace: {
-              intent: String(parsed.intent || activeSub).slice(0, 64),
+              intent: confirmationGate ? confirmationGate.intent : String(parsed.intent || activeSub).slice(0, 64),
               subagent: activeSub,
               subagentLabelAr: subMeta.labelAr,
               subagentLabelEn: subMeta.labelEn,
-              targetRouteOrModal: envelope.activeRoute,
-              parameters: { model, accent, logisticsRole: envelope.logisticsRole },
-              safetyTier: activeSub === "teacher_ai" ? "guided_walkthrough" : "read_only",
+              targetRouteOrModal: confirmationGate ? confirmationGate.targetRoute : envelope.activeRoute,
+              parameters: { model, accent, logisticsRole: envelope.logisticsRole, confirmationRequired: Boolean(confirmationGate) },
+              safetyTier: confirmationGate
+                ? "confirmation_required"
+                : activeSub === "teacher_ai"
+                ? "guided_walkthrough"
+                : "read_only",
               identityScope: `${envelope.displayRoleEn} (${envelope.actorType})`,
               workspaceScope: `${envelope.workspaceLabel} · ${envelope.activeScreen}`,
             },
             contextEnvelope: envelope,
+            ...(confirmationGate ? { confirmationGate } : {}),
           });
         }
       } catch {
@@ -256,7 +354,12 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ...deterministic,
       speechFriendlyReply: stripMarkdown(deterministic.reply),
+      executionTrace: {
+        ...deterministic.executionTrace,
+        ...(confirmationGate ? { intent: confirmationGate.intent, safetyTier: "confirmation_required" } : {}),
+      },
       contextEnvelope: envelope,
+      ...(confirmationGate ? { confirmationGate } : {}),
     });
   } catch (err) {
     console.error("POST /api/ai/concierge-chat error:", err);

@@ -14,6 +14,7 @@ import {
   Compass,
   Copy,
   Cpu,
+  Edit3,
   GraduationCap,
   Headphones,
   Loader2,
@@ -61,6 +62,88 @@ export function openAiVoiceConcierge(detail?: OpenAiConciergeEventDetail): void 
   );
 }
 
+interface HubConfirmationGateData {
+  required: boolean;
+  intent: string;
+  titleAr: string;
+  titleEn: string;
+  summaryAr: string;
+  summaryEn: string;
+  targetRoute: string;
+  safetyTier: string;
+  fields: Array<{ labelAr: string; labelEn: string; value: string }>;
+  originalCommand?: string;
+  status?: 'pending' | 'confirmed' | 'cancelled';
+}
+
+const HUB_GATE_RULES: Array<{
+  intent: string;
+  pattern: RegExp;
+  titleAr: string;
+  titleEn: string;
+  targetRoute: string;
+}> = [
+  {
+    intent: 'escrow_or_settlement_release',
+    pattern:
+      /(?:حرّر|حرر|اعتمد|صرف|إطلاق|اطلاق)\s+(?:الضمان|التسوية|الدفعة|المستحقات)|(?:release|approve|commit|settle)\s+(?:the\s+)?(?:escrow|milestone|settlement|payout)/i,
+    titleAr: 'بوابة تأكيد تحرير الضمان والتسوية المالية',
+    titleEn: 'Escrow Release & Milestone Settlement Confirmation Gate',
+    targetRoute: '/shipper',
+  },
+  {
+    intent: 'dispatch_or_load_mutation',
+    pattern:
+      /(?:إسناد|اسناد|توجيه|ألغِ|الغِ|احذف|أنشئ|انشئ|ترحيل)\s+(?:الشحنة|شحنة|رحلة|أمر\s*تشغيل|سائق)|(?:dispatch|assign|cancel|delete|create)\s+(?:a\s+|the\s+)?(?:load|shipment|trip|carrier|driver)/i,
+    titleAr: 'بوابة تأكيد إسناد وتعديل الشحنات والتشغيل',
+    titleEn: 'Freight Dispatch & Load Mutation Confirmation Gate',
+    targetRoute: '/carrier',
+  },
+  {
+    intent: 'workspace_webhook_mutation',
+    pattern:
+      /(?:أنشئ|انشئ|احذف|دوّر|دور|حدّث|حدث)\s+(?:ويب\s*هوك|مفتاح\s*الويب|webhook)|(?:create|delete|rotate|disable|update)\s+(?:a\s+|the\s+)?webhook/i,
+    titleAr: 'بوابة تأكيد إعدادات الويب هوك (HMAC)',
+    titleEn: 'Workspace Webhook (HMAC) Confirmation Gate',
+    targetRoute: '/account',
+  },
+  {
+    intent: 'custom_domain_mutation',
+    pattern:
+      /(?:اربط|فك\s*ربط|احذف|فعّل|فعل)\s+(?:نطاق|دومين)|(?:link|unlink|remove|activate|verify)\s+(?:a\s+|the\s+)?(?:custom\s+)?domain/i,
+    titleAr: 'بوابة تأكيد ربط أو فك ربط النطاق المخصص',
+    titleEn: 'Custom Domain Link / Unlink Confirmation Gate',
+    targetRoute: '/account',
+  },
+];
+
+function detectHubMutationGate(prompt: string, workspaceLabel: string, roleLabel: string): HubConfirmationGateData | undefined {
+  const cleaned = prompt.trim();
+  if (!cleaned) return undefined;
+  for (const rule of HUB_GATE_RULES) {
+    if (rule.pattern.test(cleaned)) {
+      return {
+        required: true,
+        intent: rule.intent,
+        titleAr: rule.titleAr,
+        titleEn: rule.titleEn,
+        summaryAr: `تم رصد أمر تشغيل/تعديل حساس داخل (${workspaceLabel}): «${cleaned.slice(0, 140)}». لن يتم التنفيذ تلقائياً قبل تأكيدك الصريح.`,
+        summaryEn: `Detected sensitive write/operational command in (${workspaceLabel}): "${cleaned.slice(0, 140)}". No mutation will be committed without your explicit confirmation.`,
+        targetRoute: rule.targetRoute,
+        safetyTier: 'confirmation_required',
+        fields: [
+          { labelAr: 'الأمر المستخرج', labelEn: 'Extracted Intent', value: rule.intent },
+          { labelAr: 'مساحة العمل', labelEn: 'Workspace', value: workspaceLabel },
+          { labelAr: 'الدور', labelEn: 'Role', value: roleLabel },
+        ],
+        originalCommand: cleaned,
+        status: 'pending',
+      };
+    }
+  }
+  return undefined;
+}
+
 interface ChatMessageItem {
   id: string;
   role: 'user' | 'assistant';
@@ -88,6 +171,7 @@ interface ChatMessageItem {
     identityScope: string;
     workspaceScope: string;
   };
+  confirmationGate?: HubConfirmationGateData;
 }
 
 type YemeniAccentId = 'msa' | 'ye-sanaani' | 'ye-adeni' | 'ye-hadhrami' | 'ye-taizzi';
@@ -413,6 +497,9 @@ export function AiVoiceConciergeHub({
         }
         const assistantId = `ai-t-${Date.now()}`;
         const reply = String(data.reply || '');
+        const serverGate: HubConfirmationGateData | undefined = data.confirmationGate?.required
+          ? { ...data.confirmationGate, originalCommand: trimmed, status: 'pending' }
+          : undefined;
         setMessages((prev) => [
           ...prev,
           {
@@ -426,6 +513,7 @@ export function AiVoiceConciergeHub({
             followUpChips: Array.isArray(data.followUpChips) ? data.followUpChips.slice(0, 3) : contextFollowUps,
             actionChips: Array.isArray(data.actionChips) ? data.actionChips.slice(0, 3) : contextActions,
             executionTrace: data.executionTrace,
+            confirmationGate: serverGate,
           },
         ]);
         if (autoSpeak) void speakText(assistantId, reply, locale);
@@ -493,6 +581,11 @@ export function AiVoiceConciergeHub({
         }
 
         const assistantId = `ai-${Date.now()}`;
+        const hubGate = detectHubMutationGate(
+          trimmed,
+          user?.tenant_slug || 'Trucker OS',
+          user?.role || 'Visitor'
+        );
         const aiMsg: ChatMessageItem = {
           id: assistantId,
           role: 'assistant',
@@ -500,6 +593,7 @@ export function AiVoiceConciergeHub({
           textAr: data.replyAr,
           timestamp: data.timestamp || new Date().toISOString(),
           turn: data,
+          confirmationGate: hubGate,
         };
 
         setMessages((prev) => [...prev, aiMsg]);
@@ -1094,6 +1188,101 @@ export function AiVoiceConciergeHub({
                       <div dir="auto" style={{ unicodeBidi: 'plaintext' }}>
                         {renderTruckerMarkdown(isAr ? msg.textAr : msg.textEn)}
                       </div>
+
+                      {/* Interactive Confirmation Gate (Confirm / Edit / Cancel) */}
+                      {!isUser && msg.confirmationGate?.required && (
+                        <div
+                          data-testid="trucker-hub-confirmation-gate-card"
+                          className="mt-2.5 p-2.5 rounded-xl bg-amber-500/12 border border-amber-500/40 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300">
+                              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <span>{t(msg.confirmationGate.titleEn, msg.confirmationGate.titleAr)}</span>
+                            </span>
+                            {msg.confirmationGate.status === 'confirmed' && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9.5px] font-bold">
+                                <CheckCircle2 className="w-3 h-3" />
+                                {t('Confirmed', 'تم التأكيد')}
+                              </span>
+                            )}
+                            {msg.confirmationGate.status === 'cancelled' && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-500/20 theme-muted text-[9.5px] font-bold">
+                                {t('Cancelled', 'ملغى')}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[10.5px] leading-relaxed opacity-90">
+                            {t(msg.confirmationGate.summaryEn, msg.confirmationGate.summaryAr)}
+                          </p>
+                          {msg.confirmationGate.fields?.length > 0 && (
+                            <div className="grid grid-cols-1 gap-1 text-[10px] bg-black/20 rounded-lg p-1.5 border border-amber-500/25">
+                              {msg.confirmationGate.fields.map((f, idx) => (
+                                <div key={idx} className="flex items-center justify-between gap-2">
+                                  <span className="theme-muted">{t(f.labelEn, f.labelAr)}:</span>
+                                  <span className="font-mono font-semibold truncate">{f.value}</span>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {(!msg.confirmationGate.status || msg.confirmationGate.status === 'pending') && (
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const target = msg.confirmationGate?.targetRoute;
+                                  setMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === msg.id && m.confirmationGate
+                                        ? { ...m, confirmationGate: { ...m.confirmationGate, status: 'confirmed' } }
+                                        : m
+                                    )
+                                  );
+                                  if (target && target.startsWith('/')) router.push(target);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>{t('Confirm', 'تأكيد ومتابعة')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const orig = msg.confirmationGate?.originalCommand || '';
+                                  setMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === msg.id && m.confirmationGate
+                                        ? { ...m, confirmationGate: { ...m.confirmationGate, status: 'cancelled' } }
+                                        : m
+                                    )
+                                  );
+                                  if (orig) setInputValue(orig);
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/10 border border-[var(--border-subtle)] hover:bg-white/15 text-[10px] font-bold cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>{t('Edit', 'تعديل')}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMessages((prev) =>
+                                    prev.map((m) =>
+                                      m.id === msg.id && m.confirmationGate
+                                        ? { ...m, confirmationGate: { ...m.confirmationGate, status: 'cancelled' } }
+                                        : m
+                                    )
+                                  );
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/15 border border-rose-500/35 text-rose-300 hover:bg-rose-500/25 text-[10px] font-bold cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                                <span>{t('Cancel', 'إلغاء')}</span>
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Structured Collapsible Reasoning / Execution Trace (Teacher AI & Unified Context) */}
                       {!isUser && msg.executionTrace && (
