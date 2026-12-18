@@ -5,6 +5,7 @@ import { resolveHostContext, type ThemeMode } from '@trucker-os/shared-contracts
 import './globals.css';
 import { TruckerProvider } from '../context/TruckerContext';
 import { SlideMotionProvider } from '../components/SlideMotion';
+import { TruckerAiConciergeWidget } from '../components/TruckerAiConciergeWidget';
 
 const plusJakartaSans = Plus_Jakarta_Sans({
   subsets: ['latin'],
@@ -119,6 +120,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             {children}
           </TruckerProvider>
         </SlideMotionProvider>
+        <TruckerAiConciergeWidget />
       </body>
     </html>
   );
