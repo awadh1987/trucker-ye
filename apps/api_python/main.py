@@ -846,3 +846,6 @@ app.include_router(tenant_isolation_router)
 
 from apps.api_python.pg_platform_router import router as pg_platform_router
 app.include_router(pg_platform_router)
+
+from apps.api_python.workspace_webhooks_domains_router import router as workspace_webhooks_domains_router
+app.include_router(workspace_webhooks_domains_router)

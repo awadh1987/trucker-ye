@@ -1,27 +1,29 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  buildTruckerGroundedChips,
+  buildTruckerTeacherReply,
+  classifyTruckerSubagent,
+  isTruckerTeacherPrompt,
+  normalizeAccent,
+  resolveTruckerContextEnvelope,
+  TRUCKER_SUBAGENTS,
+  type ArabicAccentId,
+  type TruckerSubagentId,
+} from "@/lib/aiContextEnvelope";
 
 export const dynamic = "force-dynamic";
 
-type AccentId = "msa" | "ye-sanaani" | "ye-adeni" | "ye-hadhrami" | "ye-taizzi";
-
-const ACCENT_HINTS: Record<AccentId, string> = {
+const ACCENT_HINTS: Record<ArabicAccentId, string> = {
   msa: "Use warm, clear, modern Arabic (فصحى معاصرة ودودة) when replying in Arabic.",
   "ye-sanaani":
-    "When replying in Arabic, naturally weave in light, warm, business-appropriate Sana'ani Yemeni phrasing (e.g., حياك الله، أبشر، تمام، مافيش مشكلة) while keeping freight, customs, and corridor details crystal clear.",
+    "Naturally weave in light, warm, business-appropriate Sana'ani Yemeni phrasing (حياك الله، أبشر، تمام، مافيش مشكلة) while keeping freight, customs, and corridor details crystal clear.",
   "ye-adeni":
-    "When replying in Arabic, naturally weave in light, friendly, business-appropriate Adeni Yemeni phrasing (e.g., أهلاً بك، ولا يهمك، عال العال، حاضر) while keeping shipping and port logistics details clear.",
+    "Naturally weave in light, friendly Adeni Yemeni phrasing (أهلاً بك، ولا يهمك، عال العال، حاضر) while keeping shipping and port logistics details clear.",
   "ye-hadhrami":
-    "When replying in Arabic, naturally weave in light, warm, courteous Hadhrami Yemeni phrasing (e.g., حياك الله، على راسي، أبشر بالخير، طيب) while keeping all freight details clear.",
+    "Naturally weave in light, warm, courteous Hadhrami Yemeni phrasing (حياك الله، على راسي، أبشر بالخير، طيب) while keeping all freight details clear.",
   "ye-taizzi":
-    "When replying in Arabic, naturally weave in light, approachable, business-appropriate Ta'izzi Yemeni phrasing (e.g., أهلاً وسهلاً، تمام، من عيوني، خطوة بخطوة) while keeping all details clear.",
+    "Naturally weave in light, approachable Ta'izzi Yemeni phrasing (أهلاً وسهلاً، تمام، من عيوني، خطوة بخطوة) while keeping all details clear.",
 };
-
-interface FollowUpChip {
-  labelEn: string;
-  labelAr: string;
-  promptEn: string;
-  promptAr: string;
-}
 
 const stripMarkdown = (text: string): string =>
   text
@@ -31,119 +33,114 @@ const stripMarkdown = (text: string): string =>
     .trim()
     .slice(0, 950);
 
-const defaultFollowUps = (accent: AccentId): FollowUpChip[] => [
-  {
-    labelEn: "Post a load / ship cargo",
-    labelAr: "شحن بضاعة أو طلب شاحنة",
-    promptEn: "How do shippers post a load and book verified trucks on Trucker OS across Yemen and the GCC?",
-    promptAr: "كيف أنشر شحنة وأحجز شاحنة موثقة عبر تراكر أُو إس داخل اليمن والخليج؟",
-  },
-  {
-    labelEn: "Cold-chain & customs",
-    labelAr: "التبريد والتخليص الجمركي",
-    promptEn: "Explain reefer/cold-chain freight, customs portals, and NGO humanitarian corridors on Trucker OS.",
-    promptAr: "اشرح لي النقل المبرد وبوابة التخليص الجمركي وممرات المنظمات على المنصة.",
-  },
-  accent === "msa"
-    ? {
-        labelEn: "Ask in Yemeni Arabic",
-        labelAr: "تحدث باللهجة اليمنية",
-        promptEn: "كلّمني باللهجة اليمنية واشرح لي كيف تعمل منصة تراكر أُو إس للشاحنات والبضائع.",
-        promptAr: "كلّمني باللهجة اليمنية واشرح لي كيف تعمل منصة تراكر أُو إس للشاحنات والبضائع.",
-      }
-    : {
-        labelEn: "Escrow & settlement",
-        labelAr: "الضمان المالي والتسوية",
-        promptEn: "How does milestone escrow and multi-currency USD/SAR/YER settlement work?",
-        promptAr: "كيف يعمل الضمان المالي للمراحل والتسوية بالدولار والسعودي والريال اليمني؟",
-      },
-];
-
-function buildFallbackReply(
-  userText: string,
-  isAr: boolean,
-  accent: AccentId,
-  turnCount: number
-) {
-  const lower = userText.toLowerCase();
-  if (/reefer|cold|customs|ngo|port|border|مبرد|تبريد|جمرك|منظم|ميناء|منفذ/.test(lower)) {
-    const reply = isAr
-      ? "تدعم **Trucker OS (تراكر أُو إس)** عمليات الشحن المتخصصة عبر اليمن والخليج:\n\n- **النقل المبرد (Cold-Chain / Reefer):** شاحنات مبردة للأدوية والأغذية مع تتبع مسار حي.\n- **بوابة التخليص الجمركي:** تنسيق مستندات الموانئ والمنافذ البرية (عدن، المكلا، الوديعة، شحن).\n- **بوابة المنظمات (NGO Portal):** توثيق رحلات الإغاثة وإثبات التسليم المرحلي.\n\n*تنبيه: هذه معلومات إرشادية فقط — يُرجى تأكيد الأسعار والأنظمة الجمركية وأوقات العبور مع الناقل والمخلّص المرخّص.*"
-      : "**Trucker OS** supports specialized freight corridors across Yemen and the GCC:\n\n- **Cold-Chain & Reefer:** Temperature-controlled trucks for food and pharma with live tracking.\n- **Customs Portal:** Structured border and port documentation workflows (Aden, Mukalla, Al-Wadiah, Shahn).\n- **NGO & Humanitarian Portal:** Milestone verification and proof-of-delivery tracking.\n\n*Note: Dispatch guidance is informational only — confirm rates, customs rules, and transit SLAs directly with licensed carriers and brokers.*";
-    return {
-      reply,
-      speechFriendlyReply: stripMarkdown(reply),
-      followUpChips: defaultFollowUps(accent),
-    };
-  }
-  if (/load|ship|truck|fleet|driver|escrow|شحن|شاحن|سائق|أسطول|ضمان|حمولة/.test(lower)) {
-    const reply = isAr
-      ? "البدء عبر **Trucker OS** بسيط سواء كنت شاحناً أو صاحب أسطول:\n\n- **للشاحنين والتجار:** انشر تفاصيل الحمولة والمسار ونوع الشاحنة، وقارن عروض الناقلين الموثقين.\n- **لملاك الشاحنات والسائقين:** سجّل شاحنتك واستقبل طلبات الحمولات مع ضمان مالي مرحلي (Milestone Escrow).\n- **تسوية متعددة العملات:** تسعير وتسوية بـ **USD / SAR / YER** (عدن وصنعاء) وتتبع GPS مباشر.\n\nهل تبحث عن نقل حمولة الآن أم تسجيل شاحنة/أسطول؟"
-      : "Getting started on **Trucker OS** works seamlessly for both shippers and carriers:\n\n- **For Shippers:** Post your cargo weight, route, and truck type to compare verified carrier quotes.\n- **For Truckers & Fleets:** Register your trucks, accept loads, and get protected by **Milestone Escrow**.\n- **Multi-Currency & Live GPS:** Track shipments live with **USD / SAR / YER** settlement support.\n\nAre you looking to ship cargo today or register a truck/fleet?";
-    return {
-      reply,
-      speechFriendlyReply: stripMarkdown(reply),
-      followUpChips: defaultFollowUps(accent),
-    };
-  }
-  if (turnCount > 0) {
-    const reply = isAr
-      ? `فهمت سؤالك حول **${userText.slice(0, 60)}**.\n\nأقدر أساعدك داخل **Trucker OS** في **نشر الحمولات وحجز الشاحنات**، أو **المسارات المبردة والجمركية**، أو **الضمان المالي وتسوية USD/SAR/YER**. أخبرني بالمسار أو نوع الشحنة لأعطيك الخطوات الدقيقة.`
-      : `Got it — for **${userText.slice(0, 60)}**, I can guide you on **load booking & dispatch**, **Yemen–GCC customs & cold-chain routes**, or **milestone escrow & fleet onboarding** on **Trucker OS**. Tell me your origin, destination, or cargo type and I'll tailor the next steps.`;
-    return {
-      reply,
-      speechFriendlyReply: stripMarkdown(reply),
-      followUpChips: defaultFollowUps(accent),
-    };
-  }
-  const greetAr =
-    accent !== "msa"
-      ? "حياك الله يا غالي! أهلاً بك في المساعد الذكي لمنصة **تراكر أُو إس (Trucker OS)**."
-      : "أهلاً بك! أنا المساعد الذكي لمنصة **تراكر أُو إس (Trucker OS)** للشحن والنقل عبر اليمن والخليج.";
-  const reply = isAr
-    ? `${greetAr}\n\nأقدر أساعدك في:\n- **نشر حمولات وحجز شاحنات موثقة** عبر المحافظات الـ 22 والخليج\n- **النقل المبرد، بوابة الجمارك، وبوابة المنظمات**\n- **التتبع الحي والضمان المالي المرحلي** بعملات USD/SAR/YER\n\nكيف أقدر أساعدك اليوم؟`
-    : "Hi there! I'm the **Trucker OS** AI Logistics Concierge for Yemen & GCC freight.\n\nI can help with:\n- **Booking verified trucks** or registering your fleet across Yemen's 22 governorates & GCC corridors\n- **Cold-chain / reefer**, **Customs Portal**, and **NGO logistics**\n- **Live GPS tracking** & **Milestone Escrow** in USD / SAR / YER\n\nWhat route or freight question can I help with today?";
-  return {
-    reply,
-    speechFriendlyReply: stripMarkdown(reply),
-    followUpChips: defaultFollowUps(accent),
-  };
-}
-
 export async function POST(req: NextRequest) {
   try {
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const rawHistory = Array.isArray(body.history) ? body.history : [];
     const message = String(body.message ?? "").trim().slice(0, 2500);
-    const uiLang = body.uiLang === "en" ? "en" : "ar";
-    const accentRaw = String(body.voiceAccent ?? "msa") as AccentId;
-    const accent: AccentId = accentRaw in ACCENT_HINTS ? accentRaw : "msa";
+    const uiLang: "ar" | "en" = body.uiLang === "en" ? "en" : "ar";
+    const accent = normalizeAccent(body.voiceAccent ?? body.dialect ?? "ye-sanaani");
     const slangHint = String(body.slangHint ?? "").trim().slice(0, 400);
+    const teacherMode = body.teacherMode === true || body.subagent === "teacher_ai";
+    const requestedSub =
+      typeof body.subagent === "string" && body.subagent in TRUCKER_SUBAGENTS
+        ? (body.subagent as TruckerSubagentId)
+        : undefined;
 
     const hasAr = /[\u0600-\u06FF]/.test(message);
     const hasEn = /[A-Za-z]/.test(message);
     const isAr = hasAr ? true : hasEn ? false : uiLang === "ar";
 
+    const envelope = await resolveTruckerContextEnvelope(req, {
+      route: typeof body.activeRoute === "string" ? body.activeRoute : "/",
+      locale: isAr ? "ar" : "en",
+      accent,
+      currency: typeof body.currency === "string" ? body.currency : "USD",
+    });
+
+    const activeSub = classifyTruckerSubagent(
+      message,
+      envelope,
+      teacherMode ? "teacher_ai" : requestedSub
+    );
+    const subMeta = TRUCKER_SUBAGENTS[activeSub];
+    const { followUpChips, actionChips } = buildTruckerGroundedChips(envelope, accent);
+
+    // RBAC guard against unauthenticated dispatch/escrow mutations
+    if (
+      /(?:حرّر\s+الضمان|اعتماد\s+التسوية|احذف\s+الشحنة|release\s+escrow|commit\s+settlement|delete\s+load)/i.test(
+        message
+      ) &&
+      !envelope.canDraftDispatch
+    ) {
+      const reply = isAr
+        ? `هذا الإجراء يتطلب تسجيل الدخول بحساب شاحن أو ناقل موثق داخل **${envelope.workspaceLabel}**. كـ **زائر** أستطيع إرشادك عبر **المعلم الذكي** حول التسجيل، جاهزية الممرات، والضمان المالي.`
+        : `That action requires signing in as a verified Shipper or Carrier on **${envelope.workspaceLabel}**. As a **Visitor**, I can walk you through onboarding, corridor readiness, and milestone escrow via **Teacher AI**.`;
+      return NextResponse.json({
+        reply,
+        speechFriendlyReply: stripMarkdown(reply),
+        subagent: "teacher_ai",
+        subagentLabelAr: TRUCKER_SUBAGENTS.teacher_ai.labelAr,
+        subagentLabelEn: TRUCKER_SUBAGENTS.teacher_ai.labelEn,
+        followUpChips: followUpChips.slice(0, 3),
+        actionChips: actionChips.slice(0, 3),
+        executionTrace: {
+          intent: "rbac_scope_guard",
+          subagent: "teacher_ai",
+          subagentLabelAr: TRUCKER_SUBAGENTS.teacher_ai.labelAr,
+          subagentLabelEn: TRUCKER_SUBAGENTS.teacher_ai.labelEn,
+          targetRouteOrModal: envelope.activeRoute,
+          parameters: { allowed: false },
+          safetyTier: "restricted_denied",
+          identityScope: `${envelope.displayRoleEn} (${envelope.actorType})`,
+          workspaceScope: `${envelope.workspaceLabel} · ${envelope.activeScreen}`,
+        },
+        contextEnvelope: envelope,
+      });
+    }
+
     const apiKey = (process.env.GEMINI_API_KEY || "").trim();
+    const deterministic = buildTruckerTeacherReply(message, isAr, envelope, activeSub);
+    if ((teacherMode || isTruckerTeacherPrompt(message)) && (!apiKey || message.length < 180)) {
+      return NextResponse.json({
+        ...deterministic,
+        speechFriendlyReply: stripMarkdown(deterministic.reply),
+        contextEnvelope: envelope,
+      });
+    }
+
     if (!apiKey) {
-      return NextResponse.json(
-        buildFallbackReply(message || "hello", isAr, accent, rawHistory.length)
-      );
+      return NextResponse.json({
+        ...deterministic,
+        speechFriendlyReply: stripMarkdown(deterministic.reply),
+        contextEnvelope: envelope,
+      });
     }
 
     const accentGuide = `${ACCENT_HINTS[accent]} ${slangHint}`.trim();
-    const systemPrompt = `You are the warm, intelligent, human-like AI Logistics Concierge for **Trucker OS (trucker-ye.online)** — a Yemen & GCC Freight Marketplace, TMS/WMS, Live GPS Truck Tracking, Cold-Chain/Reefer Dispatch, Customs & NGO Portal, and Milestone Escrow platform supporting USD, SAR, and YER (Aden & Sana'a).
+    const systemPrompt = `You are the unified, warm, collaborator-style AI Assistant & **Teacher AI (المعلم الذكي)** for **Trucker OS (trucker-ye.online)** — Yemen & GCC Freight Dispatch, Cold-Chain/Reefer, Customs Corridors, Carrier/Shipper Onboarding, and Milestone Escrow Settlements.
+
+=== VERIFIED SERVER CONTEXT ENVELOPE ===
+- Actor Type: ${envelope.actorType} | Logistics Role: ${envelope.logisticsRole} (${envelope.displayRoleEn} / ${envelope.displayRoleAr})
+- Workspace: ${envelope.workspaceLabel} (NEVER expose the word "tenant"; use "Workspace" / "مساحة العمل")
+- Active Route / Screen: ${envelope.activeRoute} (${envelope.activeScreenLabelEn} / ${envelope.activeScreenLabelAr})
+- Active Subagent: ${activeSub} (${subMeta.labelEn} / ${subMeta.labelAr})
+- Currency: ${envelope.currency}
+
+=== DOMAIN BEST PRACTICES ===
+- Corridor & manifest readiness checks across Aden, Mukalla, Al-Wadiah, Shahn, and GCC routes.
+- eBOL / ePOD document status summaries + multi-image & 5 MB / 15s HD-first cargo proof guidance.
+- Strictly honor carrier vs. shipper role-scoped actions, and NEVER auto-commit escrow releases or dispatch mutations without explicit user confirmation.
+- Teacher AI tone: warm, grounded collaborator check-ins with clear numbered steps.
 
 === RULES ===
-1. Be genuinely helpful, concise, and conversational (Gemini-style).
-2. NEVER repeat a canned welcome greeting mid-conversation. Use full conversation history to answer follow-ups naturally.
-3. Format replies cleanly with short paragraphs, **bold** highlights, and 2–4 concise bullets (\`- ...\`).
-4. Language & Dialect: Reply in the user's language (Arabic or English). ${accentGuide}
-5. Domain Safety Guardrail: Provide informational dispatch & platform guidance only. Never guarantee exact freight rates, border/customs clearance outcomes, legal compliance, or transit SLAs; remind users to confirm binding rates, customs rules, and SLAs with licensed carriers/brokers.
-6. Return ONLY valid JSON matching:
+1. Reply in the user's language (Arabic or English). ${accentGuide}
+2. NEVER repeat a canned welcome greeting mid-conversation.
+3. Return ONLY valid JSON:
 {
   "reply": "Markdown-formatted natural response",
   "speechFriendlyReply": "Plain-text spoken version without markdown symbols",
+  "intent": "short_snake_case_intent",
   "followUpChips": [
     {"labelEn": "2-5 word chip", "labelAr": "نص مختصر", "promptEn": "Follow-up in English", "promptAr": "سؤال متابعة بالعربية"}
   ]
@@ -162,20 +159,17 @@ export async function POST(req: NextRequest) {
         contents.push({ role, parts: [{ text: txt }] });
       }
     }
-    if (contents.length > 0 && contents[0].role === "model") {
-      contents.shift();
-    }
+    if (contents.length > 0 && contents[0].role === "model") contents.shift();
 
     const currentParts: Array<Record<string, unknown>> = [
       {
         text:
           message ||
           (isAr
-            ? "يرجى تحليل المستند أو الصورة المرفقة وتلخيص تفاصيل الشحنة."
-            : "Please analyze the attached shipping document or image and summarize key details."),
+            ? "يرجى تحليل المستند أو الصورة المرفقة وتقديم ملخص عملي."
+            : "Please analyze the attached freight document or photo."),
       },
     ];
-
     const attachments = Array.isArray(body.attachments) ? body.attachments.slice(0, 2) : [];
     for (const att of attachments) {
       if (!att || typeof att !== "object") continue;
@@ -185,14 +179,13 @@ export async function POST(req: NextRequest) {
         currentParts.push({ inlineData: { mimeType: m[1], data: m[2] } });
       }
     }
-
     if (contents.length > 0 && contents[contents.length - 1].role === "user") {
       contents[contents.length - 1].parts.push(...currentParts);
     } else {
       contents.push({ role: "user", parts: currentParts });
     }
 
-    for (const model of ["gemini-3.8-flash", "gemini-3.5-flash-lite"]) {
+    for (const model of ["gemini-2.5-flash", "gemini-2.0-flash"]) {
       try {
         const resp = await fetch(
           `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
@@ -204,8 +197,8 @@ export async function POST(req: NextRequest) {
               contents,
               generationConfig: {
                 responseMimeType: "application/json",
-                temperature: 0.65,
-                maxOutputTokens: 850,
+                temperature: 0.6,
+                maxOutputTokens: 900,
               },
             }),
             signal: AbortSignal.timeout(15000),
@@ -226,7 +219,8 @@ export async function POST(req: NextRequest) {
         const parsed = JSON.parse(rawText) as {
           reply?: string;
           speechFriendlyReply?: string;
-          followUpChips?: FollowUpChip[];
+          intent?: string;
+          followUpChips?: Array<{ labelEn: string; labelAr: string; promptEn: string; promptAr: string }>;
         };
         if (parsed.reply && parsed.reply.trim()) {
           const chips = Array.isArray(parsed.followUpChips)
@@ -234,9 +228,24 @@ export async function POST(req: NextRequest) {
             : [];
           return NextResponse.json({
             reply: parsed.reply.trim(),
-            speechFriendlyReply:
-              parsed.speechFriendlyReply?.trim() || stripMarkdown(parsed.reply),
-            followUpChips: chips.length >= 2 ? chips : defaultFollowUps(accent),
+            speechFriendlyReply: parsed.speechFriendlyReply?.trim() || stripMarkdown(parsed.reply),
+            subagent: activeSub,
+            subagentLabelAr: subMeta.labelAr,
+            subagentLabelEn: subMeta.labelEn,
+            followUpChips: chips.length >= 2 ? chips : followUpChips.slice(0, 3),
+            actionChips: actionChips.slice(0, 3),
+            executionTrace: {
+              intent: String(parsed.intent || activeSub).slice(0, 64),
+              subagent: activeSub,
+              subagentLabelAr: subMeta.labelAr,
+              subagentLabelEn: subMeta.labelEn,
+              targetRouteOrModal: envelope.activeRoute,
+              parameters: { model, accent, logisticsRole: envelope.logisticsRole },
+              safetyTier: activeSub === "teacher_ai" ? "guided_walkthrough" : "read_only",
+              identityScope: `${envelope.displayRoleEn} (${envelope.actorType})`,
+              workspaceScope: `${envelope.workspaceLabel} · ${envelope.activeScreen}`,
+            },
+            contextEnvelope: envelope,
           });
         }
       } catch {
@@ -244,10 +253,17 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    return NextResponse.json(
-      buildFallbackReply(message || "hello", isAr, accent, rawHistory.length)
-    );
-  } catch {
-    return NextResponse.json(buildFallbackReply("hello", true, "msa", 0));
+    return NextResponse.json({
+      ...deterministic,
+      speechFriendlyReply: stripMarkdown(deterministic.reply),
+      contextEnvelope: envelope,
+    });
+  } catch (err) {
+    console.error("POST /api/ai/concierge-chat error:", err);
+    return NextResponse.json({
+      reply: "أهلاً بك في المساعد الذكي لمنصة **Trucker OS**. حدث تعثر مؤقت — أعد المحاولة الآن.",
+      followUpChips: [],
+      actionChips: [],
+    });
   }
 }

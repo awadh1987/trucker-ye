@@ -40,6 +40,7 @@ import { GlassSelect } from './GlassSelect';
 import { CommandQuickJump } from './CommandQuickJump';
 import { AiVoiceConciergeHub, openAiVoiceConcierge } from './AiVoiceConciergeHub';
 import { MotionModeToggle } from './SlideMotion';
+import { UserProfileDrawer } from './UserProfileDrawer';
 import { canSeePortalPath, getPortalRoleLabel } from '../lib/portalVisibility';
 
 interface AppShellProps {
@@ -97,6 +98,7 @@ export function AppShell({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [profileDrawerOpen, setProfileDrawerOpen] = useState(false);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
 
   const activeSpec = CURRENCY_SPECS[currency];
@@ -238,14 +240,17 @@ export function AppShell({
             {/* Live SSE Notification Inbox Bell (authenticated users only) */}
             {user && <NotificationInboxBell locale={locale} user={user} t={t} />}
 
-            {/* Account & Portal Switcher Glass Dropdown (authenticated users only) */}
+            {/* Standardized User Profile Drawer Trigger (matching trading-ye / eventledger quality) */}
             {user && (
               <div ref={accountMenuRef} className="relative hidden md:block">
                 <button
                   type="button"
-                  onClick={() => setAccountMenuOpen((prev) => !prev)}
-                  aria-expanded={accountMenuOpen}
-                  aria-haspopup="menu"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setProfileDrawerOpen(true);
+                  }}
+                  aria-expanded={profileDrawerOpen}
+                  aria-haspopup="dialog"
                   className="px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors bg-amber-500/14 border border-amber-500/35 text-amber-500 hover:bg-amber-500/22"
                 >
                   {user.avatar_url ? (
@@ -836,6 +841,18 @@ export function AppShell({
           </div>
         </div>
       </footer>
+      <UserProfileDrawer
+        open={profileDrawerOpen}
+        onClose={() => setProfileDrawerOpen(false)}
+        locale={locale}
+        setLocale={setLocale}
+        currency={currency}
+        setCurrency={setCurrency}
+        theme={theme}
+        setTheme={setTheme}
+        user={user}
+        t={t}
+      />
     </div>
   );
 }

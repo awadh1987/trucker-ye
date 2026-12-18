@@ -11,7 +11,10 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Compass,
   Copy,
+  Cpu,
+  GraduationCap,
   Headphones,
   Loader2,
   Mail,
@@ -72,6 +75,76 @@ interface ChatMessageItem {
     messageAr: string;
     whatsappUrl?: string;
   };
+  subagentLabelAr?: string;
+  subagentLabelEn?: string;
+  followUpChips?: Array<{ labelAr: string; labelEn: string; promptAr: string; promptEn: string; subagent?: string }>;
+  actionChips?: Array<{ id: string; kind: string; labelAr: string; labelEn: string; targetRoute?: string; promptAr?: string; promptEn?: string }>;
+  executionTrace?: {
+    intent: string;
+    subagentLabelAr: string;
+    subagentLabelEn: string;
+    targetRouteOrModal: string;
+    safetyTier: string;
+    identityScope: string;
+    workspaceScope: string;
+  };
+}
+
+type YemeniAccentId = 'msa' | 'ye-sanaani' | 'ye-adeni' | 'ye-hadhrami' | 'ye-taizzi';
+const TRUCKER_ACCENT_KEY = 'trucker_ye_ai_concierge_accent';
+const TRUCKER_ACCENT_OPTIONS: Array<{ id: YemeniAccentId; ar: string; en: string; locale: string; rate: number; pitch: number }> = [
+  { id: 'msa', ar: 'فصحى (معتدل)', en: 'MSA', locale: 'ar-SA', rate: 1.0, pitch: 1.0 },
+  { id: 'ye-sanaani', ar: 'يمني · صنعاني', en: "Yemeni · Sana'ani", locale: 'ar-YE', rate: 0.95, pitch: 0.97 },
+  { id: 'ye-adeni', ar: 'يمني · عدني', en: 'Yemeni · Adeni', locale: 'ar-YE', rate: 1.02, pitch: 1.04 },
+  { id: 'ye-hadhrami', ar: 'يمني · حضرمي', en: 'Yemeni · Hadhrami', locale: 'ar-YE', rate: 0.96, pitch: 0.98 },
+  { id: 'ye-taizzi', ar: 'يمني · تعزي', en: "Yemeni · Ta'izzi", locale: 'ar-YE', rate: 0.99, pitch: 1.02 },
+];
+
+function renderTruckerInline(text: string): React.ReactNode[] {
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={i} className="font-bold">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+      return <code key={i} className="px-1 py-0.5 rounded bg-black/15 font-mono text-[0.88em]">{part.slice(1, -1)}</code>;
+    }
+    return <React.Fragment key={i}>{part}</React.Fragment>;
+  });
+}
+
+function renderTruckerMarkdown(text: string): React.ReactNode {
+  const lines = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const blocks: React.ReactNode[] = [];
+  let paras: string[] = [];
+  let bullets: string[] = [];
+  const flushP = (k: string) => {
+    if (!paras.length) return;
+    const c = paras.join('\n').trim();
+    paras = [];
+    if (c) blocks.push(<p key={k} dir="auto" style={{ unicodeBidi: 'plaintext' }} className="whitespace-pre-wrap break-words leading-relaxed">{renderTruckerInline(c)}</p>);
+  };
+  const flushB = (k: string) => {
+    if (!bullets.length) return;
+    const items = [...bullets];
+    bullets = [];
+    blocks.push(
+      <ul key={k} className="list-disc ps-4 space-y-1 marker:text-amber-500">
+        {items.map((it, idx) => (
+          <li key={idx} dir="auto" style={{ unicodeBidi: 'plaintext' }} className="break-words leading-relaxed">{renderTruckerInline(it)}</li>
+        ))}
+      </ul>
+    );
+  };
+  lines.forEach((line, idx) => {
+    const trimmed = line.trim();
+    if (!trimmed) { flushP(`p_${idx}`); flushB(`b_${idx}`); return; }
+    const m = trimmed.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
+    if (m) { flushP(`p_${idx}`); bullets.push(m[1]); }
+    else { flushB(`b_${idx}`); paras.push(line); }
+  });
+  flushP('p_end');
+  flushB('b_end');
+  return <div className="space-y-1.5">{blocks}</div>;
 }
 
 interface AiVoiceConciergeHubProps {
@@ -134,6 +207,52 @@ export function AiVoiceConciergeHub({
   const [executingId, setExecutingId] = useState<string | null>(null);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [teacherMode, setTeacherMode] = useState(false);
+  const [selectedAccent, setSelectedAccent] = useState<YemeniAccentId>('ye-sanaani');
+  const [contextBadge, setContextBadge] = useState<{ ar: string; en: string } | null>(null);
+  const [contextFollowUps, setContextFollowUps] = useState<Array<{ labelAr: string; labelEn: string; promptAr: string; promptEn: string; subagent?: string }>>([]);
+  const [contextActions, setContextActions] = useState<Array<{ id: string; kind: string; labelAr: string; labelEn: string; targetRoute?: string; promptAr?: string; promptEn?: string }>>([]);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  // Register as the single primary AI widget on Trucker OS shell routes (eliminates duplicate widget)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    (window as Window & { __TRUCKER_PRIMARY_AI_MOUNTED__?: boolean }).__TRUCKER_PRIMARY_AI_MOUNTED__ = true;
+    document.documentElement.dataset.truckerPrimaryAi = '1';
+    window.dispatchEvent(new CustomEvent('trucker:ai-presence', { detail: { mounted: true } }));
+    try {
+      const saved = window.localStorage.getItem(TRUCKER_ACCENT_KEY) as YemeniAccentId | null;
+      if (saved && TRUCKER_ACCENT_OPTIONS.some((o) => o.id === saved)) setSelectedAccent(saved);
+    } catch { /* ignore */ }
+    return () => {
+      (window as Window & { __TRUCKER_PRIMARY_AI_MOUNTED__?: boolean }).__TRUCKER_PRIMARY_AI_MOUNTED__ = false;
+      delete document.documentElement.dataset.truckerPrimaryAi;
+      window.dispatchEvent(new CustomEvent('trucker:ai-presence', { detail: { mounted: false } }));
+    };
+  }, []);
+
+  // Fetch server-verified Context Envelope & re-ground chips on route/role change
+  useEffect(() => {
+    let active = true;
+    const params = new URLSearchParams({
+      route: pathname,
+      lang: locale,
+      accent: selectedAccent,
+      currency,
+    });
+    fetch(`/api/ai/context?${params.toString()}`, { cache: 'no-store', credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        if (data.contextEnvelope) {
+          setContextBadge({ ar: data.contextEnvelope.badgeAr, en: data.contextEnvelope.badgeEn });
+        }
+        if (Array.isArray(data.followUpChips)) setContextFollowUps(data.followUpChips.slice(0, 3));
+        if (Array.isArray(data.actionChips)) setContextActions(data.actionChips.slice(0, 3));
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [pathname, locale, selectedAccent, currency, user?.active_role, user?.role]);
 
   // Voice & TTS state
   const [isListening, setIsListening] = useState(false);
@@ -189,39 +308,143 @@ export function AiVoiceConciergeHub({
 
   // Stop speech synthesis helper
   const stopSpeaking = useCallback(() => {
+    if (activeAudioRef.current) {
+      activeAudioRef.current.pause();
+      activeAudioRef.current = null;
+    }
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
     setSpeakingMsgId(null);
   }, []);
 
-  // Speak text in matching Arabic or English voice
+  // Speak text using 5-dialect Yemeni Neural TTS with ar-YE speechSynthesis fallback
   const speakText = useCallback(
-    (msgId: string, text: string, targetLocale: LocaleCode) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) {
+    async (msgId: string, text: string, targetLocale: LocaleCode) => {
+      if (typeof window === 'undefined' || !text.trim()) return;
+      stopSpeaking();
+      const accentCfg =
+        TRUCKER_ACCENT_OPTIONS.find((o) => o.id === selectedAccent) || TRUCKER_ACCENT_OPTIONS[1];
+      setSpeakingMsgId(msgId);
+      try {
+        const res = await fetch('/api/ai/concierge-tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: text.replace(/[*_`#]+/g, ' ').slice(0, 950),
+            voice: 'Kore',
+            accent: selectedAccent,
+            ...(selectedAccent !== 'msa' ? { locale: 'ar-YE' } : {}),
+          }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { audioDataUrl?: string };
+        if (res.ok && data.audioDataUrl) {
+          const audio = new Audio(data.audioDataUrl);
+          activeAudioRef.current = audio;
+          audio.onended = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+          audio.onerror = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
+          await audio.play();
+          return;
+        }
+      } catch {
+        // fallback to browser speechSynthesis
+      }
+
+      if (!('speechSynthesis' in window)) {
+        setSpeakingMsgId(null);
         return;
       }
       window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = targetLocale === 'ar' ? 'ar-SA' : 'en-US';
-      utterance.rate = targetLocale === 'ar' ? 0.98 : 1.02;
+      const utterance = new SpeechSynthesisUtterance(text.replace(/[*_`#]+/g, ' '));
+      utterance.lang = targetLocale === 'ar' ? accentCfg.locale : 'en-US';
+      utterance.rate = targetLocale === 'ar' ? accentCfg.rate : 1.02;
+      utterance.pitch = targetLocale === 'ar' ? accentCfg.pitch : 1.0;
 
       const voices = window.speechSynthesis.getVoices();
       const langPrefix = targetLocale === 'ar' ? 'ar' : 'en';
       const preferredVoice =
+        voices.find((v) => v.lang.toLowerCase().startsWith(targetLocale === 'ar' ? 'ar-ye' : 'en-us')) ||
         voices.find((v) => v.lang.toLowerCase().startsWith(targetLocale === 'ar' ? 'ar-sa' : 'en-us')) ||
         voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix));
-      if (preferredVoice) {
-        utterance.voice = preferredVoice;
-      }
+      if (preferredVoice) utterance.voice = preferredVoice;
 
       utterance.onstart = () => setSpeakingMsgId(msgId);
       utterance.onend = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
       utterance.onerror = () => setSpeakingMsgId((prev) => (prev === msgId ? null : prev));
-
       window.speechSynthesis.speak(utterance);
     },
-    []
+    [selectedAccent, stopSpeaking]
+  );
+
+  // Teacher AI & Domain Subagent helper
+  const sendTeacherQuery = useCallback(
+    async (rawText: string, subagentOverride?: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed || loading) return;
+      const userMsg: ChatMessageItem = {
+        id: `usr-${Date.now()}`,
+        role: 'user',
+        textEn: trimmed,
+        textAr: trimmed,
+        timestamp: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      setInputValue('');
+      setLoading(true);
+      try {
+        const res = await fetch('/api/ai/concierge-chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            message: trimmed,
+            uiLang: locale,
+            voiceAccent: selectedAccent,
+            activeRoute: pathname,
+            currency,
+            teacherMode: true,
+            subagent: subagentOverride || 'teacher_ai',
+            history: messages.slice(-8).map((m) => ({ role: m.role, text: isAr ? m.textAr : m.textEn })),
+          }),
+        });
+        const data = await res.json();
+        if (data.contextEnvelope) {
+          setContextBadge({ ar: data.contextEnvelope.badgeAr, en: data.contextEnvelope.badgeEn });
+        }
+        const assistantId = `ai-t-${Date.now()}`;
+        const reply = String(data.reply || '');
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: assistantId,
+            role: 'assistant',
+            textEn: reply,
+            textAr: reply,
+            timestamp: new Date().toISOString(),
+            subagentLabelAr: data.subagentLabelAr || 'المعلم الذكي',
+            subagentLabelEn: data.subagentLabelEn || 'Teacher AI',
+            followUpChips: Array.isArray(data.followUpChips) ? data.followUpChips.slice(0, 3) : contextFollowUps,
+            actionChips: Array.isArray(data.actionChips) ? data.actionChips.slice(0, 3) : contextActions,
+            executionTrace: data.executionTrace,
+          },
+        ]);
+        if (autoSpeak) void speakText(assistantId, reply, locale);
+      } catch {
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `err-${Date.now()}`,
+            role: 'assistant',
+            textEn: 'Temporary connection issue reaching Teacher AI. Please try again.',
+            textAr: 'حدث تعثر مؤقت في الاتصال بالمعلم الذكي. حاول مجدداً.',
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [autoSpeak, contextActions, contextFollowUps, currency, isAr, loading, locale, messages, pathname, selectedAccent, speakText]
   );
 
   // Send message to /api/v2/ai/assistant
@@ -533,7 +756,7 @@ export function AiVoiceConciergeHub({
     null;
 
   return (
-    <>
+    <div data-trucker-primary-ai="1">
       {/* Floating Soft UI Launcher Button */}
       {!open && (
         <button
@@ -591,8 +814,10 @@ export function AiVoiceConciergeHub({
                       24/7
                     </span>
                   </div>
-                  <p className="text-[11px] theme-muted truncate">
-                    {activePersonaSpec
+                  <p className="text-[11px] text-amber-400 font-semibold truncate">
+                    {contextBadge
+                      ? t(contextBadge.en, contextBadge.ar)
+                      : activePersonaSpec
                       ? t(activePersonaSpec.titleEn, activePersonaSpec.titleAr)
                       : t('Search · Multi-Currency Analysis · Voice Care', 'بحث حي · تحليل متعدد العملات · صوت عربي/إنجليزي')}
                   </p>
@@ -600,6 +825,20 @@ export function AiVoiceConciergeHub({
               </div>
 
               <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  value={selectedAccent}
+                  onChange={(e) => {
+                    const next = e.target.value as YemeniAccentId;
+                    setSelectedAccent(next);
+                    try { window.localStorage.setItem(TRUCKER_ACCENT_KEY, next); } catch { /* ignore */ }
+                  }}
+                  aria-label={t('Voice dialect', 'اللهجة الصوتية')}
+                  className="max-w-[96px] truncate px-1.5 py-1.5 rounded-xl theme-input text-[10px] font-bold"
+                >
+                  {TRUCKER_ACCENT_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>{isAr ? opt.ar : opt.en}</option>
+                  ))}
+                </select>
                 {/* Auto-Speak Toggle */}
                 <button
                   type="button"
@@ -659,8 +898,31 @@ export function AiVoiceConciergeHub({
               </div>
             </div>
 
-            {/* Agent Persona Selector Row */}
+            {/* Agent Persona Selector Row + Teacher AI Pill */}
             <div className="px-4 py-2 border-b border-[var(--border-subtle)] flex items-center gap-1.5 overflow-x-auto soft-scroll shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !teacherMode;
+                  setTeacherMode(next);
+                  if (next) {
+                    void sendTeacherQuery(
+                      isAr
+                        ? 'علّمني خطوة بخطوة تشغيل الشحن والممرات والجمارك وتوثيق ePOD على Trucker OS.'
+                        : 'Teach me step by step how to run freight, customs corridors, and ePOD settlements on Trucker OS.',
+                      'teacher_ai'
+                    );
+                  }
+                }}
+                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                  teacherMode
+                    ? 'bg-amber-500 text-slate-950 border border-amber-400'
+                    : 'bg-amber-500/12 text-amber-400 border border-amber-500/35 hover:bg-amber-500/20'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>{t('Teacher AI', 'المعلم الذكي')}</span>
+              </button>
               {AGENT_TABS.map((tab) => {
                 const active = selectedAgent === tab.id;
                 return (
@@ -829,7 +1091,34 @@ export function AiVoiceConciergeHub({
                         </div>
                       )}
 
-                      <p className="whitespace-pre-wrap">{isAr ? msg.textAr : msg.textEn}</p>
+                      <div dir="auto" style={{ unicodeBidi: 'plaintext' }}>
+                        {renderTruckerMarkdown(isAr ? msg.textAr : msg.textEn)}
+                      </div>
+
+                      {/* Structured Collapsible Reasoning / Execution Trace (Teacher AI & Unified Context) */}
+                      {!isUser && msg.executionTrace && (
+                        <div className="mt-2 pt-1.5 border-t border-[var(--border-subtle)]">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedThinking((p) => ({ ...p, [msg.id]: !p[msg.id] }))}
+                            className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 hover:underline cursor-pointer"
+                          >
+                            {thinkingOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                            <Cpu className="w-3 h-3" />
+                            <span>{t('Reasoning / Execution Trace', 'تتبع الاستدلال والتنفيذ')}</span>
+                          </button>
+                          {thinkingOpen && (
+                            <div className="mt-1.5 p-2 rounded-lg bg-black/20 border border-[var(--border-subtle)] text-[10px] font-mono space-y-0.5 theme-muted">
+                              <div>Intent: {msg.executionTrace.intent}</div>
+                              <div>Subagent: {t(msg.executionTrace.subagentLabelEn, msg.executionTrace.subagentLabelAr)}</div>
+                              <div>Target: {msg.executionTrace.targetRouteOrModal}</div>
+                              <div>Safety: {msg.executionTrace.safetyTier}</div>
+                              <div>Identity: {msg.executionTrace.identityScope}</div>
+                              <div>Workspace: {msg.executionTrace.workspaceScope}</div>
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                       {/* Atlas Quiet/Rest Window Notice */}
                       {!isUser && turn?.quietWindowNotice && (
@@ -1071,6 +1360,61 @@ export function AiVoiceConciergeHub({
                       </div>
                     )}
 
+                    {/* Unified Teacher / Context Action & Follow-Up Chips */}
+                    {!isUser && !loading && msg.id === messages[messages.length - 1]?.id && (
+                      <div className="w-full max-w-[94%] space-y-1.5 pt-1">
+                        {((msg.actionChips && msg.actionChips.length > 0) ? msg.actionChips : contextActions).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {((msg.actionChips && msg.actionChips.length > 0) ? msg.actionChips : contextActions)
+                              .slice(0, 3)
+                              .map((ac) => (
+                                <button
+                                  key={ac.id}
+                                  type="button"
+                                  onClick={() => {
+                                    if (ac.kind === 'open_screen' && ac.targetRoute) {
+                                      setOpen(false);
+                                      router.push(ac.targetRoute);
+                                      return;
+                                    }
+                                    void sendTeacherQuery(
+                                      isAr ? ac.promptAr || ac.labelAr : ac.promptEn || ac.labelEn,
+                                      ac.kind === 'next_step' ? 'teacher_ai' : undefined
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 text-slate-950 text-[10px] font-extrabold hover:bg-amber-400 cursor-pointer"
+                                >
+                                  <Compass className="w-3 h-3" />
+                                  <span>{t(ac.labelEn, ac.labelAr)}</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                        {((msg.followUpChips && msg.followUpChips.length > 0) ? msg.followUpChips : contextFollowUps).length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {((msg.followUpChips && msg.followUpChips.length > 0) ? msg.followUpChips : contextFollowUps)
+                              .slice(0, 3)
+                              .map((ch, idx) => (
+                                <button
+                                  key={idx}
+                                  type="button"
+                                  onClick={() =>
+                                    void sendTeacherQuery(
+                                      isAr ? ch.promptAr : ch.promptEn,
+                                      ch.subagent || 'teacher_ai'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-amber-500/35 bg-amber-500/10 text-[10px] font-bold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                                >
+                                  <Sparkles className="w-2.5 h-2.5" />
+                                  <span>{t(ch.labelEn, ch.labelAr)}</span>
+                                </button>
+                              ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
                     {/* Interactive Quick-Action Chips */}
                     {!isUser && turn?.quickActions && turn.quickActions.length > 0 && (
                       <div className="w-full max-w-[94%] flex flex-wrap gap-1.5 pt-1">
@@ -1221,7 +1565,11 @@ export function AiVoiceConciergeHub({
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
-                  sendMessage(inputValue);
+                  if (teacherMode) {
+                    void sendTeacherQuery(inputValue, 'teacher_ai');
+                  } else {
+                    sendMessage(inputValue);
+                  }
                 }}
                 className="flex items-center gap-2"
               >
@@ -1263,6 +1611,6 @@ export function AiVoiceConciergeHub({
           </aside>
         </div>
       )}
-    </>
+    </div>
   );
 }

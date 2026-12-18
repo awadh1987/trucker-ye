@@ -1,14 +1,21 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import {
+  ChevronDown,
+  ChevronUp,
+  Compass,
+  Cpu,
   FileText,
+  GraduationCap,
   Loader2,
+  MessageSquare,
   Paperclip,
   Send,
+  ShieldCheck,
   Sparkles,
   Square,
-  Truck,
   Volume2,
   VolumeX,
   X,
@@ -34,6 +41,38 @@ interface FollowUpChip {
   promptEn: string;
   promptAr: string;
   accentSwitch?: ArabicAccentId;
+  subagent?: string;
+}
+
+interface ActionChip {
+  id: string;
+  kind: "open_screen" | "prefill_draft" | "next_step";
+  labelAr: string;
+  labelEn: string;
+  targetRoute?: string;
+  promptAr?: string;
+  promptEn?: string;
+}
+
+interface ExecutionTrace {
+  intent: string;
+  subagent: string;
+  subagentLabelAr: string;
+  subagentLabelEn: string;
+  targetRouteOrModal: string;
+  safetyTier: string;
+  identityScope: string;
+  workspaceScope: string;
+}
+
+interface ContextEnvelope {
+  actorType: string;
+  displayRoleAr: string;
+  displayRoleEn: string;
+  workspaceLabel: string;
+  activeScreen: string;
+  badgeAr: string;
+  badgeEn: string;
 }
 
 interface ChatAttachment {
@@ -48,123 +87,78 @@ interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   attachments?: Array<{ name: string; mimeType: string; dataUrl: string }>;
+  subagent?: string;
+  subagentLabelAr?: string;
+  subagentLabelEn?: string;
   followUpChips?: FollowUpChip[];
+  actionChips?: ActionChip[];
+  executionTrace?: ExecutionTrace;
   voiceAudioDataUrl?: string;
+  voiceAudioAccent?: ArabicAccentId;
 }
 
+declare global {
+  interface Window {
+    __TRUCKER_PRIMARY_AI_MOUNTED__?: boolean;
+  }
+}
+
+let clientIdSeq = 0;
+const nextClientId = (prefix: string) => `${prefix}_${++clientIdSeq}`;
 const ACCENT_STORAGE_KEY = "trucker_ye_ai_concierge_accent";
 const ALLOWED_MIMES = new Set(["image/jpeg", "image/png", "image/webp", "application/pdf"]);
 const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
-const ACCENT_ORDER: ArabicAccentId[] = [
-  "msa",
-  "ye-sanaani",
-  "ye-adeni",
-  "ye-hadhrami",
-  "ye-taizzi",
-];
+const ACCENT_ORDER: ArabicAccentId[] = ["msa", "ye-sanaani", "ye-adeni", "ye-hadhrami", "ye-taizzi"];
 
 const ACCENT_PROFILES: Record<ArabicAccentId, AccentProfile> = {
-  msa: {
-    id: "msa",
-    shortAr: "فصحى (معتدل)",
-    shortEn: "MSA",
-    isYemeni: false,
-    locale: "ar-SA",
-    rate: 1.0,
-    pitch: 1.0,
-  },
-  "ye-sanaani": {
-    id: "ye-sanaani",
-    shortAr: "يمني · صنعاني",
-    shortEn: "Yemeni · Sana'ani",
-    isYemeni: true,
-    locale: "ar-YE",
-    rate: 0.95,
-    pitch: 0.97,
-    slangHint:
-      "Use light, warm, business-appropriate Sana'ani Yemeni Arabic phrasing while keeping freight and corridor details clear.",
-  },
-  "ye-adeni": {
-    id: "ye-adeni",
-    shortAr: "يمني · عدني",
-    shortEn: "Yemeni · Adeni",
-    isYemeni: true,
-    locale: "ar-YE",
-    rate: 1.02,
-    pitch: 1.04,
-    slangHint:
-      "Use light, friendly, business-appropriate Adeni Yemeni Arabic phrasing while keeping freight details clear.",
-  },
-  "ye-hadhrami": {
-    id: "ye-hadhrami",
-    shortAr: "يمني · حضرمي",
-    shortEn: "Yemeni · Hadhrami",
-    isYemeni: true,
-    locale: "ar-YE",
-    rate: 0.96,
-    pitch: 0.98,
-    slangHint:
-      "Use light, warm, courteous Hadhrami Yemeni Arabic phrasing while keeping freight details clear.",
-  },
-  "ye-taizzi": {
-    id: "ye-taizzi",
-    shortAr: "يمني · تعزي",
-    shortEn: "Yemeni · Ta'izzi",
-    isYemeni: true,
-    locale: "ar-YE",
-    rate: 0.99,
-    pitch: 1.02,
-    slangHint:
-      "Use light, approachable, business-appropriate Ta'izzi Yemeni Arabic phrasing while keeping freight details clear.",
-  },
+  msa: { id: "msa", shortAr: "فصحى (معتدل)", shortEn: "MSA", isYemeni: false, locale: "ar-SA", rate: 1.0, pitch: 1.0 },
+  "ye-sanaani": { id: "ye-sanaani", shortAr: "يمني · صنعاني", shortEn: "Yemeni · Sana'ani", isYemeni: true, locale: "ar-YE", rate: 0.95, pitch: 0.97, slangHint: "Use light, warm Sana'ani Yemeni Arabic phrasing." },
+  "ye-adeni": { id: "ye-adeni", shortAr: "يمني · عدني", shortEn: "Yemeni · Adeni", isYemeni: true, locale: "ar-YE", rate: 1.02, pitch: 1.04, slangHint: "Use light, friendly Adeni Yemeni Arabic phrasing." },
+  "ye-hadhrami": { id: "ye-hadhrami", shortAr: "يمني · حضرمي", shortEn: "Yemeni · Hadhrami", isYemeni: true, locale: "ar-YE", rate: 0.96, pitch: 0.98, slangHint: "Use light, courteous Hadhrami Yemeni Arabic phrasing." },
+  "ye-taizzi": { id: "ye-taizzi", shortAr: "يمني · تعزي", shortEn: "Yemeni · Ta'izzi", isYemeni: true, locale: "ar-YE", rate: 0.99, pitch: 1.02, slangHint: "Use light, approachable Ta'izzi Yemeni Arabic phrasing." },
 };
 
 const STARTER_CHIPS: FollowUpChip[] = [
   {
-    labelEn: "Post load / book truck",
-    labelAr: "شحن بضاعة أو حجز شاحنة",
-    promptEn: "How do I post a load and book a verified truck across Yemen and the GCC?",
-    promptAr: "كيف أنشر حمولة وأحجز شاحنة موثقة داخل اليمن والخليج؟",
+    labelEn: "Teacher AI walkthrough",
+    labelAr: "جولة المعلم الذكي خطوة بخطوة",
+    promptEn: "Walk me step by step through starting on Trucker OS as a shipper or carrier.",
+    promptAr: "علّمني خطوة بخطوة كيف أبدأ على منصة Trucker OS كشاحن أو ناقل.",
+    subagent: "teacher_ai",
   },
   {
-    labelEn: "Cold-chain & customs",
-    labelAr: "النقل المبرد والجمارك",
-    promptEn: "Tell me about reefer cold-chain trucks, customs portal, and NGO corridors.",
-    promptAr: "اشرح لي النقل المبرد وبوابة التخليص الجمركي وممرات المنظمات.",
+    labelEn: "Corridor & manifest check",
+    labelAr: "جاهزية الممر والبيان الجمركي",
+    promptEn: "Explain corridor and manifest readiness checks across Aden, Mukalla, Al-Wadiah, and Shahn.",
+    promptAr: "اشرح لي جاهزية الممر والبيان الجمركي عبر موانئ ومنافذ عدن والمكلا والوديعة وشحن.",
+    subagent: "customs_corridors",
   },
   {
     labelEn: "Ask in Yemeni Arabic",
-    labelAr: "تحدث باللهجة اليمنية",
-    promptEn: "كلّمني باللهجة اليمنية واشرح لي كيف تعمل منصة تراكر أُو إس للشاحنات والشحن.",
-    promptAr: "كلّمني باللهجة اليمنية واشرح لي كيف تعمل منصة تراكر أُو إس للشاحنات والشحن.",
+    labelAr: "تحدث باللهجة الصنعانية",
+    promptEn: "كلّمني باللهجة الصنعانية واشرح لي كيف يعمل الضمان المالي وإثبات التسليم ePOD.",
+    promptAr: "كلّمني باللهجة الصنعانية واشرح لي كيف يعمل الضمان المالي وإثبات التسليم ePOD.",
     accentSwitch: "ye-sanaani",
   },
 ];
 
 const isSpeechSupported = () =>
-  typeof window !== "undefined" &&
-  "speechSynthesis" in window &&
-  typeof SpeechSynthesisUtterance !== "undefined";
+  typeof window !== "undefined" && "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined";
 
 const readStoredAccent = (): ArabicAccentId => {
-  if (typeof window === "undefined") return "msa";
+  if (typeof window === "undefined") return "ye-sanaani";
   try {
     const raw = window.localStorage.getItem(ACCENT_STORAGE_KEY);
     if (raw && raw in ACCENT_PROFILES) return raw as ArabicAccentId;
   } catch {
     // ignore
   }
-  return "msa";
+  return "ye-sanaani";
 };
 
 const sanitizeForSpeech = (raw: string) =>
-  raw
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[*_`#]+/g, " ")
-    .replace(/[ \t\r]+/g, " ")
-    .replace(/\n{2,}/g, "\n")
-    .trim();
+  raw.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`#]+/g, " ").replace(/[ \t\r]+/g, " ").replace(/\n{2,}/g, "\n").trim();
 
 const detectLang = (text: string, fallback: SpeechLang): SpeechLang => {
   const ar = (text.match(/[\u0600-\u06FF]/g) || []).length;
@@ -177,10 +171,7 @@ const detectLang = (text: string, fallback: SpeechLang): SpeechLang => {
 const splitSpeechSegments = (raw: string, fallback: SpeechLang) => {
   const cleaned = sanitizeForSpeech(raw);
   if (!cleaned) return [] as Array<{ text: string; lang: SpeechLang }>;
-  const pieces = cleaned
-    .split(/(?<=[.!?؟])\s+|\n+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const pieces = cleaned.split(/(?<=[.!?؟])\s+|\n+/).map((s) => s.trim()).filter(Boolean);
   const out: Array<{ text: string; lang: SpeechLang }> = [];
   for (const piece of pieces) {
     let rem = piece;
@@ -220,10 +211,7 @@ const pickVoice = (voices: SpeechSynthesisVoice[], lang: SpeechLang): SpeechSynt
   const norm = (s: string) => s.replace("_", "-").toLowerCase();
   const matching = voices.filter((v) => norm(v.lang).startsWith(lang));
   if (!matching.length) return null;
-  const prefs =
-    lang === "ar"
-      ? ["ar-ye", "ar-sa", "ar-om", "ar-ae", "ar-kw", "ar-qa", "ar-bh"]
-      : ["en-us", "en-gb"];
+  const prefs = lang === "ar" ? ["ar-ye", "ar-sa", "ar-om", "ar-ae", "ar-kw", "ar-qa", "ar-bh"] : ["en-us", "en-gb"];
   for (const p of prefs) {
     const found = matching.find((v) => norm(v.lang) === p);
     if (found) return found;
@@ -234,18 +222,10 @@ const pickVoice = (voices: SpeechSynthesisVoice[], lang: SpeechLang): SpeechSynt
 const renderInline = (text: string): React.ReactNode[] =>
   text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g).map((part, i) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
-      return (
-        <strong key={i} className="font-semibold">
-          {part.slice(2, -2)}
-        </strong>
-      );
+      return <strong key={i} className="font-semibold">{part.slice(2, -2)}</strong>;
     }
     if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
-      return (
-        <code key={i} className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[0.88em]">
-          {part.slice(1, -1)}
-        </code>
-      );
+      return <code key={i} className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono text-[0.88em]">{part.slice(1, -1)}</code>;
     }
     return <React.Fragment key={i}>{part}</React.Fragment>;
   });
@@ -259,43 +239,26 @@ const renderFormatted = (text: string): React.ReactNode => {
     if (!paras.length) return;
     const c = paras.join("\n").trim();
     paras = [];
-    if (c) {
-      blocks.push(
-        <p key={k} dir="auto" style={{ unicodeBidi: "plaintext" }} className="whitespace-pre-wrap break-words leading-relaxed">
-          {renderInline(c)}
-        </p>
-      );
-    }
+    if (c) blocks.push(<p key={k} dir="auto" style={{ unicodeBidi: "plaintext" }} className="whitespace-pre-wrap break-words leading-relaxed">{renderInline(c)}</p>);
   };
   const flushB = (k: string) => {
     if (!bullets.length) return;
     const items = [...bullets];
     bullets = [];
     blocks.push(
-      <ul key={k} className="list-disc ps-4 space-y-1 marker:text-amber-500">
+      <ul key={k} className="list-disc ps-4 space-y-1 marker:text-amber-600 dark:marker:text-amber-400">
         {items.map((it, idx) => (
-          <li key={idx} dir="auto" style={{ unicodeBidi: "plaintext" }} className="break-words leading-relaxed">
-            {renderInline(it)}
-          </li>
+          <li key={idx} dir="auto" style={{ unicodeBidi: "plaintext" }} className="break-words leading-relaxed">{renderInline(it)}</li>
         ))}
       </ul>
     );
   };
   lines.forEach((line, idx) => {
     const t = line.trim();
-    if (!t) {
-      flushP(`p_${idx}`);
-      flushB(`b_${idx}`);
-      return;
-    }
+    if (!t) { flushP(`p_${idx}`); flushB(`b_${idx}`); return; }
     const m = t.match(/^(?:[-*•]|\d+[.)])\s+(.+)$/);
-    if (m) {
-      flushP(`p_${idx}`);
-      bullets.push(m[1]);
-    } else {
-      flushB(`b_${idx}`);
-      paras.push(line);
-    }
+    if (m) { flushP(`p_${idx}`); bullets.push(m[1]); }
+    else { flushB(`b_${idx}`); paras.push(line); }
   });
   flushP("p_end");
   flushB("b_end");
@@ -303,15 +266,26 @@ const renderFormatted = (text: string): React.ReactNode => {
 };
 
 export function TruckerAiConciergeWidget() {
+  const pathname = usePathname() || "/";
+  const router = useRouter();
+  const [primaryHubActive, setPrimaryHubActive] = useState(false);
   const [open, setOpen] = useState(false);
-  const [uiLang, setUiLang] = useState<"ar" | "en">("ar");
+  const [teacherMode, setTeacherMode] = useState(false);
+  const [expandedTraces, setExpandedTraces] = useState<Record<string, boolean>>({});
+  const [contextEnvelope, setContextEnvelope] = useState<ContextEnvelope | null>(null);
+  const [uiLang, setUiLang] = useState<"ar" | "en">(() =>
+    typeof document !== "undefined" && document.documentElement.lang?.toLowerCase().startsWith("en") ? "en" : "ar"
+  );
   const isAr = uiLang === "ar";
   const [selectedAccent, setSelectedAccent] = useState<ArabicAccentId>(() => readStoredAccent());
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: "welcome_trucker",
       role: "assistant",
-      text: "أهلاً بك في **المساعد الذكي لمنصة تراكر أُو إس (Trucker OS)** للشحن والنقل عبر اليمن والخليج. اسألني عن حجز الشاحنات، النقل المبرد، التخليص الجمركي، أو الضمان المالي المرحلي.",
+      text: "أهلاً بك في **المساعد الذكي والمعلم التفاعلي لمنصة Trucker OS** للشحن والنقل والجمارك عبر اليمن والخليج. كيف نبدأ معاً اليوم؟",
+      subagent: "teacher_ai",
+      subagentLabelAr: "المعلم الذكي",
+      subagentLabelEn: "Teacher AI",
       followUpChips: STARTER_CHIPS,
     },
   ]);
@@ -329,36 +303,72 @@ export function TruckerAiConciergeWidget() {
   const backendTtsUnavailableRef = useRef(false);
   const sessionRef = useRef(0);
 
+  // Deduplication guarantee: yield completely whenever AiVoiceConciergeHub is mounted!
   useEffect(() => {
-    if (typeof document !== "undefined") {
-      const docLang = document.documentElement.lang?.toLowerCase() || "";
-      if (docLang.startsWith("en")) setUiLang("en");
-    }
-  }, []);
+    const syncPresence = () => {
+      const mounted =
+        Boolean(window.__TRUCKER_PRIMARY_AI_MOUNTED__) ||
+        document.documentElement.dataset.truckerPrimaryAi === "1" ||
+        Boolean(document.querySelector('[data-trucker-primary-ai="1"]'));
+      setPrimaryHubActive(mounted);
+      if (mounted) setOpen(false);
+    };
+    syncPresence();
+    window.addEventListener("trucker:ai-presence", syncPresence);
+    const observer = new MutationObserver(syncPresence);
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-trucker-primary-ai"],
+      childList: true,
+      subtree: true,
+    });
+    return () => {
+      window.removeEventListener("trucker:ai-presence", syncPresence);
+      observer.disconnect();
+    };
+  }, [pathname]);
 
-  useEffect(() => {
+  const refreshContextEnvelope = useCallback(async () => {
+    if (primaryHubActive) return;
     try {
-      window.localStorage.setItem(ACCENT_STORAGE_KEY, selectedAccent);
+      const params = new URLSearchParams({ route: pathname, lang: uiLang, accent: selectedAccent });
+      const res = await fetch(`/api/ai/context?${params.toString()}`, { cache: "no-store", credentials: "include" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        contextEnvelope?: ContextEnvelope;
+        followUpChips?: FollowUpChip[];
+        actionChips?: ActionChip[];
+      };
+      if (data.contextEnvelope) {
+        setContextEnvelope(data.contextEnvelope);
+        if (Array.isArray(data.followUpChips) && data.followUpChips.length > 0) {
+          setMessages((prev) => {
+            if (!prev.length) return prev;
+            const last = prev[prev.length - 1];
+            if (last.role !== "assistant") return prev;
+            return [
+              ...prev.slice(0, -1),
+              {
+                ...last,
+                followUpChips: data.followUpChips!.slice(0, 3),
+                actionChips: data.actionChips?.slice(0, 3) ?? last.actionChips,
+              },
+            ];
+          });
+        }
+      }
     } catch {
       // ignore
     }
-    setMessages((prev) =>
-      prev.some((m) => m.voiceAudioDataUrl)
-        ? prev.map((m) => (m.voiceAudioDataUrl ? { ...m, voiceAudioDataUrl: undefined } : m))
-        : prev
-    );
-  }, [selectedAccent]);
+  }, [pathname, uiLang, selectedAccent, primaryHubActive]);
 
   useEffect(() => {
-    if (!isSpeechSupported()) return;
-    const synth = window.speechSynthesis;
-    synth.getVoices();
-    const warmup = () => synth.getVoices();
-    synth.addEventListener?.("voiceschanged", warmup);
-    return () => {
-      synth.removeEventListener?.("voiceschanged", warmup);
-    };
-  }, []);
+    void refreshContextEnvelope();
+  }, [refreshContextEnvelope]);
+
+  useEffect(() => {
+    try { window.localStorage.setItem(ACCENT_STORAGE_KEY, selectedAccent); } catch { /* ignore */ }
+  }, [selectedAccent]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -372,21 +382,17 @@ export function TruckerAiConciergeWidget() {
     };
   }, []);
 
+  if (primaryHubActive) return null;
+
   const stopSpeech = () => {
     sessionRef.current += 1;
-    if (activeAudioRef.current) {
-      activeAudioRef.current.pause();
-      activeAudioRef.current = null;
-    }
+    if (activeAudioRef.current) { activeAudioRef.current.pause(); activeAudioRef.current = null; }
     if (isSpeechSupported()) window.speechSynthesis.cancel();
     setSpeakingId(null);
   };
 
   const speakBrowser = async (msgId: string, text: string): Promise<boolean> => {
-    if (!isSpeechSupported()) {
-      setVoiceUnavailable(true);
-      return false;
-    }
+    if (!isSpeechSupported()) { setVoiceUnavailable(true); return false; }
     const segs = splitSpeechSegments(text, isAr ? "ar" : "en");
     if (!segs.length) return false;
     const sid = ++sessionRef.current;
@@ -396,47 +402,18 @@ export function TruckerAiConciergeWidget() {
     if (sessionRef.current !== sid) return false;
     synth.cancel();
     setSpeakingId(msgId);
-    setNotice(null);
-
     const profile = ACCENT_PROFILES[selectedAccent];
     const run = (idx: number) => {
       if (sessionRef.current !== sid) return;
-      if (idx >= segs.length) {
-        setSpeakingId(null);
-        return;
-      }
+      if (idx >= segs.length) { setSpeakingId(null); return; }
       const seg = segs[idx];
       const u = new SpeechSynthesisUtterance(seg.text);
       const voice = pickVoice(voices, seg.lang);
-      if (seg.lang === "ar") {
-        u.lang = voice?.lang || profile.locale;
-        u.rate = profile.rate;
-        u.pitch = profile.pitch;
-      } else {
-        u.lang = voice?.lang || "en-US";
-        u.rate = 1.0;
-        u.pitch = 1.0;
-      }
+      if (seg.lang === "ar") { u.lang = voice?.lang || profile.locale; u.rate = profile.rate; u.pitch = profile.pitch; }
+      else { u.lang = voice?.lang || "en-US"; u.rate = 1.0; u.pitch = 1.0; }
       if (voice) u.voice = voice;
-      u.onend = () => {
-        if (sessionRef.current !== sid) return;
-        if (idx + 1 < segs.length) run(idx + 1);
-        else setSpeakingId(null);
-      };
-      u.onerror = (ev) => {
-        if (sessionRef.current !== sid) return;
-        setSpeakingId(null);
-        if (ev.error === "canceled" || ev.error === "interrupted") return;
-        setNotice(
-          ev.error === "not-allowed"
-            ? isAr
-              ? "منع المتصفح التشغيل التلقائي. اضغط «استماع» مجدداً."
-              : "Autoplay blocked. Click Listen again to play."
-            : isAr
-            ? "تعذر تشغيل الصوت حالياً. يمكنك المتابعة نصياً."
-            : "Voice playback could not start right now."
-        );
-      };
+      u.onend = () => { if (sessionRef.current === sid) { if (idx + 1 < segs.length) run(idx + 1); else setSpeakingId(null); } };
+      u.onerror = () => { if (sessionRef.current === sid) setSpeakingId(null); };
       synth.speak(u);
     };
     run(0);
@@ -444,13 +421,9 @@ export function TruckerAiConciergeWidget() {
   };
 
   const handleSpeak = async (msg: ChatMessage) => {
-    if (speakingId === msg.id) {
-      stopSpeech();
-      return;
-    }
+    if (speakingId === msg.id) { stopSpeech(); return; }
     stopSpeech();
     setNotice(null);
-
     const playUrl = (url: string) => {
       const a = new Audio(url);
       activeAudioRef.current = a;
@@ -459,12 +432,7 @@ export function TruckerAiConciergeWidget() {
       a.onerror = () => setSpeakingId(null);
       void a.play().catch(() => setSpeakingId(null));
     };
-
-    if (msg.voiceAudioDataUrl) {
-      playUrl(msg.voiceAudioDataUrl);
-      return;
-    }
-
+    if (msg.voiceAudioDataUrl && msg.voiceAudioAccent === selectedAccent) { playUrl(msg.voiceAudioDataUrl); return; }
     if (!backendTtsUnavailableRef.current) {
       const profile = ACCENT_PROFILES[selectedAccent];
       setLoadingTtsId(msg.id);
@@ -479,24 +447,15 @@ export function TruckerAiConciergeWidget() {
             ...(profile.isYemeni ? { locale: "ar-YE" } : {}),
           }),
         });
-        if (res.status === 404 || res.status === 501 || res.status === 503) {
-          backendTtsUnavailableRef.current = true;
-        }
+        if (res.status === 404 || res.status === 501 || res.status === 503) backendTtsUnavailableRef.current = true;
         const data = (await res.json().catch(() => ({}))) as { audioDataUrl?: string };
         if (res.ok && data.audioDataUrl) {
-          setMessages((prev) =>
-            prev.map((m) => (m.id === msg.id ? { ...m, voiceAudioDataUrl: data.audioDataUrl } : m))
-          );
+          setMessages((prev) => prev.map((m) => (m.id === msg.id ? { ...m, voiceAudioDataUrl: data.audioDataUrl, voiceAudioAccent: selectedAccent } : m)));
           playUrl(data.audioDataUrl);
           return;
         }
-      } catch {
-        // fallback to browser speechSynthesis
-      } finally {
-        setLoadingTtsId(null);
-      }
+      } catch { /* fallback */ } finally { setLoadingTtsId(null); }
     }
-
     const ok = await speakBrowser(msg.id, msg.text);
     if (!ok) setVoiceUnavailable(true);
   };
@@ -504,70 +463,61 @@ export function TruckerAiConciergeWidget() {
   const handleAttach = (files: FileList | null) => {
     if (!files?.length) return;
     setNotice(null);
-    Array.from(files)
-      .slice(0, Math.max(0, 2 - attachments.length))
-      .forEach((file) => {
-        if (!ALLOWED_MIMES.has(file.type)) {
-          setNotice(
-            isAr
-              ? "يُسمح فقط بملفات الصور (JPG/PNG/WebP) أو PDF."
-              : "Only JPG, PNG, WebP images or PDF files are supported."
-          );
-          return;
-        }
-        if (file.size > MAX_ATTACHMENT_BYTES) {
-          setNotice(
-            isAr
-              ? `الملف "${file.name}" يتجاوز الحد المسموح (5 ميجابايت).`
-              : `File "${file.name}" exceeds the 5MB limit.`
-          );
-          return;
-        }
-        const reader = new FileReader();
-        reader.onload = () => {
-          const dataUrl = typeof reader.result === "string" ? reader.result : "";
-          if (!dataUrl) return;
-          setAttachments((prev) =>
-            [...prev, { id: `att_${Date.now()}_${Math.random()}`, name: file.name, mimeType: file.type, dataUrl }].slice(0, 2)
-          );
-        };
-        reader.readAsDataURL(file);
-      });
+    Array.from(files).slice(0, Math.max(0, 2 - attachments.length)).forEach((file) => {
+      if (!ALLOWED_MIMES.has(file.type)) { setNotice(isAr ? "يُسمح فقط بالصور أو PDF." : "Only images or PDF files supported."); return; }
+      if (file.size > MAX_ATTACHMENT_BYTES) { setNotice(isAr ? `الملف "${file.name}" يتجاوز 5 ميجابايت.` : `File "${file.name}" exceeds 5MB.`); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!dataUrl) return;
+        setAttachments((prev) => [...prev, { id: nextClientId("att"), name: file.name, mimeType: file.type, dataUrl }].slice(0, 2));
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
-  const handleSend = async (overrideText?: string, accentOverride?: ArabicAccentId) => {
+  const handleActionChip = (chip: ActionChip) => {
+    if (chip.kind === "open_screen" && chip.targetRoute) {
+      router.push(chip.targetRoute);
+      setNotice(isAr ? `تم فتح: ${chip.labelAr}` : `Opened: ${chip.labelEn}`);
+      return;
+    }
+    const prompt = isAr ? chip.promptAr || chip.labelAr : chip.promptEn || chip.labelEn;
+    void handleSend(prompt, undefined, chip.kind === "next_step" ? "teacher_ai" : undefined);
+  };
+
+  const handleSend = async (overrideText?: string, accentOverride?: ArabicAccentId, subagentOverride?: string) => {
     const query = (overrideText ?? input).trim();
     const pendingAtts = [...attachments];
     if (!query && pendingAtts.length === 0) return;
     if (isSending) return;
-
     const effectiveAccent = accentOverride ?? selectedAccent;
     if (accentOverride && accentOverride !== selectedAccent) setSelectedAccent(accentOverride);
-
     setNotice(null);
     setInput("");
     setAttachments([]);
-
     const userMsg: ChatMessage = {
-      id: `u_${Date.now()}`,
+      id: nextClientId("u"),
       role: "user",
-      text: query || (isAr ? "تحليل مستند الشحنة المرفق." : "Analyze attached freight document."),
+      text: query || (isAr ? "تحليل المستند المرفق." : "Analyze attached document."),
       attachments: pendingAtts.map((a) => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })),
     };
-
     const historyPayload = messages.slice(-12).map((m) => ({ role: m.role, text: m.text }));
     setMessages((prev) => [...prev, userMsg]);
     setIsSending(true);
-
     try {
       const profile = ACCENT_PROFILES[effectiveAccent];
       const res = await fetch("/api/ai/concierge-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        credentials: "include",
         body: JSON.stringify({
           message: query,
           uiLang,
           voiceAccent: effectiveAccent,
+          activeRoute: pathname,
+          teacherMode: teacherMode || subagentOverride === "teacher_ai",
+          subagent: subagentOverride,
           ...(profile.isYemeni ? { accentLocale: profile.locale, slangHint: profile.slangHint } : {}),
           history: historyPayload,
           attachments: pendingAtts.map((a) => ({ name: a.name, mimeType: a.mimeType, dataUrl: a.dataUrl })),
@@ -575,168 +525,154 @@ export function TruckerAiConciergeWidget() {
       });
       const data = (await res.json().catch(() => ({}))) as {
         reply?: string;
+        subagent?: string;
+        subagentLabelAr?: string;
+        subagentLabelEn?: string;
         followUpChips?: FollowUpChip[];
+        actionChips?: ActionChip[];
+        executionTrace?: ExecutionTrace;
+        contextEnvelope?: ContextEnvelope;
       };
-      const assistantMsg: ChatMessage = {
-        id: `a_${Date.now()}`,
-        role: "assistant",
-        text:
-          data.reply ||
-          (isAr
-            ? "عذراً، لم أتمكن من صياغة الرد الآن. حاول مجدداً."
-            : "Sorry, I couldn't generate a reply right now. Please try again."),
-        followUpChips:
-          Array.isArray(data.followUpChips) && data.followUpChips.length > 0
-            ? data.followUpChips.slice(0, 3)
-            : STARTER_CHIPS,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+      if (data.contextEnvelope) setContextEnvelope(data.contextEnvelope);
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: nextClientId("a"),
+          role: "assistant",
+          text: data.reply || (isAr ? "عذراً، لم أتمكن من صياغة الرد الآن." : "Sorry, I couldn't generate a reply right now."),
+          subagent: data.subagent,
+          subagentLabelAr: data.subagentLabelAr,
+          subagentLabelEn: data.subagentLabelEn,
+          followUpChips: Array.isArray(data.followUpChips) && data.followUpChips.length > 0 ? data.followUpChips.slice(0, 3) : STARTER_CHIPS,
+          actionChips: Array.isArray(data.actionChips) ? data.actionChips.slice(0, 3) : undefined,
+          executionTrace: data.executionTrace,
+        },
+      ]);
     } catch {
-      setNotice(
-        isAr
-          ? "تعذر الاتصال بالمساعد حالياً. تحقق من الشبكة وحاول مجدداً."
-          : "Unable to reach the assistant right now. Please try again."
-      );
+      setNotice(isAr ? "تعذر الاتصال بالمساعد حالياً." : "Unable to reach the assistant right now.");
     } finally {
       setIsSending(false);
     }
   };
 
+  const liveBadgeText = contextEnvelope
+    ? isAr ? contextEnvelope.badgeAr : contextEnvelope.badgeEn
+    : isAr ? "زائر · Trucker OS · الرئيسية" : "Visitor · Trucker OS · Home";
+
   return (
-    <div className="print:hidden fixed bottom-5 start-5 z-[60]" dir={isAr ? "rtl" : "ltr"}>
+    <div data-testid="trucker-unified-ai-widget" className="print:hidden fixed bottom-5 start-5 z-[60]" dir={isAr ? "rtl" : "ltr"}>
       {!open ? (
         <button
           type="button"
           onClick={() => setOpen(true)}
-          aria-label={isAr ? "فتح المساعد الذكي لتراكر أُو إس" : "Open Trucker OS AI Concierge"}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-xl border border-amber-300/60 transition-all"
+          aria-label={isAr ? "فتح المساعد الذكي والمعلم لـ Trucker OS" : "Open Trucker OS Unified AI & Teacher"}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-full bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shadow-xl border border-amber-400/40 transition-all"
         >
-          <Truck className="w-4 h-4" />
-          <span>{isAr ? "المساعد الذكي · تراكر" : "Trucker OS AI"}</span>
+          <Sparkles className="w-4 h-4" />
+          <span>{isAr ? "المساعد الذكي · المعلم" : "AI Assistant · Teacher"}</span>
         </button>
       ) : (
-        <div className="w-[min(92vw,390px)] h-[min(78vh,580px)] rounded-2xl bg-slate-950 text-slate-100 border border-slate-800 shadow-2xl flex flex-col overflow-hidden">
-          {/* Header */}
-          <div className="px-3.5 py-3 border-b border-slate-800 bg-slate-900 flex items-center justify-between gap-2 shrink-0">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <Truck className="w-4 h-4 text-amber-400 shrink-0" />
-                <h2 className="text-xs font-bold truncate">
-                  {isAr ? "المساعد الذكي · Trucker OS" : "Trucker OS AI Concierge"}
-                </h2>
+        <div className="w-[min(92vw,410px)] h-[min(80vh,610px)] rounded-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden text-slate-900 dark:text-slate-100">
+          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <MessageSquare className="w-4 h-4 text-amber-600 shrink-0" />
+                <h2 className="text-xs font-bold truncate">{isAr ? "المساعد الذكي · Trucker OS" : "Trucker OS Unified AI"}</h2>
               </div>
-              <p className="text-[10px] text-slate-400 truncate">
-                {isAr ? "الشحن · الجمارك · صوت يمني" : "Freight · Customs · Yemeni Voice"}
-              </p>
+              <div className="flex items-center gap-1 shrink-0">
+                <select
+                  value={selectedAccent}
+                  onChange={(e) => setSelectedAccent(e.target.value as ArabicAccentId)}
+                  aria-label={isAr ? "اللهجة الصوتية" : "Voice accent"}
+                  className="max-w-[106px] truncate px-1.5 py-1 text-[10px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md"
+                >
+                  {ACCENT_ORDER.map((id) => (
+                    <option key={id} value={id}>{isAr ? ACCENT_PROFILES[id].shortAr : ACCENT_PROFILES[id].shortEn}</option>
+                  ))}
+                </select>
+                <button type="button" onClick={() => setUiLang((l) => (l === "ar" ? "en" : "ar"))} className="px-2 py-1 text-[10px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800">
+                  {isAr ? "EN" : "عربي"}
+                </button>
+                <button type="button" onClick={() => { stopSpeech(); setOpen(false); }} aria-label={isAr ? "إغلاق" : "Close"} className="p-1 rounded-md text-slate-500">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
-              <select
-                value={selectedAccent}
-                onChange={(e) => setSelectedAccent(e.target.value as ArabicAccentId)}
-                aria-label={isAr ? "اللهجة الصوتية" : "Voice accent"}
-                className="max-w-[106px] truncate px-1.5 py-1 text-[10px] font-medium bg-slate-800 border border-slate-700 text-slate-100 rounded-md"
-              >
-                {ACCENT_ORDER.map((id) => (
-                  <option key={id} value={id}>
-                    {isAr ? ACCENT_PROFILES[id].shortAr : ACCENT_PROFILES[id].shortEn}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => setUiLang((l) => (l === "ar" ? "en" : "ar"))}
-                className="px-2 py-1 text-[10px] font-semibold rounded-md border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
-              >
-                {isAr ? "EN" : "عربي"}
-              </button>
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800 text-[10px] font-semibold text-amber-800 dark:text-amber-200 truncate">
+                <ShieldCheck className="w-3 h-3 shrink-0" />
+                <span className="truncate">{liveBadgeText}</span>
+              </span>
               <button
                 type="button"
                 onClick={() => {
-                  stopSpeech();
-                  setOpen(false);
+                  const next = !teacherMode;
+                  setTeacherMode(next);
+                  if (next) void handleSend(isAr ? "علّمني خطوة بخطوة تشغيل الشحن والممرات والجمارك على Trucker OS." : "Teach me step by step how to run freight, corridors, and customs on Trucker OS.", undefined, "teacher_ai");
                 }}
-                aria-label={isAr ? "إغلاق" : "Close"}
-                className="p-1 rounded-md text-slate-400 hover:text-white"
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border shrink-0 ${teacherMode ? "bg-amber-500 text-slate-950 border-amber-500" : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 border-amber-300"}`}
               >
-                <X className="w-4 h-4" />
+                <GraduationCap className="w-3 h-3" />
+                <span>{isAr ? "المعلم الذكي" : "Teacher AI"}</span>
               </button>
             </div>
           </div>
 
-          {/* Messages */}
           <div className="flex-1 overflow-y-auto p-3.5 space-y-3 text-xs">
             {messages.map((msg) => {
               const isUser = msg.role === "user";
               const isLatest = msg.id === messages[messages.length - 1]?.id;
               return (
                 <div key={msg.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"}`}>
-                  <div
-                    className={`max-w-[90%] rounded-xl px-3.5 py-2.5 ${
-                      isUser
-                        ? "bg-amber-500 text-slate-950 font-medium"
-                        : "bg-slate-900 text-slate-100 border border-slate-800"
-                    }`}
-                  >
+                  <div className={`max-w-[92%] rounded-xl px-3.5 py-2.5 ${isUser ? "bg-amber-600 text-white" : "bg-slate-100 dark:bg-slate-800/80 text-slate-900 dark:text-slate-100 border border-slate-200/80 dark:border-slate-700/80"}`}>
                     {!isUser && (
-                      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-800 text-[10px] text-slate-400">
-                        <span className="font-semibold text-amber-400">Trucker OS AI</span>
-                        <button
-                          type="button"
-                          onClick={() => void handleSpeak(msg)}
-                          disabled={loadingTtsId === msg.id || voiceUnavailable}
-                          className="inline-flex items-center gap-1 hover:text-amber-300 disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          {loadingTtsId === msg.id ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : voiceUnavailable ? (
-                            <VolumeX className="w-3 h-3" />
-                          ) : speakingId === msg.id ? (
-                            <Square className="w-2.5 h-2.5 fill-current" />
-                          ) : (
-                            <Volume2 className="w-3 h-3" />
-                          )}
-                          <span>
-                            {voiceUnavailable
-                              ? isAr
-                                ? "الصوت غير متاح"
-                                : "Voice unavailable"
-                              : speakingId === msg.id
-                              ? isAr
-                                ? "إيقاف"
-                                : "Stop"
-                              : isAr
-                              ? "استماع"
-                              : "Listen"}
-                          </span>
+                      <div className="flex items-center justify-between gap-2 pb-1.5 mb-1.5 border-b border-slate-200/70 dark:border-slate-700/70 text-[10px] text-slate-500">
+                        <span className="font-semibold text-amber-700 dark:text-amber-400 inline-flex items-center gap-1">
+                          {msg.subagent === "teacher_ai" && <GraduationCap className="w-3 h-3" />}
+                          <span>{isAr ? msg.subagentLabelAr || "المساعد الذكي" : msg.subagentLabelEn || "Trucker OS AI"}</span>
+                        </span>
+                        <button type="button" onClick={() => void handleSpeak(msg)} disabled={loadingTtsId === msg.id || voiceUnavailable} className="inline-flex items-center gap-1 hover:text-amber-700 disabled:opacity-50">
+                          {loadingTtsId === msg.id ? <Loader2 className="w-3 h-3 animate-spin" /> : voiceUnavailable ? <VolumeX className="w-3 h-3" /> : speakingId === msg.id ? <Square className="w-2.5 h-2.5 fill-current" /> : <Volume2 className="w-3 h-3" />}
+                          <span>{voiceUnavailable ? (isAr ? "الصوت غير متاح" : "Voice unavailable") : speakingId === msg.id ? (isAr ? "إيقاف" : "Stop") : (isAr ? "استماع" : "Listen")}</span>
                         </button>
                       </div>
                     )}
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 mb-2">
-                        {msg.attachments.map((a, i) => (
-                          <span key={i} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-black/20 text-[10px]">
-                            <FileText className="w-3 h-3" />
-                            <span className="truncate max-w-[120px]">{a.name}</span>
-                          </span>
-                        ))}
+                    <div dir="auto" style={{ unicodeBidi: "plaintext" }}>{renderFormatted(msg.text)}</div>
+                    {!isUser && msg.executionTrace && (
+                      <div className="mt-2 pt-1.5 border-t border-slate-200/70 dark:border-slate-700/70">
+                        <button type="button" onClick={() => setExpandedTraces((p) => ({ ...p, [msg.id]: !p[msg.id] }))} className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400 hover:underline">
+                          {expandedTraces[msg.id] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                          <Cpu className="w-3 h-3" />
+                          <span>{isAr ? "تتبع الاستدلال والتنفيذ" : "Reasoning / Execution Trace"}</span>
+                        </button>
+                        {expandedTraces[msg.id] && (
+                          <div className="mt-1.5 p-2 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-[10px] font-mono space-y-0.5 text-slate-600 dark:text-slate-300">
+                            <div>Intent: {msg.executionTrace.intent}</div>
+                            <div>Subagent: {isAr ? msg.executionTrace.subagentLabelAr : msg.executionTrace.subagentLabelEn}</div>
+                            <div>Target: {msg.executionTrace.targetRouteOrModal}</div>
+                            <div>Safety: {msg.executionTrace.safetyTier}</div>
+                            <div>Identity: {msg.executionTrace.identityScope}</div>
+                            <div>Workspace: {msg.executionTrace.workspaceScope}</div>
+                          </div>
+                        )}
                       </div>
                     )}
-                    <div dir="auto" style={{ unicodeBidi: "plaintext" }}>
-                      {renderFormatted(msg.text)}
-                    </div>
                   </div>
+                  {!isUser && !isSending && isLatest && msg.actionChips && msg.actionChips.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[94%]">
+                      {msg.actionChips.slice(0, 3).map((ac) => (
+                        <button key={ac.id} type="button" onClick={() => handleActionChip(ac)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-900 dark:bg-amber-600 text-white hover:bg-amber-700">
+                          <Compass className="w-3 h-3" />
+                          <span>{isAr ? ac.labelAr : ac.labelEn}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                   {!isUser && !isSending && isLatest && msg.followUpChips && msg.followUpChips.length > 0 && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[92%]">
+                    <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[94%]">
                       {msg.followUpChips.slice(0, 3).map((ch, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() =>
-                            void handleSend(isAr ? ch.promptAr : ch.promptEn, ch.accentSwitch)
-                          }
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-medium bg-amber-500/15 text-amber-200 border border-amber-500/40 hover:bg-amber-500/25 transition-colors"
-                        >
-                          <Sparkles className="w-2.5 h-2.5 opacity-80" />
+                        <button key={idx} type="button" onClick={() => void handleSend(isAr ? ch.promptAr : ch.promptEn, ch.accentSwitch, ch.subagent)} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-200 border border-amber-200 dark:border-amber-800 hover:bg-amber-100">
+                          <Sparkles className="w-2.5 h-2.5 opacity-75" />
                           <span>{isAr ? ch.labelAr : ch.labelEn}</span>
                         </button>
                       ))}
@@ -746,12 +682,12 @@ export function TruckerAiConciergeWidget() {
               );
             })}
             {isSending && (
-              <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-[11px] text-slate-300">
-                <Sparkles className="w-3 h-3 text-amber-400 animate-pulse" />
+              <div className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] text-slate-600 dark:text-slate-300">
+                <Sparkles className="w-3 h-3 text-amber-600 animate-pulse" />
                 <span className="inline-flex gap-1" aria-hidden="true">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" style={{ animationDelay: "0ms" }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" style={{ animationDelay: "150ms" }} />
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-bounce" style={{ animationDelay: "300ms" }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-bounce" style={{ animationDelay: "0ms" }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-bounce" style={{ animationDelay: "150ms" }} />
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-600 animate-bounce" style={{ animationDelay: "300ms" }} />
                 </span>
                 <span>{isAr ? "يفكّر ويكتب الرد..." : "Thinking..."}</span>
               </div>
@@ -760,81 +696,45 @@ export function TruckerAiConciergeWidget() {
           </div>
 
           {notice && (
-            <div className="mx-3 mb-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300 flex items-center justify-between gap-2">
+            <div className="mx-3 mb-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 border border-slate-200 text-[11px] flex items-center justify-between gap-2">
               <span>{notice}</span>
-              <button type="button" onClick={() => setNotice(null)}>
-                <X className="w-3 h-3" />
-              </button>
+              <button type="button" onClick={() => setNotice(null)}><X className="w-3 h-3" /></button>
             </div>
           )}
 
           {attachments.length > 0 && (
-            <div className="px-3 py-1.5 border-t border-slate-800 flex flex-wrap gap-1.5 bg-slate-900">
+            <div className="px-3 py-1.5 border-t border-slate-200 flex flex-wrap gap-1.5 bg-slate-50 dark:bg-slate-900">
               {attachments.map((att) => (
-                <span key={att.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px]">
-                  <FileText className="w-3 h-3 text-amber-400" />
+                <span key={att.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">
+                  <FileText className="w-3 h-3 text-amber-600" />
                   <span className="truncate max-w-[110px]">{att.name}</span>
-                  <button type="button" onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}>
-                    <X className="w-3 h-3" />
-                  </button>
+                  <button type="button" onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}><X className="w-3 h-3" /></button>
                 </span>
               ))}
             </div>
           )}
 
-          {/* Composer + Disclaimer */}
-          <div className="p-2.5 border-t border-slate-800 bg-slate-900 space-y-1.5 shrink-0">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/jpeg,image/png,image/webp,application/pdf"
-              className="hidden"
-              onChange={(e) => {
-                handleAttach(e.target.files);
-                e.target.value = "";
-              }}
-            />
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSend();
-              }}
-              className="flex items-end gap-1.5"
-            >
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                title={isAr ? "إرفاق صورة أو PDF (حتى 5 ميجا)" : "Attach image or PDF (max 5MB)"}
-                className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
-              >
+          <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shrink-0">
+            <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple className="hidden" onChange={(e) => { handleAttach(e.target.files); e.target.value = ""; }} />
+            <div className="flex items-center gap-1.5">
+              <button type="button" onClick={() => fileInputRef.current?.click()} aria-label={isAr ? "إرفاق ملف" : "Attach file"} className="p-2 rounded-lg border border-slate-200 dark:border-slate-700">
                 <Paperclip className="w-4 h-4" />
               </button>
-              <textarea
-                rows={1}
+              <input
+                type="text"
                 dir="auto"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void handleSend();
-                  }
-                }}
-                placeholder={isAr ? "اسأل عن الشحن، التبريد، الجمارك..." : "Ask about loads, reefer, customs..."}
-                className="flex-1 resize-none px-3 py-2 text-xs rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void handleSend(); } }}
+                placeholder={isAr ? "اسأل المساعد الذكي أو المعلم التفاعلي..." : "Ask Trucker OS AI or Teacher..."}
+                className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500"
               />
-              <button
-                type="submit"
-                disabled={isSending || (!input.trim() && attachments.length === 0)}
-                className="p-2 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 shrink-0"
-              >
+              <button type="button" disabled={isSending || (!input.trim() && attachments.length === 0)} onClick={() => void handleSend()} aria-label={isAr ? "إرسال" : "Send"} className="p-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white">
                 <Send className="w-4 h-4" />
               </button>
-            </form>
-            <p className="text-[10px] text-slate-500 text-center leading-tight">
-              {isAr
-                ? "إرشاد تشغيلي فقط — تُؤكّد الأسعار والجمارك ومواعيد العبور مع الناقل المرخّص."
-                : "Informational dispatch guidance only — confirm rates, customs rules & SLAs with licensed carriers."}
+            </div>
+            <p className="text-[9.5px] text-center text-slate-400">
+              {isAr ? "إرشاد تشغيلي ولوجستي · تحرير الضمان يتطلب تأكيدك الصريح" : "Operational logistics guidance · Escrow releases require explicit confirmation"}
             </p>
           </div>
         </div>
