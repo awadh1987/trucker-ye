@@ -41,6 +41,7 @@ from apps.api_python.models import (
     Tenant,
     TenantDbConfig,
     get_async_session,
+    seed_accounting_defaults,
 )
 
 PRIMARY_ROOT_DOMAIN = "trucker-ye.online"
@@ -313,14 +314,23 @@ async def bootstrap_tenant_engine_schema(target_engine: AsyncEngine) -> list[str
             res = await conn.execute(
                 text("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name ASC")
             )
-            return [row[0] for row in res.fetchall()]
-        res = await conn.execute(
-            text(
-                "SELECT table_name FROM information_schema.tables "
-                "WHERE table_schema = 'public' ORDER BY table_name ASC"
+            tables = [row[0] for row in res.fetchall()]
+        else:
+            res = await conn.execute(
+                text(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = 'public' ORDER BY table_name ASC"
+                )
             )
-        )
-        return [row[0] for row in res.fetchall()]
+            tables = [row[0] for row in res.fetchall()]
+
+    # Seed canonical US GAAP Chart of Accounts, FX snapshots, and open fiscal periods into isolated tenant DB
+    tenant_sf = async_sessionmaker(bind=target_engine, class_=AsyncSession, expire_on_commit=False)
+    async with tenant_sf() as seed_session:
+        await seed_accounting_defaults(seed_session)
+        await seed_session.commit()
+
+    return tables
 
 
 async def provision_isolated_postgres_db(slug: str) -> dict[str, Any]:

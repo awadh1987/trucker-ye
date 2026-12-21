@@ -17,7 +17,7 @@ import enum
 import os
 import uuid
 from collections.abc import AsyncGenerator
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -26,6 +26,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Enum as SAEnum,
     ForeignKey,
@@ -269,6 +270,14 @@ class JournalStatus(str, enum.Enum):
 
     POSTED = "POSTED"
     REVERSED = "REVERSED"
+
+
+class PeriodStatus(str, enum.Enum):
+    """Accounting period lifecycle status for financial closing & lock controls."""
+
+    OPEN = "OPEN"
+    SOFT_CLOSED = "SOFT_CLOSED"
+    LOCKED = "LOCKED"
 
 
 class UomType(str, enum.Enum):
@@ -1089,6 +1098,73 @@ class GlAccount(Base, TimestampMixin):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
+class FiscalYear(Base, TimestampMixin):
+    """Fiscal year container governing accounting periods and year-end closing."""
+
+    __tablename__ = "fiscal_years"
+    __table_args__ = (
+        CheckConstraint("end_date >= start_date", name="ck_fiscal_year_date_order"),
+        UniqueConstraint("tenant_id", "code", name="uq_fiscal_years_tenant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    code: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[PeriodStatus] = mapped_column(
+        SAEnum(PeriodStatus, name="period_status_enum"),
+        default=PeriodStatus.OPEN,
+        nullable=False,
+    )
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    closed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    periods: Mapped[list[AccountingPeriod]] = relationship(
+        back_populates="fiscal_year", cascade="all, delete-orphan"
+    )
+
+
+class AccountingPeriod(Base, TimestampMixin):
+    """Monthly/custom accounting period enforcing open/soft-closed/locked posting controls."""
+
+    __tablename__ = "accounting_periods"
+    __table_args__ = (
+        CheckConstraint("end_date >= start_date", name="ck_accounting_period_date_order"),
+        CheckConstraint("period_number >= 1 AND period_number <= 13", name="ck_accounting_period_number"),
+        UniqueConstraint("fiscal_year_id", "period_number", name="uq_accounting_periods_fy_num"),
+        Index("ix_accounting_periods_tenant_dates", "tenant_id", "start_date", "end_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    fiscal_year_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fiscal_years.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    period_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    name: Mapped[str] = mapped_column(String(48), nullable=False)
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[PeriodStatus] = mapped_column(
+        SAEnum(PeriodStatus, name="period_status_enum"),
+        default=PeriodStatus.OPEN,
+        nullable=False,
+        index=True,
+    )
+    locked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    locked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+    fiscal_year: Mapped[FiscalYear] = relationship(back_populates="periods")
+
+
 class JournalEntry(Base):
     """Immutable US GAAP double-entry journal header with DB-enforced balance invariant."""
 
@@ -1106,6 +1182,15 @@ class JournalEntry(Base):
     idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
     reference_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     reference_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    accounting_period_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounting_periods.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    entry_date: Mapped[date] = mapped_column(
+        Date, default=lambda: datetime.now(timezone.utc).date(), nullable=False, index=True
+    )
+    reversed_by_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
     description_en: Mapped[str] = mapped_column(String(320), nullable=False)
     description_ar: Mapped[str] = mapped_column(String(320), nullable=False)
     status: Mapped[JournalStatus] = mapped_column(
@@ -1505,21 +1590,101 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("1000", "Operating Cash — USD Treasury", "النقد التشغيلي - الخزينة بالدولار", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1010", "Escrow Trust Cash Account", "حساب أمانة الضمان المالي", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1100", "Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون", AccountCategory.ASSET, NormalBalance.DEBIT),
-    ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة", AccountCategory.ASSET, NormalBalance.DEBIT),
-    ("1200", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("2000", "Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2100", "Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين", AccountCategory.LIABILITY, NormalBalance.CREDIT),
+    ("2150", "Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2200", "VAT & Customs Clearing Payable", "ضريبة القيمة المضافة والتخليص الجمركي", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("3000", "Owner Equity & Retained Earnings", "حقوق الملكية والأرباح المبقاة", AccountCategory.EQUITY, NormalBalance.CREDIT),
-    ("4000", "Marketplace Freight Commission Revenue", "إيرادات عمولة سوق الشحن", AccountCategory.REVENUE, NormalBalance.CREDIT),
-    ("4010", "QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%", AccountCategory.REVENUE, NormalBalance.CREDIT),
-    ("4020", "Direct Truck Rental Platform Revenue", "إيرادات منصة تأجير الشاحنات المباشر", AccountCategory.REVENUE, NormalBalance.CREDIT),
-    ("4030", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4010", "Managed Brokerage Gross Revenue", "إيرادات الوساطة المدارة الإجمالية", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4020", "Marketplace Freight Commission Revenue", "إيرادات عمولة سوق الشحن", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4025", "Direct Truck Rental Platform Revenue", "إيرادات منصة تأجير الشاحنات المباشر", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4030", "QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4035", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4040", "SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء", AccountCategory.REVENUE, NormalBalance.CREDIT),
-    ("5000", "Carrier Linehaul Settlement Expense", "تكلفة نقل الناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5010", "Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5100", "FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("6100", "Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات", AccountCategory.EXPENSE, NormalBalance.DEBIT),
 ]
+
+
+async def seed_accounting_defaults(
+    session: AsyncSession,
+    *,
+    fiscal_year_num: int | None = None,
+) -> None:
+    """Idempotently seed canonical US GAAP COA, baseline FX snapshots, and open fiscal periods."""
+    import calendar
+
+    existing_accounts = {
+        acc.account_code: acc for acc in (await session.scalars(select(GlAccount))).all()
+    }
+    for code, name_en, name_ar, category, normal_bal in GAAP_COA_SEED:
+        if code not in existing_accounts:
+            session.add(
+                GlAccount(
+                    account_code=code,
+                    name_en=name_en,
+                    name_ar=name_ar,
+                    category=category,
+                    normal_balance=normal_bal,
+                    is_system_account=True,
+                    is_active=True,
+                )
+            )
+        else:
+            acc = existing_accounts[code]
+            acc.name_en = name_en
+            acc.name_ar = name_ar
+            acc.category = category
+            acc.normal_balance = normal_bal
+
+    existing_fx = await session.scalar(select(FxRateSnapshot.id).limit(1))
+    if existing_fx is None:
+        initial_fx: list[tuple[CurrencyCode, str]] = [
+            (CurrencyCode.USD, os.getenv("FX_RATE_USD_TO_USD", "1.000000")),
+            (CurrencyCode.SAR, os.getenv("FX_RATE_USD_TO_SAR", "3.750000")),
+            (CurrencyCode.YER_ADEN, os.getenv("FX_RATE_USD_TO_YER_ADEN", "2050.000000")),
+            (CurrencyCode.YER_SANAA, os.getenv("FX_RATE_USD_TO_YER_SANAA", "535.000000")),
+        ]
+        for curr, rate_str in initial_fx:
+            session.add(
+                FxRateSnapshot(
+                    currency_code=curr,
+                    rate_per_usd=Decimal(rate_str),
+                    source="PHASE_1_ENV_BOOTSTRAP",
+                )
+            )
+
+    year = fiscal_year_num or datetime.now(timezone.utc).year
+    fy_code = f"FY{year}"
+    existing_fy = await session.scalar(
+        select(FiscalYear).where(FiscalYear.tenant_id.is_(None), FiscalYear.code == fy_code)
+    )
+    if existing_fy is None:
+        fy = FiscalYear(
+            tenant_id=None,
+            code=fy_code,
+            start_date=date(year, 1, 1),
+            end_date=date(year, 12, 31),
+            status=PeriodStatus.OPEN,
+        )
+        session.add(fy)
+        await session.flush()
+        for month in range(1, 13):
+            last_day = calendar.monthrange(year, month)[1]
+            session.add(
+                AccountingPeriod(
+                    fiscal_year_id=fy.id,
+                    tenant_id=None,
+                    period_number=month,
+                    name=f"{year}-{month:02d}",
+                    start_date=date(year, month, 1),
+                    end_date=date(year, month, last_day),
+                    status=PeriodStatus.OPEN,
+                )
+            )
+    await session.flush()
 
 
 # ==============================================================================
@@ -1661,40 +1826,8 @@ async def bootstrap_database(target_engine: AsyncEngine | None = None) -> None:
                     wkt_point = f"SRID=4326;POINT({hub['longitude']} {hub['latitude']})"
                     session.add(LogisticsHub(**hub, location=wkt_point))
 
-        # Seed US GAAP Chart of Accounts idempotently
-        existing_accounts = set((await session.scalars(select(GlAccount.account_code))).all())
-        for code, name_en, name_ar, category, normal_bal in GAAP_COA_SEED:
-            if code not in existing_accounts:
-                session.add(
-                    GlAccount(
-                        account_code=code,
-                        name_en=name_en,
-                        name_ar=name_ar,
-                        category=category,
-                        normal_balance=normal_bal,
-                        is_system_account=True,
-                        is_active=True,
-                    )
-                )
-
-        # Seed initial multi-currency FX snapshots if none exist
-        existing_fx = await session.scalar(select(FxRateSnapshot.id).limit(1))
-        if existing_fx is None:
-            initial_fx: list[tuple[CurrencyCode, str]] = [
-                (CurrencyCode.USD, os.getenv("FX_RATE_USD_TO_USD", "1.000000")),
-                (CurrencyCode.SAR, os.getenv("FX_RATE_USD_TO_SAR", "3.750000")),
-                (CurrencyCode.YER_ADEN, os.getenv("FX_RATE_USD_TO_YER_ADEN", "2050.000000")),
-                (CurrencyCode.YER_SANAA, os.getenv("FX_RATE_USD_TO_YER_SANAA", "535.000000")),
-            ]
-            for curr, rate_str in initial_fx:
-                session.add(
-                    FxRateSnapshot(
-                        currency_code=curr,
-                        rate_per_usd=Decimal(rate_str),
-                        source="PHASE_1_ENV_BOOTSTRAP",
-                    )
-                )
-
+        # Seed canonical US GAAP Chart of Accounts, FX snapshots, and open fiscal periods
+        await seed_accounting_defaults(session)
         await session.commit()
 
 

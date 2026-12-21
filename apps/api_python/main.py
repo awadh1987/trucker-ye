@@ -35,6 +35,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api_python.accounting_auth import (
+    VerifiedAccountingActor,
+    enforce_tenant_scope,
+    require_accounting_poster,
+    require_accounting_reader,
+    require_treasury_admin,
+)
 from apps.api_python.accounting_service import (
     AccountingError,
     AccountingService,
@@ -43,6 +50,7 @@ from apps.api_python.accounting_service import (
     FuelAdvanceCapExceededError,
     InvalidSettlementStateError,
     JournalEntryDTO,
+    PeriodClosedError,
     UnbalancedJournalError,
     calculate_escrow_split,
 )
@@ -57,14 +65,17 @@ from apps.api_python.currency_and_accounting_v2 import (
 from apps.api_python.models import (
     AsyncSessionLocal,
     CurrencyCode,
+    GlAccount,
     GpsTelemetryPing,
     LocaleCode,
     LogisticsHub,
+    PeriodStatus,
     Truck,
     bootstrap_database,
     engine,
     get_async_session,
 )
+from apps.api_python.tenant_db import get_tenant_async_session
 from apps.api_python.routers_marketplace import router as marketplace_router
 from apps.api_python.routers_search_engine import router as search_engine_router
 from apps.api_python.routers_telemetry import router as telemetry_router
@@ -344,29 +355,29 @@ class PreviewEscrowSplitRequest(BaseModel):
 
 class FundEscrowRequest(BaseModel):
     funding_currency: CurrencyCode = CurrencyCode.USD
-    actor_user_id: uuid.UUID | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class DisburseFuelAdvanceRequest(BaseModel):
     advance_cents: int = Field(..., gt=0)
     payout_currency: CurrencyCode = CurrencyCode.USD
-    actor_user_id: uuid.UUID | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class SettleEscrowRequest(BaseModel):
     quickpay_elected: bool = False
     payout_currency: CurrencyCode = CurrencyCode.USD
-    actor_user_id: uuid.UUID | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class ReverseJournalRequest(BaseModel):
     reason_en: str = Field(..., min_length=3, max_length=200)
     reason_ar: str = Field(..., min_length=3, max_length=200)
-    actor_user_id: uuid.UUID | None = None
     idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class LockPeriodRequest(BaseModel):
+    target_status: PeriodStatus = PeriodStatus.LOCKED
 
 
 # ==============================================================================
@@ -448,14 +459,15 @@ async def get_active_fx_rates(
 @app.post("/api/v2/fx/rates", response_model=FxRateDTO, status_code=status.HTTP_201_CREATED, tags=["FX & Multi-Currency"])
 async def publish_fx_rate(
     body: PublishFxRateRequest,
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> FxRateDTO:
-    """Publish a new timestamped FX snapshot for SAR, YER Aden, or YER Sana'a."""
+    """Publish a new timestamped FX snapshot (restricted to SUPER_ADMIN / FINANCE_CONTROLLER)."""
     dto = await MultiCurrencyFxService.publish_fx_rate(
         session=session,
         currency=body.currency_code,
         rate_per_usd=body.rate_per_usd,
-        source=body.source,
+        source=f"{body.source}:{actor.email}",
     )
     await session.commit()
     return dto
@@ -498,7 +510,8 @@ async def preview_escrow_split(body: PreviewEscrowSplitRequest) -> EscrowSplitBr
 async def fund_escrow(
     escrow_id: uuid.UUID,
     body: FundEscrowRequest,
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> JournalEntryDTO:
     """Fund shipper escrow contract and post balanced double-entry journal."""
     try:
@@ -506,12 +519,12 @@ async def fund_escrow(
             session,
             escrow_id=escrow_id,
             funding_currency=body.funding_currency,
-            actor_user_id=body.actor_user_id,
+            actor_user_id=actor.user_id,
             idempotency_key=body.idempotency_key,
         )
         await session.commit()
         return journal
-    except (InvalidSettlementStateError, UnbalancedJournalError, AccountingError) as exc:
+    except (InvalidSettlementStateError, UnbalancedJournalError, PeriodClosedError, AccountingError) as exc:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -520,7 +533,8 @@ async def fund_escrow(
 async def disburse_fuel_advance(
     escrow_id: uuid.UUID,
     body: DisburseFuelAdvanceRequest,
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> JournalEntryDTO:
     """Disburse carrier fuel advance strictly enforced at <= 40% of gross freight."""
     try:
@@ -529,7 +543,7 @@ async def disburse_fuel_advance(
             escrow_id=escrow_id,
             advance_cents=body.advance_cents,
             payout_currency=body.payout_currency,
-            actor_user_id=body.actor_user_id,
+            actor_user_id=actor.user_id,
             idempotency_key=body.idempotency_key,
         )
         await session.commit()
@@ -546,7 +560,8 @@ async def disburse_fuel_advance(
 async def settle_escrow(
     escrow_id: uuid.UUID,
     body: SettleEscrowRequest,
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> CarrierSettlementDTO:
     """Release escrow and settle carrier payout with commission, fuel recovery, and optional 2.5% QuickPay."""
     try:
@@ -555,7 +570,7 @@ async def settle_escrow(
             escrow_id=escrow_id,
             quickpay_elected=body.quickpay_elected,
             payout_currency=body.payout_currency,
-            actor_user_id=body.actor_user_id,
+            actor_user_id=actor.user_id,
             idempotency_key=body.idempotency_key,
         )
         await session.commit()
@@ -569,7 +584,8 @@ async def settle_escrow(
 async def reverse_journal(
     journal_entry_id: uuid.UUID,
     body: ReverseJournalRequest,
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> JournalEntryDTO:
     """Post an immutable GAAP-compliant reversal entry offsetting a posted journal."""
     try:
@@ -578,11 +594,39 @@ async def reverse_journal(
             journal_entry_id=journal_entry_id,
             reason_en=body.reason_en,
             reason_ar=body.reason_ar,
-            actor_user_id=body.actor_user_id,
+            actor_user_id=actor.user_id,
             idempotency_key=body.idempotency_key,
         )
         await session.commit()
         return reversal
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@app.post("/api/v2/accounting/periods/{period_id}/lock", tags=["US GAAP Accounting"])
+async def lock_accounting_period(
+    period_id: uuid.UUID,
+    body: LockPeriodRequest,
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Soft-close or permanently lock an accounting period against further posting/reversals."""
+    try:
+        period = await AccountingService.lock_accounting_period(
+            session,
+            period_id=period_id,
+            actor_user_id=actor.user_id,
+            target_status=body.target_status,
+        )
+        await session.commit()
+        return {
+            "id": str(period.id),
+            "name": period.name,
+            "status": period.status.value,
+            "locked_at": period.locked_at.isoformat() if period.locked_at else None,
+            "locked_by_user_id": str(period.locked_by_user_id) if period.locked_by_user_id else None,
+        }
     except AccountingError as exc:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -593,14 +637,16 @@ async def get_trial_balance(
     currency: CurrencyCode = Query(default=CurrencyCode.USD),
     locale: LocaleCode = Query(default=LocaleCode.EN),
     tenant_id: uuid.UUID | None = Query(default=None),
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> TrialBalanceReportDTO:
     """Return bilingual US GAAP Trial Balance converted to USD, SAR, YER Aden, or YER Sana'a."""
+    scoped_tenant_id = enforce_tenant_scope(actor, tenant_id)
     return await MultiCurrencyFxService.build_trial_balance(
         session=session,
         display_currency=currency,
         locale=locale,
-        tenant_id=tenant_id,
+        tenant_id=scoped_tenant_id,
     )
 
 
@@ -608,9 +654,11 @@ async def get_trial_balance(
 async def get_income_statement(
     currency: CurrencyCode = Query(default=CurrencyCode.USD),
     locale: LocaleCode = Query(default=LocaleCode.EN),
-    session: AsyncSession = Depends(get_async_session),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> IncomeStatementReportDTO:
     """Return bilingual US GAAP Income Statement (P&L) in integer USD cents and regional currency."""
+    enforce_tenant_scope(actor, None)
     return await MultiCurrencyFxService.build_income_statement(
         session=session,
         display_currency=currency,
@@ -619,15 +667,24 @@ async def get_income_statement(
 
 
 CANONICAL_GAAP_CHART: list[dict[str, str]] = [
-    {"code": "1010", "category": "ASSET", "name_en": "Operating Cash", "name_ar": "النقد التشغيلي"},
-    {"code": "1020", "category": "ASSET", "name_en": "Marketplace Escrow / Clearing", "name_ar": "حساب الضمان والتقاص"},
-    {"code": "1100", "category": "ASSET", "name_en": "AR Shippers", "name_ar": "ذمم الشاحنين المدينة"},
-    {"code": "1150", "category": "ASSET", "name_en": "Fuel Advances Receivable (40% Cap)", "name_ar": "سلف وقود الناقلين المدينة"},
-    {"code": "2010", "category": "LIABILITY", "name_en": "AP Carriers", "name_ar": "ذمم الناقلين الدائنة"},
-    {"code": "4010", "category": "REVENUE", "name_en": "Brokerage Revenue", "name_ar": "إيرادات الوساطة المدارة"},
-    {"code": "4020", "category": "REVENUE", "name_en": "Marketplace SaaS Take-Rate Revenue", "name_ar": "إيرادات عمولة السوق SaaS"},
-    {"code": "4030", "category": "REVENUE", "name_en": "QuickPay Fee Revenue (2.5%)", "name_ar": "إيرادات رسوم السداد السريع"},
-    {"code": "5010", "category": "EXPENSE", "name_en": "Purchased Transportation Cost", "name_ar": "تكلفة النقل المشتراة"},
+    {"code": "1000", "category": "ASSET", "name_en": "Operating Cash — USD Treasury", "name_ar": "النقد التشغيلي - الخزينة بالدولار"},
+    {"code": "1010", "category": "ASSET", "name_en": "Escrow Trust Cash Account", "name_ar": "حساب أمانة الضمان المالي"},
+    {"code": "1100", "category": "ASSET", "name_en": "Accounts Receivable — Shippers", "name_ar": "ذمم مدينة - الشاحنون"},
+    {"code": "1150", "category": "ASSET", "name_en": "Carrier Fuel Advances Receivable (40% Cap)", "name_ar": "سلف وقود الناقلين المدينة (سقف 40%)"},
+    {"code": "2000", "category": "LIABILITY", "name_en": "Accounts Payable — Carriers & Drivers", "name_ar": "ذمم دائنة - الناقلون والسائقون"},
+    {"code": "2100", "category": "LIABILITY", "name_en": "Shipper Escrow Deposit Liability", "name_ar": "التزام ودائع ضمان الشاحنين"},
+    {"code": "2150", "category": "LIABILITY", "name_en": "Escrow Hold & Dispute Reserve Liability", "name_ar": "احتياطي تجميد الضمان ومراجعة النزاعات"},
+    {"code": "2200", "category": "LIABILITY", "name_en": "VAT & Customs Clearing Payable", "name_ar": "ضريبة القيمة المضافة والتخليص الجمركي"},
+    {"code": "3000", "category": "EQUITY", "name_en": "Owner Equity & Retained Earnings", "name_ar": "حقوق الملكية والأرباح المبقاة"},
+    {"code": "4010", "category": "REVENUE", "name_en": "Managed Brokerage Gross Revenue", "name_ar": "إيرادات الوساطة المدارة الإجمالية"},
+    {"code": "4020", "category": "REVENUE", "name_en": "Marketplace Freight Commission Revenue", "name_ar": "إيرادات عمولة سوق الشحن"},
+    {"code": "4025", "category": "REVENUE", "name_en": "Direct Truck Rental Platform Revenue", "name_ar": "إيرادات منصة تأجير الشاحنات المباشر"},
+    {"code": "4030", "category": "REVENUE", "name_en": "QuickPay Instant Settlement Fee Revenue (2.5%)", "name_ar": "إيرادات رسوم السداد السريع 2.5%"},
+    {"code": "4035", "category": "REVENUE", "name_en": "WMS Storage & Fulfillment Revenue", "name_ar": "إيرادات التخزين وإدارة المستودعات"},
+    {"code": "4040", "category": "REVENUE", "name_en": "SaaS & White-Label Subscription Revenue", "name_ar": "إيرادات اشتراكات المنصة والعلامة البيضاء"},
+    {"code": "5010", "category": "EXPENSE", "name_en": "Carrier Linehaul Settlement Cost", "name_ar": "تكلفة تسوية النقل للناقلين"},
+    {"code": "5100", "category": "EXPENSE", "name_en": "FX Conversion & Treasury Spread Expense", "name_ar": "مصروفات فروقات العملة والتحويل"},
+    {"code": "6100", "category": "EXPENSE", "name_en": "Payment Gateway & Operations Expense", "name_ar": "مصروفات بوابات الدفع والعمليات"},
 ]
 
 
@@ -658,14 +715,38 @@ class AccountingActionSimulateRequest(BaseModel):
 
 @app.get("/v2/accounting/chart-of-accounts", tags=["US GAAP Accounting"])
 @app.get("/api/v2/accounting/chart-of-accounts", tags=["US GAAP Accounting"])
-async def get_canonical_chart_of_accounts() -> dict[str, Any]:
-    """Return canonical double-entry Chart of Accounts (1010..5010)."""
+async def get_canonical_chart_of_accounts(
+    _actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Return canonical double-entry Chart of Accounts backed by gl_accounts."""
+    rows = (
+        await session.scalars(
+            select(GlAccount)
+            .where(GlAccount.is_active.is_(True))
+            .order_by(GlAccount.account_code.asc())
+        )
+    ).all()
+    if rows:
+        accounts = [
+            {
+                "code": acc.account_code,
+                "category": acc.category.value,
+                "name_en": acc.name_en,
+                "name_ar": acc.name_ar,
+            }
+            for acc in rows
+        ]
+        return {"accounts": accounts, "count": len(accounts)}
     return {"accounts": CANONICAL_GAAP_CHART, "count": len(CANONICAL_GAAP_CHART)}
 
 
 @app.post("/v2/accounting/journals/validate", tags=["US GAAP Accounting"])
 @app.post("/api/v2/accounting/journals/validate", tags=["US GAAP Accounting"])
-async def validate_double_entry_journal(body: JournalValidateRequest) -> dict[str, Any]:
+async def validate_double_entry_journal(
+    body: JournalValidateRequest,
+    _actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+) -> dict[str, Any]:
     """Enforce single-sided positive integer-cent lines and SUM(debit_cents) == SUM(credit_cents)."""
     total_debit = 0
     total_credit = 0
@@ -698,24 +779,29 @@ async def validate_double_entry_journal(body: JournalValidateRequest) -> dict[st
 
 @app.post("/v2/accounting/actions/simulate", tags=["US GAAP Accounting"])
 @app.post("/api/v2/accounting/actions/simulate", tags=["US GAAP Accounting"])
-async def simulate_accounting_action(body: AccountingActionSimulateRequest) -> dict[str, Any]:
+async def simulate_accounting_action(
+    body: AccountingActionSimulateRequest,
+    _actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+) -> dict[str, Any]:
     """Construct and validate balanced integer-cent GL entries for escrow, brokerage, fuel advance & QuickPay."""
     gross = body.gross_amount_cents
     lines: list[dict[str, Any]] = []
 
     if body.action_type == "ESCROW_HOLD":
+        # Canonical trust deposit: DR 1010 Escrow Trust Cash / CR 2100 Shipper Escrow Liability
         lines = [
-            {"account_code": "1020", "debit_cents": gross, "credit_cents": 0, "memo": f"Escrow hold for {body.shipment_ref}"},
-            {"account_code": "1010", "debit_cents": 0, "credit_cents": gross, "memo": f"Shipper cash funded to escrow for {body.shipment_ref}"},
+            {"account_code": "1010", "debit_cents": gross, "credit_cents": 0, "memo": f"Escrow trust cash received for {body.shipment_ref}"},
+            {"account_code": "2100", "debit_cents": 0, "credit_cents": gross, "memo": f"Shipper escrow deposit liability for {body.shipment_ref}"},
         ]
     elif body.action_type == "ESCROW_RELEASE":
+        # Clears 2100 Shipper Escrow Liability cleanly to zero: DR 2100 / CR 4020, CR 2000, CR 1150
         take_rate = (gross * body.commission_bps) // 10_000
         fuel_ded = min(body.fuel_advance_deduction_cents, gross - take_rate)
         carrier_ap = gross - take_rate - fuel_ded
         lines = [
-            {"account_code": "1020", "debit_cents": gross, "credit_cents": 0, "memo": f"Release escrow for {body.shipment_ref}"},
-            {"account_code": "4020", "debit_cents": 0, "credit_cents": take_rate, "memo": f"Marketplace take-rate ({body.commission_bps / 100:.2f}%)"},
-            {"account_code": "2010", "debit_cents": 0, "credit_cents": carrier_ap, "memo": f"Net AP payable to carrier for {body.shipment_ref}"},
+            {"account_code": "2100", "debit_cents": gross, "credit_cents": 0, "memo": f"Clear shipper escrow liability for {body.shipment_ref}"},
+            {"account_code": "4020", "debit_cents": 0, "credit_cents": take_rate, "memo": f"Marketplace freight commission ({body.commission_bps / 100:.2f}%)"},
+            {"account_code": "2000", "debit_cents": 0, "credit_cents": carrier_ap, "memo": f"Net AP payable to carrier for {body.shipment_ref}"},
         ]
         if fuel_ded > 0:
             lines.append({"account_code": "1150", "debit_cents": 0, "credit_cents": fuel_ded, "memo": "Net fuel advance recovery"})
@@ -726,8 +812,8 @@ async def simulate_accounting_action(body: AccountingActionSimulateRequest) -> d
         lines = [
             {"account_code": "1100", "debit_cents": gross, "credit_cents": 0, "memo": f"AR Shipper invoice for {body.shipment_ref}"},
             {"account_code": "4010", "debit_cents": 0, "credit_cents": gross, "memo": f"Managed brokerage revenue for {body.shipment_ref}"},
-            {"account_code": "5010", "debit_cents": carrier_cost, "credit_cents": 0, "memo": f"Purchased transportation cost for {body.shipment_ref}"},
-            {"account_code": "2010", "debit_cents": 0, "credit_cents": carrier_cost, "memo": f"AP Carrier accrual for {body.shipment_ref}"},
+            {"account_code": "5010", "debit_cents": carrier_cost, "credit_cents": 0, "memo": f"Carrier linehaul cost for {body.shipment_ref}"},
+            {"account_code": "2000", "debit_cents": 0, "credit_cents": carrier_cost, "memo": f"AP Carrier accrual for {body.shipment_ref}"},
         ]
     elif body.action_type == "FUEL_ADVANCE":
         if body.fuel_advance_pct > 40.0:
@@ -740,13 +826,13 @@ async def simulate_accounting_action(body: AccountingActionSimulateRequest) -> d
             raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Fuel advance must be positive.")
         lines = [
             {"account_code": "1150", "debit_cents": adv_cents, "credit_cents": 0, "memo": f"Fuel advance receivable ({body.fuel_advance_pct:.1f}%)"},
-            {"account_code": "1010", "debit_cents": 0, "credit_cents": adv_cents, "memo": f"Fuel advance cash disbursement for {body.shipment_ref}"},
+            {"account_code": "1010", "debit_cents": 0, "credit_cents": adv_cents, "memo": f"Escrow trust cash disbursement for {body.shipment_ref}"},
         ]
     else:  # QUICKPAY_PAYOUT
         qp_fee = (gross * body.quickpay_fee_bps) // 10_000
         cash_out = gross - qp_fee
         lines = [
-            {"account_code": "2010", "debit_cents": gross, "credit_cents": 0, "memo": f"Settle carrier AP via 48h QuickPay ({body.shipment_ref})"},
+            {"account_code": "2000", "debit_cents": gross, "credit_cents": 0, "memo": f"Settle carrier AP via 48h QuickPay ({body.shipment_ref})"},
             {"account_code": "4030", "debit_cents": 0, "credit_cents": qp_fee, "memo": f"QuickPay fintech fee ({body.quickpay_fee_bps / 100:.2f}%)"},
             {"account_code": "1010", "debit_cents": 0, "credit_cents": cash_out, "memo": f"48h QuickPay cash disbursement for {body.shipment_ref}"},
         ]

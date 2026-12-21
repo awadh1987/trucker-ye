@@ -12,52 +12,31 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.api_python.accounting_auth import (
+    VerifiedAccountingActor,
+    get_verified_accounting_actor,
+)
+from apps.api_python.accounting_service import (
+    AccountingError,
+    AccountingService,
+    JournalLineInput,
+)
+from apps.api_python.tenant_db import get_tenant_async_session
 
 router = APIRouter(prefix="/api/v2/admin", tags=["Phase 5 Admin & RBAC Governance"])
 
-
-class AdminActor(BaseModel):
-    user_id: str
-    email: str
-    role: str
-    tenant_slug: str
-    client_ip: str
-
-
-def _parse_actor(
-    request: Request,
-    x_actor_role: str | None = Header(default=None),
-    x_actor_tenant: str | None = Header(default=None),
-    x_actor_email: str | None = Header(default="admin@trucker-ye.online"),
-    authorization: str | None = Header(default=None),
-) -> AdminActor:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Bearer authentication required for /api/v2/admin/* endpoints.",
-        )
-    role = (x_actor_role or "").upper().strip()
-    if not role:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Missing verified RBAC role claim.",
-        )
-    client_ip = request.client.host if request.client else "127.0.0.1"
-    return AdminActor(
-        user_id=f"usr-{uuid.uuid4().hex[:8]}",
-        email=x_actor_email or "admin@trucker-ye.online",
-        role=role,
-        tenant_slug=(x_actor_tenant or "").lower().strip(),
-        client_ip=client_ip,
-    )
+# Backwards-compatible type alias for routers importing AdminActor
+AdminActor = VerifiedAccountingActor
 
 
 def require_fleet_admin(
     tenant_slug: str | None = None,
-    actor: AdminActor = Depends(_parse_actor),
-) -> AdminActor:
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+) -> VerifiedAccountingActor:
     allowed_roles = {"SUPER_ADMIN", "CARRIER_ADMIN", "BROKER_AGENT", "DISPATCHER"}
     if actor.role not in allowed_roles:
         raise HTTPException(
@@ -74,8 +53,8 @@ def require_fleet_admin(
 
 def require_shipper_admin(
     tenant_slug: str | None = None,
-    actor: AdminActor = Depends(_parse_actor),
-) -> AdminActor:
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+) -> VerifiedAccountingActor:
     allowed_roles = {"SUPER_ADMIN", "SHIPPER_ADMIN", "BROKER_AGENT", "WAREHOUSE_MANAGER"}
     if actor.role not in allowed_roles:
         raise HTTPException(
@@ -90,7 +69,9 @@ def require_shipper_admin(
     return actor
 
 
-def require_platform_admin(actor: AdminActor = Depends(_parse_actor)) -> AdminActor:
+def require_platform_admin(
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+) -> VerifiedAccountingActor:
     if actor.role not in {"PLATFORM_OPS", "SUPER_ADMIN"}:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -99,7 +80,9 @@ def require_platform_admin(actor: AdminActor = Depends(_parse_actor)) -> AdminAc
     return actor
 
 
-def require_super_admin(actor: AdminActor = Depends(_parse_actor)) -> AdminActor:
+def require_super_admin(
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+) -> VerifiedAccountingActor:
     if actor.role != "SUPER_ADMIN":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -153,7 +136,7 @@ class KybDecisionPayload(BaseModel):
 @router.get("/fleet/overview")
 async def fleet_admin_overview(
     tenant_slug: str | None = None,
-    actor: AdminActor = Depends(require_fleet_admin),
+    actor: VerifiedAccountingActor = Depends(require_fleet_admin),
 ) -> dict[str, Any]:
     return {
         "tenant_slug": tenant_slug or actor.tenant_slug,
@@ -166,7 +149,7 @@ async def fleet_admin_overview(
 @router.get("/shipper/overview")
 async def shipper_admin_overview(
     tenant_slug: str | None = None,
-    actor: AdminActor = Depends(require_shipper_admin),
+    actor: VerifiedAccountingActor = Depends(require_shipper_admin),
 ) -> dict[str, Any]:
     return {
         "tenant_slug": tenant_slug or actor.tenant_slug,
@@ -180,7 +163,7 @@ async def shipper_admin_overview(
 async def platform_kyb_decision(
     item_id: str,
     body: KybDecisionPayload,
-    actor: AdminActor = Depends(require_platform_admin),
+    actor: VerifiedAccountingActor = Depends(require_platform_admin),
 ) -> dict[str, Any]:
     entry = {
         "id": f"aud-{uuid.uuid4().hex[:8]}",
@@ -198,7 +181,7 @@ async def platform_kyb_decision(
 @router.post("/super/pricing")
 async def update_super_pricing(
     body: PricingGuardrailsPayload,
-    actor: AdminActor = Depends(require_super_admin),
+    actor: VerifiedAccountingActor = Depends(require_super_admin),
 ) -> dict[str, Any]:
     if body.managed_brokerage_margin_target_bps < body.managed_brokerage_margin_floor_bps:
         raise HTTPException(
@@ -220,31 +203,46 @@ async def update_super_pricing(
         "actor": actor.email,
         "role": actor.role,
         "action": "SUPER_PRICING_UPDATED",
-        "two_factor_verified": True,
+        "two_factor_verified": actor.two_factor_verified,
     }
     _AUDIT_LOGS.insert(0, entry)
     return {"pricing_config": _PRICING_CONFIG, "audit": entry}
 
 
-@router.post("/super/ledger/adjust")
+@router.post("/super/ledger/adjust", status_code=status.HTTP_201_CREATED)
 async def post_manual_ledger_adjustment(
     body: ManualJournalAdjustmentPayload,
-    actor: AdminActor = Depends(require_super_admin),
+    actor: VerifiedAccountingActor = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
-    total_debit = sum(line.debit_cents for line in body.lines)
-    total_credit = sum(line.credit_cents for line in body.lines)
-    if total_debit <= 0 or total_debit != total_credit:
+    """Persist balanced manual US GAAP journal adjustment directly to the database."""
+    try:
+        journal_lines = [
+            JournalLineInput(
+                account_code=line.account_code.strip(),
+                debit_cents=line.debit_cents,
+                credit_cents=line.credit_cents,
+                tenant_id=actor.tenant_id,
+                memo=f"Manual adjustment by {actor.email}",
+            )
+            for line in body.lines
+        ]
+        posted = await AccountingService.post_journal_entry(
+            session,
+            idempotency_key=f"super-adj:{actor.user_id}:{uuid.uuid4().hex}",
+            reference_type="MANUAL_ADJUSTMENT",
+            reference_id=uuid.uuid4(),
+            description_en=body.description_en,
+            description_ar=body.description_ar,
+            created_by_user_id=actor.user_id,
+            lines=journal_lines,
+        )
+        await session.commit()
+    except (ValueError, AccountingError) as exc:
+        await session.rollback()
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Unbalanced US GAAP journal: debits ({total_debit}) != credits ({total_credit}).",
-        )
-    entry = {
-        "entry_number": f"JE-ADJ-{uuid.uuid4().hex[:6].upper()}",
-        "total_debit_cents": total_debit,
-        "total_credit_cents": total_credit,
-        "is_balanced": True,
-        "posted_by": actor.email,
-        "posted_at": datetime.now(timezone.utc).isoformat(),
-    }
-    _AUDIT_LOGS.insert(0, entry)
-    return {"journal_entry": entry}
+            detail=str(exc),
+        ) from exc
+
+    return {"journal_entry": posted.model_dump(mode="json")}

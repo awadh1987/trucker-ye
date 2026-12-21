@@ -191,9 +191,19 @@ function getInternalApiBase(): string {
 function getInternalBridgeKey(): string {
   const raw =
     process.env.TRUCKER_INTERNAL_API_KEY?.trim() ||
-    process.env.JWT_SECRET_KEY?.trim() ||
-    process.env.DATABASE_URL?.trim() ||
-    'trucker-os-local-internal-v1';
+    process.env.JWT_SECRET_KEY?.trim();
+  if (!raw) {
+    if (process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production') {
+      throw new Error(
+        'Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY or JWT_SECRET_KEY is required in production.'
+      );
+    }
+    const devFallback = process.env.DATABASE_URL?.trim() || 'trucker-os-local-internal-v1';
+    return crypto
+      .createHash('sha256')
+      .update(`trucker-os:internal-pg-bridge:v1:${devFallback}`, 'utf8')
+      .digest('hex');
+  }
   return crypto
     .createHash('sha256')
     .update(`trucker-os:internal-pg-bridge:v1:${raw}`, 'utf8')
@@ -490,5 +500,112 @@ export async function pgCleanupTestData(dryRun: boolean): Promise<{
     return { ok: true, data: json };
   } catch {
     return { ok: false, detail: 'PostgreSQL platform API unreachable.' };
+  }
+}
+
+export interface PgAccountingOverviewResult {
+  accounts: { code: string; category: string; nameEn: string; nameAr: string }[];
+  trialBalance: {
+    code: string;
+    category: string;
+    nameEn: string;
+    nameAr: string;
+    debitCents: number;
+    creditCents: number;
+    netCents: number;
+  }[];
+  journals: Record<string, unknown>[];
+  totals: {
+    totalDebitCents: number;
+    totalCreditCents: number;
+    imbalanceCents: number;
+    isBalanced: boolean;
+    entriesCount: number;
+  };
+}
+
+export async function pgFetchAccountingOverview(params?: {
+  tenantId?: string | null;
+  tenantSlug?: string | null;
+  limit?: number;
+}): Promise<{ ok: true; data: PgAccountingOverviewResult } | { ok: false; status: number; detail: string }> {
+  try {
+    const qs = new URLSearchParams();
+    if (params?.tenantId) qs.set('tenant_id', params.tenantId);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const extra: Record<string, string> = {};
+    if (params?.tenantSlug) extra['X-Tenant-Slug'] = params.tenantSlug;
+    const url = `${getInternalApiBase()}/api/v2/internal/pg/accounting/overview${qs.toString() ? `?${qs.toString()}` : ''}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: internalHeaders(extra),
+      cache: 'no-store',
+      signal: AbortSignal.timeout(6000),
+    });
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        detail: String(json.detail || 'PostgreSQL accounting overview failed.'),
+      };
+    }
+    return { ok: true, data: json as unknown as PgAccountingOverviewResult };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      detail:
+        err instanceof Error
+          ? err.message
+          : 'PostgreSQL accounting ledger service is unreachable.',
+    };
+  }
+}
+
+export async function pgPostAccountingJournal(payload: {
+  idempotency_key: string;
+  reference_type: string;
+  reference_id: string;
+  description_en: string;
+  description_ar: string;
+  actor_user_id?: string | null;
+  actor_name: string;
+  actor_role: string;
+  tenant_id?: string | null;
+  tenant_slug?: string | null;
+  original_currency?: string;
+  lines: { account_code: string; debit_cents: number; credit_cents: number; memo?: string }[];
+}): Promise<
+  | { ok: true; data: Record<string, unknown> }
+  | { ok: false; status: number; detail: string }
+> {
+  try {
+    const extra: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (payload.tenant_slug) extra['X-Tenant-Slug'] = payload.tenant_slug;
+    const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/accounting/journals`, {
+      method: 'POST',
+      headers: internalHeaders(extra),
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(8000),
+    });
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        detail: String(json.detail || 'PostgreSQL journal posting rejected.'),
+      };
+    }
+    return { ok: true, data: json };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 503,
+      detail:
+        err instanceof Error
+          ? err.message
+          : 'PostgreSQL accounting ledger service is unreachable.',
+    };
   }
 }

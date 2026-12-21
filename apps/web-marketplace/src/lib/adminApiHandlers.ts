@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
+import { pgPostAccountingJournal } from './pgPlatformBridge';
 import {
   CURRENCY_CODES,
   buildEscrowFundingJournal,
@@ -2070,21 +2071,29 @@ export async function handleAdminPost(
       );
     }
 
-    const entry: PostedJournalEntry = {
-      id: `je-adj-${crypto.randomUUID().slice(0, 6)}`,
-      entryNumber: `JE-ADJ-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
-      referenceType: 'MANUAL_ADJUSTMENT',
-      referenceId: String(body.reference_id || 'TREASURY-ADJ'),
-      descriptionEn: String(body.description_en || 'Manual US GAAP Treasury Adjustment').trim(),
-      descriptionAr: String(body.description_ar || body.description_en || 'قيد تسوية محاسبي يدوي').trim(),
-      totalDebitCents: validation.totalDebitCents,
-      totalCreditCents: validation.totalCreditCents,
-      isBalanced: true,
-      postedByName: user.full_name_en,
-      postedByRole: user.role,
-      postedAt: new Date().toISOString(),
-      lines,
-    };
+    const pgRes = await pgPostAccountingJournal({
+      idempotency_key: `super-adj:${user.id}:${crypto.randomUUID()}`,
+      reference_type: 'MANUAL_ADJUSTMENT',
+      reference_id: String(body.reference_id || 'TREASURY-ADJ'),
+      description_en: String(body.description_en || 'Manual US GAAP Treasury Adjustment').trim(),
+      description_ar: String(body.description_ar || body.description_en || 'قيد تسوية محاسبي يدوي').trim(),
+      actor_user_id: user.id,
+      actor_name: user.full_name_en,
+      actor_role: user.role,
+      tenant_id: null,
+      tenant_slug: null,
+      lines: lines.map((ln) => ({
+        account_code: ln.accountCode,
+        debit_cents: ln.debitCents,
+        credit_cents: ln.creditCents,
+        memo: ln.memoEn,
+      })),
+    });
+    if (!pgRes.ok) {
+      return NextResponse.json({ detail: pgRes.detail }, { status: pgRes.status });
+    }
+
+    const entry = pgRes.data.journal_entry as PostedJournalEntry;
     store.journalEntries.unshift(entry);
     const trialBalance = buildTrialBalanceSnapshot();
 

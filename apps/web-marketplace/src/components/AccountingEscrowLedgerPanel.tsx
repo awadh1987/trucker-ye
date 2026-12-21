@@ -216,11 +216,11 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
               onChange={(e) => setActionType(e.target.value as EscrowActionType)}
               className="w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-xs font-semibold"
             >
-              <option value="ESCROW_HOLD">{t('Escrow Hold (1020 / 1010)', 'حجز ضمان (1020 / 1010)')}</option>
-              <option value="ESCROW_RELEASE">{t('Escrow Release (3.5% Fee -> 4020)', 'تحرير ضمان (3.5% -> 4020)')}</option>
-              <option value="BROKERAGE_ACCRUAL">{t('Brokerage Accrual (1100/4010 & 5010/2010)', 'استحقاق وساطة (1100/4010)')}</option>
-              <option value="FUEL_ADVANCE">{t('Fuel Card Advance (<=40% -> 1150)', 'سلفة وقود (<=40% -> 1150)')}</option>
-              <option value="QUICKPAY_PAYOUT">{t('48h QuickPay Payout (2.5% -> 4030)', 'سداد QuickPay 48س (2.5% -> 4030)')}</option>
+              <option value="ESCROW_HOLD">{t('Escrow Hold (DR 1010 / CR 2100)', 'حجز ضمان (مدين 1010 / دائن 2100)')}</option>
+              <option value="ESCROW_RELEASE">{t('Escrow Release (DR 2100 -> 4020 / 2000)', 'تحرير ضمان (مدين 2100 -> 4020 / 2000)')}</option>
+              <option value="BROKERAGE_ACCRUAL">{t('Brokerage Accrual (1100/4010 & 5010/2000)', 'استحقاق وساطة (1100/4010 و 5010/2000)')}</option>
+              <option value="FUEL_ADVANCE">{t('Fuel Card Advance (<=40% -> 1150 / 1010)', 'سلفة وقود (<=40% -> 1150 / 1010)')}</option>
+              <option value="QUICKPAY_PAYOUT">{t('48h QuickPay Payout (DR 2000 -> 4030 / 1010)', 'سداد QuickPay 48س (مدين 2000 -> 4030 / 1010)')}</option>
             </select>
           </div>
           <div>

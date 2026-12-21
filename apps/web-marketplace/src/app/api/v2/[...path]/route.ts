@@ -125,7 +125,11 @@ import {
 import { handleProcurementGet, handleProcurementPost } from '@/lib/procurementApiHandlers';
 import { handleTendersGet, handleTendersPost } from '@/lib/tendersApiHandlers';
 import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
-import { handleAccountingGet, handleAccountingPost } from '@/lib/accountingApiHandlers';
+import {
+  handleAccountingGet,
+  handleAccountingPost,
+  hasAccountingReadRole,
+} from '@/lib/accountingApiHandlers';
 import {
   handlePlatformGet,
   handlePlatformJsonPost,
@@ -181,8 +185,10 @@ import {
 } from '@/lib/tenantDbManager';
 import { resolveTenantContext, resolveTenantContextAsync } from '@/lib/tenantResolution';
 import {
+  pgFetchAccountingOverview,
   pgFetchKybQueue,
   pgFetchTenantIsolatedData,
+  pgPostAccountingJournal,
   pgRegisterTenant,
   pgUpdateTenantConfig,
   pgVerifyUserPassword,
@@ -1486,7 +1492,11 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  if (route === 'accounting/overview' || route === 'accounting/chart-of-accounts') {
+  if (
+    route === 'accounting/overview' ||
+    route === 'accounting/chart-of-accounts' ||
+    route === 'accounting/trial-balance'
+  ) {
     return handleAccountingGet(req, path);
   }
 
@@ -1498,15 +1508,28 @@ export async function GET(req: NextRequest, context: RouteContext) {
         { status: 401 }
       );
     }
-    const totalDebitCents = store.journalEntries.reduce((acc, je) => acc + je.totalDebitCents, 0);
-    const totalCreditCents = store.journalEntries.reduce((acc, je) => acc + je.totalCreditCents, 0);
+    if (!hasAccountingReadRole(authUser.role)) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${authUser.role}' cannot inspect accounting journals.` },
+        { status: 403 }
+      );
+    }
+    const isSuper = authUser.role === 'SUPER_ADMIN';
+    const pg = await pgFetchAccountingOverview({
+      tenantId: isSuper ? null : authUser.tenant_id,
+      tenantSlug: isSuper ? null : authUser.tenant_slug,
+      limit: 100,
+    });
+    if (!pg.ok) {
+      return NextResponse.json({ detail: pg.detail }, { status: pg.status });
+    }
     return NextResponse.json({
-      journals: store.journalEntries,
+      journals: pg.data.journals,
       totals: {
-        totalDebitCents,
-        totalCreditCents,
-        imbalanceCents: totalDebitCents - totalCreditCents,
-        allBalanced: totalDebitCents === totalCreditCents && store.journalEntries.every((j) => j.isBalanced),
+        totalDebitCents: pg.data.totals.totalDebitCents,
+        totalCreditCents: pg.data.totals.totalCreditCents,
+        imbalanceCents: pg.data.totals.imbalanceCents,
+        allBalanced: pg.data.totals.isBalanced,
       },
     });
   }
@@ -6705,6 +6728,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
     }
+    const isAuthorizedShipper =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'FINANCE_CONTROLLER' ||
+      authUser.role === 'ACCOUNTANT' ||
+      (shipment.shipperSlug &&
+        authUser.tenant_slug.toLowerCase() === shipment.shipperSlug.toLowerCase());
+    if (!isAuthorizedShipper) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the shipment shipper or finance authority may fund escrow.' },
+        { status: 403 }
+      );
+    }
     if (shipment.escrowStatus === 'FUNDED' || shipment.escrowStatus === 'RELEASED_SETTLED') {
       return NextResponse.json({ detail: 'Escrow is already funded for this shipment.' }, { status: 409 });
     }
@@ -6714,27 +6749,35 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ detail: built.validation.errors.join(' ') }, { status: 422 });
     }
 
+    const pgFund = await pgPostAccountingJournal({
+      idempotency_key: `escrow:fund:${shipment.id}`,
+      reference_type: 'ESCROW_FUND',
+      reference_id: shipment.id,
+      description_en: `Shipper escrow trust deposit for ${shipment.ref}`,
+      description_ar: `إيداع الضمان المالي للشاحن على الشحنة ${shipment.ref}`,
+      actor_user_id: authUser.id,
+      actor_name: actor.name,
+      actor_role: actor.role,
+      tenant_id: authUser.tenant_id,
+      tenant_slug: authUser.role === 'SUPER_ADMIN' ? null : authUser.tenant_slug,
+      lines: built.lines.map((ln) => ({
+        account_code: ln.accountCode,
+        debit_cents: ln.debitCents,
+        credit_cents: ln.creditCents,
+        memo: ln.memoEn,
+      })),
+    });
+    if (!pgFund.ok) {
+      return NextResponse.json({ detail: pgFund.detail }, { status: pgFund.status });
+    }
+
     const prevStatus = shipment.status;
     shipment.escrowStatus = 'FUNDED';
     if (shipment.status === 'ASSIGNED') {
       shipment.status = 'ESCROW_FUNDED';
     }
 
-    const entry: PostedJournalEntry = {
-      id: `je-${crypto.randomUUID().slice(0, 8)}`,
-      entryNumber: `JE-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
-      referenceType: 'ESCROW_FUND',
-      referenceId: shipment.id,
-      descriptionEn: `Shipper escrow trust deposit for ${shipment.ref}`,
-      descriptionAr: `إيداع الضمان المالي للشاحن على الشحنة ${shipment.ref}`,
-      totalDebitCents: built.validation.totalDebitCents,
-      totalCreditCents: built.validation.totalCreditCents,
-      isBalanced: built.validation.isValid,
-      postedByName: actor.name,
-      postedByRole: actor.role,
-      postedAt: new Date().toISOString(),
-      lines: built.lines,
-    };
+    const entry = pgFund.data.journal_entry as PostedJournalEntry;
     store.journalEntries.unshift(entry);
 
     recordAuditEvent({
@@ -6792,6 +6835,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const shipment = findShipmentByAnyIdentifier(String(body.shipment_id || ''));
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
+    }
+    const isAuthorizedCarrier =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'FINANCE_CONTROLLER' ||
+      authUser.role === 'ACCOUNTANT' ||
+      (shipment.assignedCarrierSlug &&
+        authUser.tenant_slug.toLowerCase() === shipment.assignedCarrierSlug.toLowerCase());
+    if (!isAuthorizedCarrier) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the assigned carrier or finance authority may draw a fuel advance.' },
+        { status: 403 }
+      );
     }
     if (shipment.escrowStatus !== 'FUNDED') {
       return NextResponse.json(
@@ -6851,24 +6906,32 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ detail: built.validation.errors.join(' ') }, { status: 422 });
     }
 
+    const pgFuel = await pgPostAccountingJournal({
+      idempotency_key: `escrow:fuel-advance:${shipment.id}:${split.fuelAdvanceCents}`,
+      reference_type: 'FUEL_ADVANCE',
+      reference_id: shipment.id,
+      description_en: `40%-capped carrier fuel advance disbursed for ${shipment.ref}`,
+      description_ar: `صرف سلفة وقود للناقل (ضمن حد 40%) للشحنة ${shipment.ref}`,
+      actor_user_id: authUser.id,
+      actor_name: authUser.full_name_en || authUser.full_name_ar,
+      actor_role: authUser.role,
+      tenant_id: authUser.tenant_id,
+      tenant_slug: authUser.role === 'SUPER_ADMIN' ? null : authUser.tenant_slug,
+      lines: built.lines.map((ln) => ({
+        account_code: ln.accountCode,
+        debit_cents: ln.debitCents,
+        credit_cents: ln.creditCents,
+        memo: ln.memoEn,
+      })),
+    });
+    if (!pgFuel.ok) {
+      return NextResponse.json({ detail: pgFuel.detail }, { status: pgFuel.status });
+    }
+
     shipment.fuelAdvanceCents = split.fuelAdvanceCents;
     shipment.escrowStatus = 'FUEL_ADVANCE_DISBURSED';
 
-    const entry: PostedJournalEntry = {
-      id: `je-${crypto.randomUUID().slice(0, 8)}`,
-      entryNumber: `JE-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
-      referenceType: 'FUEL_ADVANCE',
-      referenceId: shipment.id,
-      descriptionEn: `40%-capped carrier fuel advance disbursed for ${shipment.ref}`,
-      descriptionAr: `صرف سلفة وقود للناقل (ضمن حد 40%) للشحنة ${shipment.ref}`,
-      totalDebitCents: built.validation.totalDebitCents,
-      totalCreditCents: built.validation.totalCreditCents,
-      isBalanced: built.validation.isValid,
-      postedByName: authUser.full_name_en || authUser.full_name_ar,
-      postedByRole: authUser.active_role,
-      postedAt: new Date().toISOString(),
-      lines: built.lines,
-    };
+    const entry = pgFuel.data.journal_entry as PostedJournalEntry;
     store.journalEntries.unshift(entry);
 
     recordAuditEvent({
@@ -6930,6 +6993,18 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!shipment) {
       return NextResponse.json({ detail: 'Shipment not found.' }, { status: 404 });
     }
+    const isAuthorizedSettler =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'FINANCE_CONTROLLER' ||
+      authUser.role === 'ACCOUNTANT' ||
+      (shipment.assignedCarrierSlug &&
+        authUser.tenant_slug.toLowerCase() === shipment.assignedCarrierSlug.toLowerCase());
+    if (!isAuthorizedSettler) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Only the assigned carrier or finance authority may settle this shipment.' },
+        { status: 403 }
+      );
+    }
     if (shipment.escrowStatus === 'PENDING_FUNDING') {
       return NextResponse.json(
         { detail: 'Escrow must be funded before releasing settlement.' },
@@ -6975,29 +7050,70 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ detail: built.validation.errors.join(' ') }, { status: 422 });
     }
 
+    const effQpLabel = `${(feeSchedule.effectiveQuickpayBps / 100).toFixed(2)}%`;
+    const effMktLabel = `${(feeSchedule.effectiveMarketplaceBps / 100).toFixed(2)}%`;
+
+    const pgSettle = await pgPostAccountingJournal({
+      idempotency_key: `escrow:settle:${shipment.id}`,
+      reference_type: 'ESCROW_SETTLEMENT',
+      reference_id: shipment.id,
+      description_en: `${quickpayElected ? `48h QuickPay (${effQpLabel})` : 'Standard Net'} settlement (${effMktLabel} ${feeSchedule.tierNameEn}) for ${shipment.ref}`,
+      description_ar: `تسوية ${quickpayElected ? `السداد السريع 48 ساعة (${effQpLabel})` : 'عادية'} (عمولة ${effMktLabel} — ${feeSchedule.tierNameAr}) للشحنة ${shipment.ref}`,
+      actor_user_id: authUser.id,
+      actor_name: authUser.full_name_en || authUser.full_name_ar,
+      actor_role: authUser.role,
+      tenant_id: authUser.tenant_id,
+      tenant_slug: authUser.role === 'SUPER_ADMIN' ? null : authUser.tenant_slug,
+      lines: built.lines.map((ln) => ({
+        account_code: ln.accountCode,
+        debit_cents: ln.debitCents,
+        credit_cents: ln.creditCents,
+        memo: ln.memoEn,
+      })),
+    });
+    if (!pgSettle.ok) {
+      return NextResponse.json({ detail: pgSettle.detail }, { status: pgSettle.status });
+    }
+
+    if (quickpayElected && split.netCarrierSettlementCents > 0) {
+      const pgDisburse = await pgPostAccountingJournal({
+        idempotency_key: `escrow:settle:${shipment.id}:quickpay-disburse`,
+        reference_type: 'QUICKPAY_DISBURSEMENT',
+        reference_id: shipment.id,
+        description_en: `QuickPay cash disbursement (DR 2000 / CR 1010) for ${shipment.ref}`,
+        description_ar: `صرف نقدي فوري (QuickPay) للشحنة ${shipment.ref}`,
+        actor_user_id: authUser.id,
+        actor_name: authUser.full_name_en || authUser.full_name_ar,
+        actor_role: authUser.role,
+        tenant_id: authUser.tenant_id,
+        tenant_slug: authUser.role === 'SUPER_ADMIN' ? null : authUser.tenant_slug,
+        lines: [
+          {
+            account_code: '2000',
+            debit_cents: split.netCarrierSettlementCents,
+            credit_cents: 0,
+            memo: `Clear carrier AP on QuickPay payout (${shipment.ref})`,
+          },
+          {
+            account_code: '1010',
+            debit_cents: 0,
+            credit_cents: split.netCarrierSettlementCents,
+            memo: `Escrow trust cash disbursed via QuickPay (${shipment.ref})`,
+          },
+        ],
+      });
+      if (!pgDisburse.ok) {
+        return NextResponse.json({ detail: pgDisburse.detail }, { status: pgDisburse.status });
+      }
+      store.journalEntries.unshift(pgDisburse.data.journal_entry as PostedJournalEntry);
+    }
+
     const prevStatus = shipment.status;
     shipment.quickpayElected = quickpayElected;
     shipment.status = 'SETTLED';
     shipment.escrowStatus = 'RELEASED_SETTLED';
 
-    const effQpLabel = `${(feeSchedule.effectiveQuickpayBps / 100).toFixed(2)}%`;
-    const effMktLabel = `${(feeSchedule.effectiveMarketplaceBps / 100).toFixed(2)}%`;
-
-    const entry: PostedJournalEntry = {
-      id: `je-${crypto.randomUUID().slice(0, 8)}`,
-      entryNumber: `JE-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 4).toUpperCase()}`,
-      referenceType: 'ESCROW_SETTLEMENT',
-      referenceId: shipment.id,
-      descriptionEn: `${quickpayElected ? `48h QuickPay (${effQpLabel})` : 'Standard Net'} settlement (${effMktLabel} ${feeSchedule.tierNameEn}) for ${shipment.ref}`,
-      descriptionAr: `تسوية ${quickpayElected ? `السداد السريع 48 ساعة (${effQpLabel})` : 'عادية'} (عمولة ${effMktLabel} — ${feeSchedule.tierNameAr}) للشحنة ${shipment.ref}`,
-      totalDebitCents: built.validation.totalDebitCents,
-      totalCreditCents: built.validation.totalCreditCents,
-      isBalanced: built.validation.isValid,
-      postedByName: authUser.full_name_en || authUser.full_name_ar,
-      postedByRole: authUser.active_role,
-      postedAt: new Date().toISOString(),
-      lines: built.lines,
-    };
+    const entry = pgSettle.data.journal_entry as PostedJournalEntry;
     store.journalEntries.unshift(entry);
 
     recordAuditEvent({

@@ -21,12 +21,24 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api_python.accounting_auth import is_production_env
+from apps.api_python.accounting_service import (
+    AccountingError,
+    AccountingService,
+    JournalLineInput,
+)
+from apps.api_python.currency_and_accounting_v2 import MultiCurrencyFxService
 from apps.api_python.models import (
+    AccountingPeriod,
     CurrencyCode,
     DriverProfile,
+    GlAccount,
+    JournalEntry,
+    JournalLine,
     LocaleCode,
     LogisticsHub,
     PartnerInquiry,
+    PeriodStatus,
     ProcurementOrderRecord,
     ProcurementQuoteRecord,
     ProcurementRequisitionRecord,
@@ -48,6 +60,7 @@ from apps.api_python.tenant_db import (
     encrypt_dsn,
     get_isolated_tenant_sqlite_path,
     get_pg_tenant_db_name,
+    get_tenant_async_session,
     mask_dsn,
     normalize_async_dsn,
     normalize_custom_domain,
@@ -63,9 +76,14 @@ def _expected_internal_bridge_key() -> str:
     raw = (
         (os.getenv("TRUCKER_INTERNAL_API_KEY") or "").strip()
         or (os.getenv("JWT_SECRET_KEY") or "").strip()
-        or (os.getenv("DATABASE_URL") or "").strip()
-        or "trucker-os-local-internal-v1"
     )
+    if not raw:
+        if is_production_env():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY or JWT_SECRET_KEY required in production.",
+            )
+        raw = (os.getenv("DATABASE_URL") or "").strip() or "trucker-os-local-internal-v1"
     return hashlib.sha256(f"trucker-os:internal-pg-bridge:v1:{raw}".encode("utf-8")).hexdigest()
 
 
@@ -2727,3 +2745,281 @@ async def pg_cleanup_test_data(
     await session.commit()
     summary["executed"] = True
     return summary
+
+
+# ==============================================================================
+# Durable PostgreSQL Accounting Bridge Endpoints (Phase 1 Critical Remediation)
+# ==============================================================================
+
+
+class InternalJournalLinePayload(BaseModel):
+    account_code: str = Field(..., min_length=4, max_length=16)
+    debit_cents: int = Field(default=0, ge=0)
+    credit_cents: int = Field(default=0, ge=0)
+    memo: str | None = Field(default=None, max_length=240)
+
+
+class InternalPostJournalPayload(BaseModel):
+    idempotency_key: str = Field(..., min_length=4, max_length=128)
+    reference_type: str = Field(..., min_length=2, max_length=64)
+    reference_id: str = Field(..., min_length=1, max_length=128)
+    description_en: str = Field(..., min_length=2, max_length=320)
+    description_ar: str = Field(..., min_length=2, max_length=320)
+    actor_user_id: str | None = None
+    actor_name: str = "Verified Finance User"
+    actor_role: str = "ACCOUNTANT"
+    tenant_id: str | None = None
+    original_currency: str = "USD"
+    lines: list[InternalJournalLinePayload] = Field(..., min_length=2)
+
+
+class InternalReverseJournalPayload(BaseModel):
+    reason_en: str = Field(..., min_length=3, max_length=200)
+    reason_ar: str = Field(..., min_length=3, max_length=200)
+    actor_user_id: str | None = None
+    idempotency_key: str | None = Field(default=None, max_length=128)
+
+
+class InternalLockPeriodPayload(BaseModel):
+    target_status: PeriodStatus = PeriodStatus.LOCKED
+    actor_user_id: str | None = None
+
+
+def _stable_uuid(raw: str | None) -> uuid.UUID:
+    if raw:
+        try:
+            return uuid.UUID(str(raw))
+        except Exception:
+            return uuid.uuid5(uuid.NAMESPACE_URL, f"trucker-os:{raw}")
+    return uuid.uuid4()
+
+
+def _optional_uuid(raw: str | None) -> uuid.UUID | None:
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except Exception:
+        return None
+
+
+@router.get("/accounting/overview", dependencies=[Depends(require_internal_bridge_key)])
+async def pg_accounting_overview(
+    tenant_id: str | None = Query(default=None),
+    limit: int = Query(default=40, ge=1, le=200),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Return canonical DB-backed Chart of Accounts, Trial Balance, and Journals from PostgreSQL."""
+    parsed_tid = _optional_uuid(tenant_id)
+    tb = await MultiCurrencyFxService.build_trial_balance(
+        session=session,
+        display_currency=CurrencyCode.USD,
+        locale=LocaleCode.EN,
+        tenant_id=parsed_tid,
+    )
+
+    acc_rows = (
+        await session.scalars(
+            select(GlAccount)
+            .where(GlAccount.is_active.is_(True))
+            .order_by(GlAccount.account_code.asc())
+        )
+    ).all()
+    accounts = [
+        {
+            "code": a.account_code,
+            "category": a.category.value,
+            "nameEn": a.name_en,
+            "nameAr": a.name_ar,
+        }
+        for a in acc_rows
+    ]
+
+    je_stmt = select(JournalEntry).order_by(JournalEntry.posted_at.desc()).limit(limit)
+    if parsed_tid is not None:
+        je_stmt = (
+            select(JournalEntry)
+            .join(JournalLine, JournalLine.journal_entry_id == JournalEntry.id)
+            .where(JournalLine.tenant_id == parsed_tid)
+            .distinct()
+            .order_by(JournalEntry.posted_at.desc())
+            .limit(limit)
+        )
+    entries = (await session.scalars(je_stmt)).all()
+    journals = []
+    for entry in entries:
+        dto = await AccountingService._serialize_journal_entry(session, entry)
+        journals.append(
+            {
+                "id": str(dto.id),
+                "entryNumber": dto.entry_number,
+                "referenceType": dto.reference_type,
+                "referenceId": str(dto.reference_id),
+                "descriptionEn": dto.description_en,
+                "descriptionAr": dto.description_ar,
+                "totalDebitCents": dto.total_debit_cents,
+                "totalCreditCents": dto.total_credit_cents,
+                "isBalanced": dto.is_balanced,
+                "postedByName": "PostgreSQL Ledger",
+                "postedByRole": "ACCOUNTANT",
+                "postedAt": dto.posted_at.isoformat(),
+                "lines": [
+                    {
+                        "accountCode": ln.account_code,
+                        "accountNameEn": ln.account_name_en,
+                        "accountNameAr": ln.account_name_ar,
+                        "debitCents": ln.debit_cents,
+                        "creditCents": ln.credit_cents,
+                        "memoEn": ln.memo,
+                        "memoAr": ln.memo,
+                    }
+                    for ln in dto.lines
+                ],
+            }
+        )
+
+    trial_balance = [
+        {
+            "code": row.account_code,
+            "category": row.category.value,
+            "nameEn": row.account_name_en,
+            "nameAr": row.account_name_ar,
+            "debitCents": row.total_debit_cents,
+            "creditCents": row.total_credit_cents,
+            "netCents": row.total_debit_cents - row.total_credit_cents,
+        }
+        for row in tb.rows
+    ]
+
+    total_debit = sum(r["debitCents"] for r in trial_balance)
+    total_credit = sum(r["creditCents"] for r in trial_balance)
+    return {
+        "accounts": accounts,
+        "trialBalance": trial_balance,
+        "journals": journals,
+        "totals": {
+            "totalDebitCents": total_debit,
+            "totalCreditCents": total_credit,
+            "imbalanceCents": total_debit - total_credit,
+            "isBalanced": total_debit == total_credit,
+            "entriesCount": len(journals),
+        },
+    }
+
+
+@router.post("/accounting/journals", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_internal_bridge_key)])
+async def pg_post_accounting_journal(
+    body: InternalPostJournalPayload,
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Persist a balanced double-entry journal directly into PostgreSQL via AccountingService."""
+    parsed_tid = _optional_uuid(body.tenant_id)
+    parsed_actor_uid = _optional_uuid(body.actor_user_id)
+    try:
+        currency = _pg_enum_currency(body.original_currency)
+        lines = [
+            JournalLineInput(
+                account_code=ln.account_code.strip(),
+                debit_cents=ln.debit_cents,
+                credit_cents=ln.credit_cents,
+                tenant_id=parsed_tid,
+                memo=ln.memo,
+            )
+            for ln in body.lines
+        ]
+        dto = await AccountingService.post_journal_entry(
+            session,
+            idempotency_key=body.idempotency_key,
+            reference_type=body.reference_type,
+            reference_id=_stable_uuid(body.reference_id),
+            description_en=body.description_en,
+            description_ar=body.description_ar,
+            original_currency=currency,
+            created_by_user_id=parsed_actor_uid,
+            tenant_id=parsed_tid,
+            lines=lines,
+        )
+        await session.commit()
+    except (ValueError, AccountingError) as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(exc),
+        ) from exc
+
+    return {
+        "ok": True,
+        "is_balanced": dto.is_balanced,
+        "total_debit_cents": dto.total_debit_cents,
+        "total_credit_cents": dto.total_credit_cents,
+        "journal_entry": {
+            "id": str(dto.id),
+            "entryNumber": dto.entry_number,
+            "referenceType": dto.reference_type,
+            "referenceId": body.reference_id,
+            "descriptionEn": dto.description_en,
+            "descriptionAr": dto.description_ar,
+            "totalDebitCents": dto.total_debit_cents,
+            "totalCreditCents": dto.total_credit_cents,
+            "isBalanced": dto.is_balanced,
+            "postedByName": body.actor_name,
+            "postedByRole": body.actor_role,
+            "postedAt": dto.posted_at.isoformat(),
+            "lines": [
+                {
+                    "accountCode": ln.account_code,
+                    "accountNameEn": ln.account_name_en,
+                    "accountNameAr": ln.account_name_ar,
+                    "debitCents": ln.debit_cents,
+                    "creditCents": ln.credit_cents,
+                    "memoEn": ln.memo,
+                    "memoAr": ln.memo,
+                }
+                for ln in dto.lines
+            ],
+        },
+    }
+
+
+@router.post("/accounting/journals/{journal_entry_id}/reverse", dependencies=[Depends(require_internal_bridge_key)])
+async def pg_reverse_accounting_journal(
+    journal_entry_id: uuid.UUID,
+    body: InternalReverseJournalPayload,
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Post an immutable GAAP reversal entry in PostgreSQL."""
+    try:
+        dto = await AccountingService.reverse_journal_entry(
+            session,
+            journal_entry_id=journal_entry_id,
+            reason_en=body.reason_en,
+            reason_ar=body.reason_ar,
+            actor_user_id=_optional_uuid(body.actor_user_id),
+            idempotency_key=body.idempotency_key,
+        )
+        await session.commit()
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return {"ok": True, "journal_entry": dto.model_dump(mode="json")}
+
+
+@router.post("/accounting/periods/{period_id}/lock", dependencies=[Depends(require_internal_bridge_key)])
+async def pg_lock_accounting_period(
+    period_id: uuid.UUID,
+    body: InternalLockPeriodPayload,
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Lock or soft-close an accounting period in PostgreSQL."""
+    try:
+        period = await AccountingService.lock_accounting_period(
+            session,
+            period_id=period_id,
+            actor_user_id=_optional_uuid(body.actor_user_id),
+            target_status=body.target_status,
+        )
+        await session.commit()
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return {"ok": True, "id": str(period.id), "name": period.name, "status": period.status.value}

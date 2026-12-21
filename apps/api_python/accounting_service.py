@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 import secrets
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Final
 
@@ -28,15 +28,18 @@ from apps.api_python.currency_and_accounting_v2 import (
     usd_cents_to_local_minor,
 )
 from apps.api_python.models import (
+    AccountingPeriod,
     CarrierSettlement,
     CurrencyCode,
     EscrowContract,
     EscrowStatus,
+    FiscalYear,
     GlAccount,
     JournalEntry,
     JournalLine,
     JournalStatus,
     LocaleCode,
+    PeriodStatus,
     RentalStatus,
     TruckRentalBooking,
 )
@@ -52,12 +55,18 @@ GL_ACCOUNTS_RECEIVABLE: Final[str] = "1100"
 GL_FUEL_ADVANCES_RECEIVABLE: Final[str] = "1150"
 GL_CARRIER_PAYABLES: Final[str] = "2000"
 GL_SHIPPER_ESCROW_LIABILITY: Final[str] = "2100"
+GL_ESCROW_HOLD_RESERVE: Final[str] = "2150"
+GL_VAT_CUSTOMS_PAYABLE: Final[str] = "2200"
+GL_RETAINED_EARNINGS: Final[str] = "3000"
 GL_MANAGED_BROKERAGE_REVENUE: Final[str] = "4010"
 GL_FREIGHT_COMMISSION_REVENUE: Final[str] = "4020"
-GL_TRUCK_RENTAL_REVENUE: Final[str] = "4020"
+GL_TRUCK_RENTAL_REVENUE: Final[str] = "4025"
 GL_QUICKPAY_FEE_REVENUE: Final[str] = "4030"
+GL_WMS_STORAGE_REVENUE: Final[str] = "4035"
 GL_SAAS_SUBSCRIPTION_REVENUE: Final[str] = "4040"
 GL_CARRIER_LINEHAUL_COST: Final[str] = "5010"
+GL_FX_CONVERSION_EXPENSE: Final[str] = "5100"
+GL_PAYMENT_GATEWAY_OPS_EXPENSE: Final[str] = "6100"
 
 DEFAULT_COMMISSION_BPS: Final[int] = int(os.getenv("DEFAULT_PLATFORM_COMMISSION_BPS", "350"))
 QUICKPAY_DISCOUNT_BPS: Final[int] = int(os.getenv("QUICKPAY_DISCOUNT_BPS", "250"))
@@ -89,6 +98,10 @@ class InvalidSettlementStateError(AccountingError):
 
 class AccountNotFoundError(AccountingError):
     """Raised when a required GL account code is absent from gl_accounts."""
+
+
+class PeriodClosedError(AccountingError):
+    """Raised when attempting to post or reverse a journal in a SOFT_CLOSED or LOCKED period."""
 
 
 # ==============================================================================
@@ -186,6 +199,7 @@ class CarrierSettlementDTO(BaseModel):
     display_net_payout_en: str
     display_net_payout_ar: str
     journal_entry: JournalEntryDTO
+    disbursement_journal_entry: JournalEntryDTO | None = None
 
 
 # ==============================================================================
@@ -425,6 +439,66 @@ class AccountingService:
             lines=line_dtos,
         )
 
+    @staticmethod
+    async def _resolve_open_accounting_period(
+        session: AsyncSession,
+        entry_date: date,
+        tenant_id: uuid.UUID | None = None,
+    ) -> AccountingPeriod | None:
+        """Validate that the accounting period covering entry_date is OPEN (never SOFT_CLOSED or LOCKED)."""
+        period: AccountingPeriod | None = None
+        if tenant_id is not None:
+            period = await session.scalar(
+                select(AccountingPeriod)
+                .where(
+                    AccountingPeriod.tenant_id == tenant_id,
+                    AccountingPeriod.start_date <= entry_date,
+                    AccountingPeriod.end_date >= entry_date,
+                )
+                .limit(1)
+            )
+        if period is None:
+            period = await session.scalar(
+                select(AccountingPeriod)
+                .where(
+                    AccountingPeriod.tenant_id.is_(None),
+                    AccountingPeriod.start_date <= entry_date,
+                    AccountingPeriod.end_date >= entry_date,
+                )
+                .limit(1)
+            )
+        if period is None:
+            return None
+        if period.status != PeriodStatus.OPEN:
+            raise PeriodClosedError(
+                f"Accounting period {period.name} ({period.start_date}..{period.end_date}) is "
+                f"{period.status.value}; posting and reversals are blocked."
+            )
+        return period
+
+    @classmethod
+    async def lock_accounting_period(
+        cls,
+        session: AsyncSession,
+        *,
+        period_id: uuid.UUID,
+        actor_user_id: uuid.UUID | None = None,
+        target_status: PeriodStatus = PeriodStatus.LOCKED,
+    ) -> AccountingPeriod:
+        """Transition an accounting period to SOFT_CLOSED or LOCKED (immutable once LOCKED)."""
+        period = await session.scalar(
+            select(AccountingPeriod).where(AccountingPeriod.id == period_id).with_for_update()
+        )
+        if period is None:
+            raise InvalidSettlementStateError(f"Accounting period {period_id} not found.")
+        if period.status == PeriodStatus.LOCKED and target_status != PeriodStatus.LOCKED:
+            raise PeriodClosedError(f"Accounting period {period.name} is permanently LOCKED.")
+        period.status = target_status
+        period.locked_at = datetime.now(timezone.utc)
+        period.locked_by_user_id = actor_user_id
+        await session.flush()
+        return period
+
     @classmethod
     async def post_journal_entry(
         cls,
@@ -438,8 +512,10 @@ class AccountingService:
         lines: list[JournalLineInput],
         original_currency: CurrencyCode = CurrencyCode.USD,
         created_by_user_id: uuid.UUID | None = None,
+        entry_date: date | None = None,
+        tenant_id: uuid.UUID | None = None,
     ) -> JournalEntryDTO:
-        """Validate, balance-check, and persist an immutable US GAAP double-entry journal."""
+        """Validate, period-check, balance-check, and persist an immutable US GAAP double-entry journal."""
         existing = await session.scalar(
             select(JournalEntry).where(JournalEntry.idempotency_key == idempotency_key)
         )
@@ -460,6 +536,14 @@ class AccountingService:
                 f"!= SUM(credit_cents)={total_credit_cents}."
             )
 
+        effective_date = entry_date or datetime.now(timezone.utc).date()
+        effective_tenant_id = tenant_id or next(
+            (ln.tenant_id for ln in lines if ln.tenant_id is not None), None
+        )
+        open_period = await cls._resolve_open_accounting_period(
+            session, effective_date, effective_tenant_id
+        )
+
         gl_accounts = await cls._resolve_gl_accounts(
             session, {line.account_code for line in lines}
         )
@@ -472,6 +556,8 @@ class AccountingService:
             idempotency_key=idempotency_key,
             reference_type=reference_type,
             reference_id=reference_id,
+            accounting_period_id=open_period.id if open_period is not None else None,
+            entry_date=effective_date,
             description_en=description_en,
             description_ar=description_ar,
             status=JournalStatus.POSTED,
@@ -720,6 +806,39 @@ class AccountingService:
             lines=journal_lines,
         )
 
+        disbursement_journal: JournalEntryDTO | None = None
+        if quickpay_elected and split.carrier_net_payout_cents > 0:
+            # Guardrail #3: QuickPay marks settlement is_paid=True, so cash outflow MUST be posted
+            # atomically: DR 2000 Carrier Payables / CR 1010 Escrow Trust Cash (balanced in USD cents).
+            disbursement_journal = await cls.post_journal_entry(
+                session,
+                idempotency_key=f"{idem_key}:quickpay-disburse",
+                reference_type="QUICKPAY_DISBURSEMENT",
+                reference_id=escrow.id,
+                description_en=(
+                    f"QuickPay carrier cash disbursement for shipment {escrow.shipment_id}"
+                ),
+                description_ar=(
+                    f"صرف نقدي فوري للناقل (QuickPay) للشحنة {escrow.shipment_id}"
+                ),
+                original_currency=payout_currency,
+                created_by_user_id=actor_user_id,
+                lines=[
+                    JournalLineInput(
+                        account_code=GL_CARRIER_PAYABLES,
+                        debit_cents=split.carrier_net_payout_cents,
+                        tenant_id=escrow.carrier_tenant_id,
+                        memo="Clear carrier payable upon QuickPay cash disbursement",
+                    ),
+                    JournalLineInput(
+                        account_code=GL_ESCROW_TRUST_CASH,
+                        credit_cents=split.carrier_net_payout_cents,
+                        tenant_id=escrow.carrier_tenant_id,
+                        memo="Escrow trust cash disbursed via QuickPay payout",
+                    ),
+                ],
+            )
+
         fx_dto = await MultiCurrencyFxService.get_latest_rate_snapshot(session, payout_currency)
         local_payout_minor = usd_cents_to_local_minor(
             split.carrier_net_payout_cents, payout_currency, fx_dto.rate_per_usd
@@ -772,6 +891,7 @@ class AccountingService:
                 settlement.net_payout_cents, payout_currency, fx_dto.rate_per_usd, LocaleCode.AR
             ),
             journal_entry=journal,
+            disbursement_journal_entry=disbursement_journal,
         )
 
     @classmethod
@@ -886,9 +1006,11 @@ class AccountingService:
             description_ar=f"قيد عكسي للقيد {original.entry_number}: {reason_ar}",
             original_currency=currency,
             created_by_user_id=actor_user_id,
+            entry_date=original.entry_date,
             lines=mirror_lines,
         )
 
         original.status = JournalStatus.REVERSED
+        original.reversed_by_entry_id = reversal_dto.id
         await session.flush()
         return reversal_dto
