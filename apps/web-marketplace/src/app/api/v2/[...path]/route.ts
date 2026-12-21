@@ -2340,7 +2340,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     route === 'accounting/journals/validate' ||
     route === 'accounting/journals/post' ||
     route === 'accounting/journals/draft' ||
-    /^accounting\/journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(route) ||
+    /^accounting\/journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(route) ||
     route === 'accounting/actions' ||
     route === 'accounting/policies/approval' ||
     route.startsWith('accounting/ar/') ||

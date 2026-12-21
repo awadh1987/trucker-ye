@@ -1,17 +1,13 @@
 'use client';
 
 /**
- * Trucker OS (trucker-ye.online) — Phase 7 Unified EEMP-Style Accounting Workspace
+ * Trucker OS (trucker-ye.online) — Phase 7 Unified Obsidian + Amber/Gold Accounting Workspace
  *
  * Mounts and connects ALL Phases 1–5 accounting modules into one cohesive, bilingual (EN/AR)
- * 14-tab workspace for Super Admins, Tenant Admins, Shippers, and Carriers:
- *  1. Invoices (AR)               8. AP & Bank Rec
- *  2. General Ledger              9. Multi-Currency FX
- *  3. COA Tree & Trial Balance   10. Budgets
- *  4. Profit & Loss (P&L)        11. Fixed Assets
- *  5. Balance Sheet & Cash Flow  12. Periods & Governance
- *  6. Annual Statements          13. Consolidation & Outbox
- *  7. Expenses                   14. Accounting Settings
+ * 14-tab workspace styled with the Trucker OS obsidian/amber aesthetic, including the
+ * trading-ye-inspired General Ledger Voucher Register (live DR == CR pill, JV/JE search,
+ * account & date filters, expandable voucher cards, per-entry PDF export, and
+ * TREASURY_ADMIN_ROLES-gated Reversal Entry).
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
@@ -19,21 +15,28 @@ import {
   AlertTriangle,
   BookOpenCheck,
   Building2,
+  ChevronDown,
+  ChevronUp,
   Coins,
   FileSpreadsheet,
   FileText,
   FolderTree,
   Landmark,
   Layers,
+  Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Scale,
+  Search,
   Settings,
   ShieldCheck,
   TrendingUp,
   Truck,
 } from 'lucide-react';
+import type { PostedJournalEntry } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { exportRowsToPrintablePdf } from '../lib/excelPdfToolkit';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 import { Phase2AccountingDeskPanel } from './Phase2AccountingDeskPanel';
 import { Phase3StatementsAndClosePanel } from './Phase3StatementsAndClosePanel';
@@ -81,6 +84,55 @@ export const UNIFIED_ACCOUNTING_TABS: UnifiedAccountingTabSpec[] = [
   { id: 'CONSOLIDATION_OUTBOX', labelEn: 'Consolidation & Outbox', labelAr: 'التوحيد المالي والأحداث', treasuryOnly: true },
   { id: 'ACCOUNTING_SETTINGS', labelEn: 'Accounting Settings', labelAr: 'إعدادات المحاسبة' },
 ];
+
+export interface VoucherJournalRecord extends PostedJournalEntry {
+  status?: 'POSTED' | 'REVERSED' | 'DRAFT' | 'PENDING_APPROVAL' | 'REJECTED';
+}
+
+export interface VoucherFilterCriteria {
+  query?: string;
+  accountCode?: string;
+  fromDate?: string;
+  toDate?: string;
+}
+
+export function filterGeneralLedgerVouchers(
+  vouchers: VoucherJournalRecord[],
+  criteria: VoucherFilterCriteria
+): VoucherJournalRecord[] {
+  const q = (criteria.query || '').trim().toLowerCase();
+  const acct = (criteria.accountCode || '').trim();
+  const from = (criteria.fromDate || '').trim();
+  const to = (criteria.toDate || '').trim();
+
+  return vouchers.filter((v) => {
+    const entryDay = (v.postedAt || '').slice(0, 10);
+    if (from && entryDay && entryDay < from) return false;
+    if (to && entryDay && entryDay > to) return false;
+    if (acct && !(v.lines || []).some((ln) => ln.accountCode === acct)) return false;
+    if (q) {
+      const hay = [
+        v.entryNumber,
+        v.referenceType,
+        v.referenceId,
+        v.descriptionEn,
+        v.descriptionAr,
+        ...(v.lines || []).map((l) => `${l.accountCode} ${l.memoEn || ''} ${l.memoAr || ''}`),
+      ]
+        .join(' ')
+        .toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export function canExecuteVoucherReversal(role: string | undefined, voucherStatus?: string): boolean {
+  const r = (role || '').trim().toUpperCase();
+  const isTreasury = r === 'SUPER_ADMIN' || r === 'FINANCE_CONTROLLER';
+  const st = (voucherStatus || 'POSTED').trim().toUpperCase();
+  return isTreasury && st === 'POSTED';
+}
 
 interface CoaAccountRow {
   code: string;
@@ -136,6 +188,17 @@ interface CostCenterItem {
   is_profit_center: boolean;
 }
 
+interface LedgerOverviewPayload {
+  journals: VoucherJournalRecord[];
+  totals: {
+    totalDebitCents: number;
+    totalCreditCents: number;
+    imbalanceCents: number;
+    isBalanced: boolean;
+    entriesCount: number;
+  };
+}
+
 const CONTROL_CODES = new Set(['1100', '2000', '2100']);
 
 const TAB_ICON_MAP: Record<UnifiedAccountingTabId, React.ReactNode> = {
@@ -175,6 +238,15 @@ export function UnifiedAccountingWorkspace({
   const [policy, setPolicy] = useState<ApprovalPolicyPayload | null>(null);
   const [taxCodes, setTaxCodes] = useState<TaxCodeItem[]>([]);
   const [costCenters, setCostCenters] = useState<CostCenterItem[]>([]);
+  // General Ledger Voucher Register state
+  const [glOverview, setGlOverview] = useState<LedgerOverviewPayload | null>(null);
+  const [voucherQuery, setVoucherQuery] = useState('');
+  const [voucherAccount, setVoucherAccount] = useState('');
+  const [voucherFromDate, setVoucherFromDate] = useState('');
+  const [voucherToDate, setVoucherToDate] = useState('');
+  const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
+  const [reversingId, setReversingId] = useState<string | null>(null);
+  const [glFeedback, setGlFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [loadingSub, setLoadingSub] = useState(false);
 
   const canSeeConsolidation = useMemo(() => {
@@ -197,6 +269,18 @@ export function UnifiedAccountingWorkspace({
     if (res.ok) {
       const d = await res.json();
       setCoaRows(d.accounts || []);
+    }
+  }, [authFetch]);
+
+  const loadGlVouchers = useCallback(async () => {
+    setLoadingSub(true);
+    try {
+      const res = await authFetch('/v2/accounting/overview');
+      if (res.ok) {
+        setGlOverview(await res.json());
+      }
+    } finally {
+      setLoadingSub(false);
     }
   }, [authFetch]);
 
@@ -235,14 +319,78 @@ export function UnifiedAccountingWorkspace({
   }, [authFetch]);
 
   useEffect(() => {
-    if (activeTab === 'COA_TRIAL_BALANCE' && coaRows.length === 0) {
+    if ((activeTab === 'COA_TRIAL_BALANCE' || activeTab === 'GENERAL_LEDGER') && coaRows.length === 0) {
       void loadCoaTree();
+    }
+    if (activeTab === 'GENERAL_LEDGER') {
+      void loadGlVouchers();
     } else if (activeTab === 'PROFIT_LOSS') {
       void loadIncomeStatement();
     } else if (activeTab === 'ACCOUNTING_SETTINGS') {
       void loadSettings();
     }
-  }, [activeTab, coaRows.length, loadCoaTree, loadIncomeStatement, loadSettings]);
+  }, [activeTab, coaRows.length, loadCoaTree, loadGlVouchers, loadIncomeStatement, loadSettings]);
+
+  const filteredVouchers = useMemo(
+    () =>
+      filterGeneralLedgerVouchers(glOverview?.journals || [], {
+        query: voucherQuery,
+        accountCode: voucherAccount,
+        fromDate: voucherFromDate,
+        toDate: voucherToDate,
+      }),
+    [glOverview?.journals, voucherQuery, voucherAccount, voucherFromDate, voucherToDate]
+  );
+
+  const handlePrintVoucherPdf = (v: VoucherJournalRecord) => {
+    exportRowsToPrintablePdf({
+      titleEn: `Journal Voucher ${v.entryNumber}`,
+      titleAr: `سند قيد محاسبي ${v.entryNumber}`,
+      subtitleEn: `${v.referenceType} · ${v.postedAt.slice(0, 10)} · ${v.descriptionEn}`,
+      subtitleAr: `${v.referenceType} · ${v.postedAt.slice(0, 10)} · ${v.descriptionAr}`,
+      rows: (v.lines || []).map((ln) => ({
+        Account: `${ln.accountCode} ${isAr ? ln.accountNameAr : ln.accountNameEn}`,
+        Memo: (isAr ? ln.memoAr : ln.memoEn) || '—',
+        Debit: formatMoney(ln.debitCents),
+        Credit: formatMoney(ln.creditCents),
+      })),
+      locale,
+    });
+  };
+
+  const handleReverseVoucher = async (v: VoucherJournalRecord) => {
+    if (!canExecuteVoucherReversal(user?.role, v.status)) return;
+    setReversingId(v.id);
+    setGlFeedback(null);
+    try {
+      const res = await authFetch(`/v2/accounting/journals/${v.id}/reverse`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reason_en: `Controller reversal of ${v.entryNumber}`,
+          reason_ar: `قيد عكسي معتمد للسند ${v.entryNumber}`,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setGlFeedback({
+          kind: 'err',
+          text: data.detail || t('Reversal rejected by ledger guard.', 'تم رفض القيد العكسي.'),
+        });
+      } else {
+        setGlFeedback({
+          kind: 'ok',
+          text: t(
+            `Mirror reversal posted: ${data.entry_number || 'REVERSED'} (original entry remains immutable).`,
+            `تم ترحيل القيد العكسي بنجاح: ${data.entry_number || 'REVERSED'} (مع بقاء القيد الأصلي غير قابل للتعديل).`
+          ),
+        });
+        await loadGlVouchers();
+      }
+    } finally {
+      setReversingId(null);
+    }
+  };
 
   const coaGrouped = useMemo(() => {
     const groups: Record<string, CoaAccountRow[]> = {
@@ -265,12 +413,12 @@ export function UnifiedAccountingWorkspace({
 
   return (
     <div className="space-y-5" dir={isAr ? 'rtl' : 'ltr'}>
-      {/* Unified EEMP-Style Navigation Strip */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-card)] p-3 sm:p-4 space-y-3">
+      {/* Unified Obsidian + Amber/Gold Navigation Strip */}
+      <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/10 p-4 sm:p-5 space-y-3.5 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold flex items-center gap-2">
-              <FileText className="w-4 h-4 text-amber-500" />
+            <h2 className="text-base sm:text-lg font-extrabold flex items-center gap-2 text-[var(--text-primary)]">
+              <FileText className="w-4 h-4 text-amber-400" />
               <span>
                 {t(
                   'Enterprise Accounting Suite (US GAAP & IAS/IFRS)',
@@ -285,7 +433,7 @@ export function UnifiedAccountingWorkspace({
               )}
             </p>
           </div>
-          <span className="rounded-full bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 text-[11px] font-bold text-emerald-500">
+          <span className="rounded-full bg-emerald-500/15 border border-emerald-500/35 px-3 py-1 text-[11px] font-extrabold text-emerald-400">
             {mode === 'SUPER_ADMIN'
               ? t('Global Platform Scope', 'نطاق المنصة العام')
               : t('Isolated Tenant Scope', 'نطاق المؤسسة المعزول')}
@@ -303,7 +451,7 @@ export function UnifiedAccountingWorkspace({
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                   active
                     ? 'bg-amber-500 text-slate-950 shadow-sm'
-                    : 'border border-[var(--border-subtle)] theme-muted hover:text-[var(--text-primary)] hover:border-amber-500/40'
+                    : 'bg-slate-950/60 border border-[var(--border-subtle)] theme-muted hover:text-amber-300 hover:border-amber-500/40'
                 }`}
               >
                 {TAB_ICON_MAP[tab.id]}
@@ -319,19 +467,227 @@ export function UnifiedAccountingWorkspace({
         <Phase2AccountingDeskPanel />
       )}
 
+      {activeTab === 'GENERAL_LEDGER' && (
+        <div className="space-y-5">
+          {/* trading-ye-Inspired General Ledger Voucher Register */}
+          <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-[var(--text-primary)] flex items-center gap-2">
+                  <BookOpenCheck className="h-4 w-4 text-amber-400" />
+                  {t('General Ledger Voucher Register (Immutable Double-Entry)', 'سجل القيود والسندات المحاسبية (القيد المزدوج غير القابل للتعديل)')}
+                </h3>
+                <p className="text-xs theme-muted">
+                  {t('Search JV/JE vouchers, inspect lines, export PDF, or post mirror reversals (Controller/Super Admin).', 'ابحث في سندات القيد، استعرض الأسطر، صدّر PDF، أو أنشئ قيداً عكسياً معتمداً.')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {glOverview && (
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold border ${
+                      glOverview.totals.isBalanced
+                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
+                        : 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                    }`}
+                  >
+                    <Scale className="w-3.5 h-3.5" />
+                    {glOverview.totals.isBalanced
+                      ? t('DR == CR · 0 Drift', 'المدين == الدائن · صفر انحراف')
+                      : t('DR != CR Imbalance', 'يوجد فرق توازن')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void loadGlVouchers()}
+                  disabled={loadingSub}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingSub ? 'animate-spin' : ''}`} />
+                  {t('Sync Vouchers', 'تحديث السندات')}
+                </button>
+              </div>
+            </div>
+
+            {glFeedback && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
+                  glFeedback.kind === 'ok'
+                    ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                    : 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                }`}
+              >
+                {glFeedback.text}
+              </div>
+            )}
+
+            {/* Search, Account & Date Filters */}
+            <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 theme-muted absolute top-2.5 start-3 pointer-events-none" />
+                <input
+                  value={voucherQuery}
+                  onChange={(e) => setVoucherQuery(e.target.value)}
+                  placeholder={t('Search JV-*, JE-*, ref, memo...', 'بحث برقم السند أو المرجع أو البيان...')}
+                  className="theme-input rounded-xl ps-8 pe-3 py-2 text-xs w-full"
+                />
+              </div>
+              <select
+                value={voucherAccount}
+                onChange={(e) => setVoucherAccount(e.target.value)}
+                className="theme-input rounded-xl px-3 py-2 text-xs w-full"
+              >
+                <option value="">{t('All GL Accounts', 'جميع الحسابات')}</option>
+                {coaRows.map((a) => (
+                  <option key={a.code} value={a.code}>
+                    {a.code} — {isAr ? a.nameAr || a.name_ar : a.nameEn || a.name_en}
+                  </option>
+                ))}
+              </select>
+              <input
+                type="date"
+                value={voucherFromDate}
+                onChange={(e) => setVoucherFromDate(e.target.value)}
+                aria-label={t('From Date', 'من تاريخ')}
+                className="theme-input rounded-xl px-3 py-2 text-xs w-full"
+              />
+              <input
+                type="date"
+                value={voucherToDate}
+                onChange={(e) => setVoucherToDate(e.target.value)}
+                aria-label={t('To Date', 'إلى تاريخ')}
+                className="theme-input rounded-xl px-3 py-2 text-xs w-full"
+              />
+            </div>
+
+            {/* Expandable Voucher Cards */}
+            <div className="space-y-2.5">
+              {filteredVouchers.map((v) => {
+                const isExpanded = expandedVoucherId === v.id;
+                const statusLabel = (v.status || 'POSTED').toUpperCase();
+                const allowReverse = canExecuteVoucherReversal(user?.role, statusLabel);
+                return (
+                  <div
+                    key={v.id}
+                    className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 overflow-hidden"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                      <button
+                        type="button"
+                        onClick={() => setExpandedVoucherId(isExpanded ? null : v.id)}
+                        className="flex items-center gap-2.5 text-start cursor-pointer min-w-0 flex-1"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4 text-amber-400 shrink-0" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 theme-muted shrink-0" />
+                        )}
+                        <span className="font-mono text-xs font-extrabold text-amber-400" dir="ltr">
+                          {v.entryNumber}
+                        </span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold border ${
+                            statusLabel === 'REVERSED'
+                              ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                              : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <span className="text-xs text-[var(--text-primary)] truncate">
+                          {isAr ? v.descriptionAr : v.descriptionEn}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-[11px] font-mono theme-muted" dir="ltr">
+                          {v.postedAt.slice(0, 10)}
+                        </span>
+                        <span className="text-xs font-mono font-extrabold text-emerald-400" dir="ltr">
+                          {formatMoney(v.totalDebitCents)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintVoucherPdf(v)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-bold theme-muted hover:text-amber-300 cursor-pointer"
+                        >
+                          <Printer className="w-3 h-3" /> PDF
+                        </button>
+                        {allowReverse && (
+                          <button
+                            type="button"
+                            disabled={reversingId === v.id}
+                            onClick={() => void handleReverseVoucher(v)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-bold text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            {reversingId === v.id
+                              ? t('Reversing...', 'جاري العكس...')
+                              : t('Reversal Entry', 'قيد عكسي')}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="border-t border-white/10 bg-slate-950/80 px-4 py-3 overflow-x-auto">
+                        <table className="min-w-full text-xs">
+                          <thead className="theme-muted border-b border-white/10">
+                            <tr>
+                              <th className="py-1.5 text-start">{t('GL Account', 'الحساب')}</th>
+                              <th className="py-1.5 text-start">{t('Memo', 'البيان')}</th>
+                              <th className="py-1.5 text-end">{t('Debit', 'مدين')}</th>
+                              <th className="py-1.5 text-end">{t('Credit', 'دائن')}</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/5">
+                            {(v.lines || []).map((ln, idx) => (
+                              <tr key={`${v.id}-${ln.accountCode}-${idx}`}>
+                                <td className="py-1.5">
+                                  <span className="font-mono font-bold text-amber-400 me-1.5">{ln.accountCode}</span>
+                                  <span>{isAr ? ln.accountNameAr : ln.accountNameEn}</span>
+                                </td>
+                                <td className="py-1.5 theme-muted">{(isAr ? ln.memoAr : ln.memoEn) || '—'}</td>
+                                <td className="py-1.5 text-end font-mono" dir="ltr">
+                                  {ln.debitCents > 0 ? formatMoney(ln.debitCents) : '—'}
+                                </td>
+                                <td className="py-1.5 text-end font-mono" dir="ltr">
+                                  {ln.creditCents > 0 ? formatMoney(ln.creditCents) : '—'}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {filteredVouchers.length === 0 && (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-5 text-center text-xs theme-muted">
+                  {t('No vouchers match the active filters.', 'لا توجد سندات مطابقة لمعايير البحث.')}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <Phase3StatementsAndClosePanel />
+        </div>
+      )}
+
       {activeTab === 'COA_TRIAL_BALANCE' && (
         <div className="space-y-5">
-          {/* Hierarchical COA Tree */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+          {/* Hierarchical Obsidian + Amber COA Tree */}
+          <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <FolderTree className="h-4 w-4 text-amber-600" />
+              <h3 className="text-base font-extrabold text-[var(--text-primary)] flex items-center gap-2">
+                <FolderTree className="h-4 w-4 text-amber-400" />
                 {t('Chart of Accounts Tree (Canonical 40+ Accounts)', 'شجرة دليل الحسابات الموحد')}
               </h3>
               <button
                 type="button"
                 onClick={() => void loadCoaTree()}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 px-3 py-1.5 text-xs font-bold theme-muted hover:text-amber-300 cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 {t('Refresh COA', 'تحديث الدليل')}
@@ -339,19 +695,19 @@ export function UnifiedAccountingWorkspace({
             </div>
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
               {Object.entries(coaGrouped).map(([cat, rows]) => (
-                <div key={cat} className="rounded-xl border border-slate-200 p-3 space-y-1.5">
-                  <div className="text-xs font-extrabold uppercase tracking-wide text-slate-700 border-b border-slate-100 pb-1">
+                <div key={cat} className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-3.5 space-y-2">
+                  <div className="text-xs font-extrabold uppercase tracking-wider text-amber-400 border-b border-white/10 pb-1.5">
                     {cat} ({rows.length})
                   </div>
                   <ul className="space-y-1 max-h-56 overflow-y-auto text-xs">
                     {rows.map((acc) => (
                       <li key={acc.code} className="flex items-center justify-between gap-2 py-0.5">
-                        <span className="truncate text-slate-800">
-                          <span className="font-mono font-bold text-slate-950 me-1.5">{acc.code}</span>
+                        <span className="truncate text-[var(--text-primary)]">
+                          <span className="font-mono font-bold text-amber-300 me-1.5">{acc.code}</span>
                           {isAr ? acc.nameAr || acc.name_ar : acc.nameEn || acc.name_en}
                         </span>
                         {CONTROL_CODES.has(acc.code) && (
-                          <span className="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                          <span className="shrink-0 rounded bg-amber-500/20 border border-amber-500/40 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-300">
                             CTRL
                           </span>
                         )}
@@ -368,14 +724,14 @@ export function UnifiedAccountingWorkspace({
       )}
 
       {activeTab === 'PROFIT_LOSS' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <TrendingUp className="h-4 w-4 text-emerald-600" />
+              <h3 className="text-base font-extrabold text-[var(--text-primary)] flex items-center gap-2">
+                <TrendingUp className="h-4 w-4 text-emerald-400" />
                 {t('Income Statement — Profit & Loss (P&L)', 'قائمة الدخل — الأرباح والخسائر')}
               </h3>
-              <p className="text-xs text-slate-500">
+              <p className="text-xs theme-muted">
                 {t('Live PostgreSQL revenue & expense aggregation (excluding drafts/pending approvals).', 'تجميع مباشر من PostgreSQL للإيرادات والمصروفات المرحلة.')}
               </p>
             </div>
@@ -383,7 +739,7 @@ export function UnifiedAccountingWorkspace({
               type="button"
               onClick={() => void loadIncomeStatement()}
               disabled={loadingSub}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingSub ? 'animate-spin' : ''}`} />
               {t('Refresh', 'تحديث')}
@@ -393,62 +749,61 @@ export function UnifiedAccountingWorkspace({
           {pnl ? (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-3">
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
-                  <div className="text-xs text-slate-600">{t('Total Revenue', 'إجمالي الإيرادات')}</div>
-                  <div className="text-lg font-extrabold text-emerald-700 font-mono" dir="ltr">
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5">
+                  <div className="text-xs theme-muted">{t('Total Revenue', 'إجمالي الإيرادات')}</div>
+                  <div className="text-lg font-extrabold text-emerald-400 font-mono" dir="ltr">
                     {pnl.display_total_revenue || formatMoney(pnl.total_revenue_cents)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
-                  <div className="text-xs text-slate-600">{t('Total Expenses', 'إجمالي المصروفات')}</div>
-                  <div className="text-lg font-extrabold text-rose-700 font-mono" dir="ltr">
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5">
+                  <div className="text-xs theme-muted">{t('Total Expenses', 'إجمالي المصروفات')}</div>
+                  <div className="text-lg font-extrabold text-rose-400 font-mono" dir="ltr">
                     {pnl.display_total_expense || formatMoney(pnl.total_expense_cents)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                  <div className="text-xs text-slate-600">{t('Net Income / (Loss)', 'صافي الربح / (الخسارة)')}</div>
-                  <div className="text-lg font-extrabold text-slate-900 font-mono" dir="ltr">
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5">
+                  <div className="text-xs theme-muted">{t('Net Income / (Loss)', 'صافي الربح / (الخسارة)')}</div>
+                  <div className="text-lg font-extrabold text-amber-300 font-mono" dir="ltr">
                     {pnl.display_net_income || formatMoney(pnl.net_income_cents)}
                   </div>
                 </div>
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
-                <div className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div className="text-xs font-bold uppercase text-emerald-700">{t('Revenue Lines', 'بنود الإيرادات')}</div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-3.5 space-y-2">
+                  <div className="text-xs font-extrabold uppercase text-emerald-400">{t('Revenue Lines', 'بنود الإيرادات')}</div>
                   {(pnl.revenue_lines || []).map((ln) => (
-                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-slate-100 py-1">
-                      <span><strong className="font-mono me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
-                      <span className="font-mono font-semibold" dir="ltr">{ln.display_amount}</span>
+                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-white/10 py-1">
+                      <span><strong className="font-mono text-amber-300 me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
+                      <span className="font-mono font-semibold text-emerald-300" dir="ltr">{ln.display_amount}</span>
                     </div>
                   ))}
                   {(!pnl.revenue_lines || pnl.revenue_lines.length === 0) && (
-                    <div className="text-xs text-slate-400">{t('No posted revenue yet.', 'لا توجد إيرادات مرحلة بعد.')}</div>
+                    <div className="text-xs theme-muted">{t('No posted revenue yet.', 'لا توجد إيرادات مرحلة بعد.')}</div>
                   )}
                 </div>
 
-                <div className="rounded-xl border border-slate-200 p-3 space-y-2">
-                  <div className="text-xs font-bold uppercase text-rose-700">{t('Expense Lines', 'بنود المصروفات')}</div>
+                <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-3.5 space-y-2">
+                  <div className="text-xs font-extrabold uppercase text-rose-400">{t('Expense Lines', 'بنود المصروفات')}</div>
                   {(pnl.expense_lines || []).map((ln) => (
-                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-slate-100 py-1">
-                      <span><strong className="font-mono me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
-                      <span className="font-mono font-semibold" dir="ltr">{ln.display_amount}</span>
+                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-white/10 py-1">
+                      <span><strong className="font-mono text-amber-300 me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
+                      <span className="font-mono font-semibold text-rose-300" dir="ltr">{ln.display_amount}</span>
                     </div>
                   ))}
                   {(!pnl.expense_lines || pnl.expense_lines.length === 0) && (
-                    <div className="text-xs text-slate-400">{t('No posted expenses yet.', 'لا توجد مصروفات مرحلة بعد.')}</div>
+                    <div className="text-xs theme-muted">{t('No posted expenses yet.', 'لا توجد مصروفات مرحلة بعد.')}</div>
                   )}
                 </div>
               </div>
             </div>
           ) : (
-            <div className="text-xs text-slate-500">{t('Loading income statement...', 'جاري تحميل قائمة الدخل...')}</div>
+            <div className="text-xs theme-muted">{t('Loading income statement...', 'جاري تحميل قائمة الدخل...')}</div>
           )}
         </div>
       )}
 
-      {(activeTab === 'GENERAL_LEDGER' ||
-        activeTab === 'BALANCE_CASH_FLOW' ||
+      {(activeTab === 'BALANCE_CASH_FLOW' ||
         activeTab === 'ANNUAL_STATEMENTS' ||
         activeTab === 'PERIODS_GOVERNANCE') && <Phase3StatementsAndClosePanel />}
 
@@ -459,17 +814,17 @@ export function UnifiedAccountingWorkspace({
       {activeTab === 'CONSOLIDATION_OUTBOX' && canSeeConsolidation && <Phase5ConsolidationOutboxPanel />}
 
       {activeTab === 'ACCOUNTING_SETTINGS' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+        <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
           <div className="flex items-center justify-between">
-            <h3 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Settings className="h-4 w-4 text-slate-700" />
+            <h3 className="text-base font-extrabold text-[var(--text-primary)] flex items-center gap-2">
+              <Settings className="h-4 w-4 text-amber-400" />
               {t('Accounting Settings: Approval Policy, Tax Codes & Cost Centers', 'إعدادات المحاسبة: سياسات الاعتماد، الضرائب، ومراكز التكلفة')}
             </h3>
             <button
               type="button"
               onClick={() => void loadSettings()}
               disabled={loadingSub}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingSub ? 'animate-spin' : ''}`} />
               {t('Refresh', 'تحديث')}
@@ -477,42 +832,42 @@ export function UnifiedAccountingWorkspace({
           </div>
 
           <div className="grid gap-4 md:grid-cols-3">
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
-              <div className="font-bold text-slate-900">{t('Maker-Checker SoD Policy', 'سياسة الرقابة الثنائية')}</div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-4 space-y-2 text-xs">
+              <div className="font-extrabold text-amber-400">{t('Maker-Checker SoD Policy', 'سياسة الرقابة الثنائية')}</div>
               {policy ? (
-                <ul className="space-y-1 text-slate-600">
-                  <li>{t('Manual Journal Threshold', 'حد القيد اليدوي')}: <strong>{formatMoney(policy.manual_journal_threshold_cents)}</strong></li>
-                  <li>{t('Reversal Approval', 'اعتماد العكس')}: <strong>{policy.reversal_requires_approval ? 'REQUIRED' : 'OPTIONAL'}</strong></li>
-                  <li>{t('Period Close Dual Control', 'رقابة إقفال الفترة')}: <strong>{policy.period_close_requires_dual_control ? 'ENFORCED' : 'STANDARD'}</strong></li>
+                <ul className="space-y-1.5 theme-muted">
+                  <li>{t('Manual Journal Threshold', 'حد القيد اليدوي')}: <strong className="text-[var(--text-primary)]">{formatMoney(policy.manual_journal_threshold_cents)}</strong></li>
+                  <li>{t('Reversal Approval', 'اعتماد العكس')}: <strong className="text-emerald-400">{policy.reversal_requires_approval ? 'REQUIRED' : 'OPTIONAL'}</strong></li>
+                  <li>{t('Period Close Dual Control', 'رقابة إقفال الفترة')}: <strong className="text-emerald-400">{policy.period_close_requires_dual_control ? 'ENFORCED' : 'STANDARD'}</strong></li>
                 </ul>
               ) : (
-                <div className="text-slate-400">{t('Loading policy...', 'جاري التحميل...')}</div>
+                <div className="theme-muted">{t('Loading policy...', 'جاري التحميل...')}</div>
               )}
             </div>
 
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
-              <div className="font-bold text-slate-900">{t(`Active Tax Codes (${taxCodes.length})`, `أكواد الضرائب النشطة (${taxCodes.length})`)}</div>
-              <ul className="space-y-1 max-h-44 overflow-y-auto text-slate-600">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-4 space-y-2 text-xs">
+              <div className="font-extrabold text-amber-400">{t(`Active Tax Codes (${taxCodes.length})`, `أكواد الضرائب النشطة (${taxCodes.length})`)}</div>
+              <ul className="space-y-1 max-h-44 overflow-y-auto theme-muted">
                 {taxCodes.map((tc) => (
                   <li key={tc.id} className="flex justify-between">
-                    <span className="font-mono font-semibold text-slate-800">{tc.code}</span>
+                    <span className="font-mono font-bold text-[var(--text-primary)]">{tc.code}</span>
                     <span>{tc.country_iso2} · GL {tc.gl_account_code}</span>
                   </li>
                 ))}
               </ul>
             </div>
 
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2 text-xs">
-              <div className="font-bold text-slate-900">{t(`Cost & Profit Centers (${costCenters.length})`, `مراكز التكلفة والربحية (${costCenters.length})`)}</div>
-              <ul className="space-y-1 max-h-44 overflow-y-auto text-slate-600">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-4 space-y-2 text-xs">
+              <div className="font-extrabold text-amber-400">{t(`Cost & Profit Centers (${costCenters.length})`, `مراكز التكلفة والربحية (${costCenters.length})`)}</div>
+              <ul className="space-y-1 max-h-44 overflow-y-auto theme-muted">
                 {costCenters.map((cc) => (
                   <li key={cc.id} className="flex justify-between">
-                    <span className="font-mono font-semibold text-slate-800">{cc.code}</span>
+                    <span className="font-mono font-bold text-[var(--text-primary)]">{cc.code}</span>
                     <span>{cc.center_type}</span>
                   </li>
                 ))}
                 {costCenters.length === 0 && (
-                  <li className="text-slate-400">{t('No cost centers created yet.', 'لا توجد مراكز تكلفة بعد.')}</li>
+                  <li className="theme-muted">{t('No cost centers created yet.', 'لا توجد مراكز تكلفة بعد.')}</li>
                 )}
               </ul>
             </div>

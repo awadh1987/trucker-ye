@@ -758,7 +758,7 @@ export async function handleAccountingPost(
     sub.startsWith('outbox/') ||
     sub === 'policies/approval' ||
     sub === 'journals/draft' ||
-    /^journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(sub)
+    /^journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(sub)
   ) {
     const treasuryOnly =
       sub === 'bank/accounts' ||
@@ -778,7 +778,7 @@ export async function handleAccountingPost(
       sub === 'outbox/process' ||
       /^outbox\/[0-9a-f-]{36}\/replay$/i.test(sub) ||
       sub === 'policies/approval' ||
-      /^journals\/[0-9a-f-]{36}\/(approve|reject)$/i.test(sub);
+      /^journals\/[0-9a-f-]{36}\/(approve|reject|reverse)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {
       return NextResponse.json(
         { detail: `Forbidden: Role '${user.role}' requires SUPER_ADMIN or FINANCE_CONTROLLER.` },

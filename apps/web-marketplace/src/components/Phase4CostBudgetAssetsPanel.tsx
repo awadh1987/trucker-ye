@@ -176,16 +176,16 @@ export function Phase4CostBudgetAssetsPanel() {
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+    <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+          <h3 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
             <Layers className="h-5 w-5 text-indigo-600" />
             {isAr
               ? 'مراكز التكلفة والربحية، الموازنات، وسجل أصول الأسطول (Phase 4)'
               : 'Cost/Profit Centers, Budgets & IAS 16/36 Fleet Fixed Assets'}
           </h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs theme-muted">
             {isAr
               ? 'ربحية المسارات والشاحنات، انحرافات الموازنة والتنبؤ المتدحرج، وإهلاك وانخفاض قيمة الأصول'
               : 'Corridor/Truck/Tender Profitability, Variance Alerts & Rolling Forecasts, IAS 16 Depreciation & IAS 36 Impairment'}
@@ -204,7 +204,7 @@ export function Phase4CostBudgetAssetsPanel() {
             type="button"
             onClick={() => void loadAll()}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 theme-input rounded-xl px-3 py-1.5 text-xs font-semibold theme-muted hover:bg-slate-950/50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
             {isAr ? 'تحديث' : 'Refresh'}
@@ -212,7 +212,7 @@ export function Phase4CostBudgetAssetsPanel() {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] pb-2">
         {(
           [
             ['PROFITABILITY', isAr ? 'الربحية والتكاليف' : 'Profitability & Costing', BarChart3],
@@ -225,7 +225,7 @@ export function Phase4CostBudgetAssetsPanel() {
             type="button"
             onClick={() => setTab(key)}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold ${
-              tab === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              tab === key ? 'bg-amber-500 text-slate-950 font-extrabold' : 'bg-slate-900/70 theme-muted hover:text-amber-300 border border-[var(--border-subtle)]'
             }`}
           >
             <Icon className="h-3.5 w-3.5" />
@@ -243,16 +243,16 @@ export function Phase4CostBudgetAssetsPanel() {
                 type="button"
                 onClick={() => setDimension(d)}
                 className={`rounded-md px-2.5 py-1 text-[11px] font-semibold ${
-                  dimension === d ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-700'
+                  dimension === d ? 'bg-amber-500 text-slate-950 font-extrabold' : 'bg-slate-900/70 theme-muted border border-[var(--border-subtle)]'
                 }`}
               >
                 {d}
               </button>
             ))}
           </div>
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
             <table className="min-w-full text-xs">
-              <thead className="bg-slate-50 text-slate-600">
+              <thead className="bg-slate-950/70 theme-muted">
                 <tr>
                   <th className="px-3 py-2 text-left">Dimension</th>
                   <th className="px-3 py-2 text-right">Revenue</th>
@@ -262,7 +262,7 @@ export function Phase4CostBudgetAssetsPanel() {
                   <th className="px-3 py-2 text-right">Margin %</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-white/10">
                 {profitItems.map((p) => (
                   <tr key={p.dimension_key}>
                     <td className="px-3 py-2 font-semibold">{p.label_code}</td>
@@ -275,7 +275,7 @@ export function Phase4CostBudgetAssetsPanel() {
                 ))}
                 {profitItems.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                    <td colSpan={6} className="px-3 py-4 text-center theme-muted">
                       {isAr ? 'لا توجد حركات مصنفة على هذا البعد بعد.' : 'No tagged journal lines for this dimension yet.'}
                     </td>
                   </tr>
@@ -292,7 +292,7 @@ export function Phase4CostBudgetAssetsPanel() {
             <select
               value={selectedBudgetId}
               onChange={(e) => setSelectedBudgetId(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              className="theme-input rounded-xl px-3 py-1.5 text-xs"
             >
               {budgets.map((b) => (
                 <option key={b.id} value={b.id}>
@@ -301,9 +301,9 @@ export function Phase4CostBudgetAssetsPanel() {
               ))}
             </select>
           )}
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
             <table className="min-w-full text-xs">
-              <thead className="bg-slate-50 text-slate-600">
+              <thead className="bg-slate-950/70 theme-muted">
                 <tr>
                   <th className="px-3 py-2 text-left">GL Account</th>
                   <th className="px-3 py-2 text-right">Budget</th>
@@ -313,7 +313,7 @@ export function Phase4CostBudgetAssetsPanel() {
                   <th className="px-3 py-2 text-center">Alert</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-white/10">
                 {varianceItems.map((v) => (
                   <tr key={v.account_code}>
                     <td className="px-3 py-2 font-semibold">{v.account_code} · {v.account_name_en}</td>
@@ -325,10 +325,10 @@ export function Phase4CostBudgetAssetsPanel() {
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                           v.alert_status === 'OVER_BUDGET'
-                            ? 'bg-rose-100 text-rose-800'
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                             : v.alert_status === 'WARNING'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
+                            ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+                            : 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                         }`}
                       >
                         {v.alert_status}
@@ -338,7 +338,7 @@ export function Phase4CostBudgetAssetsPanel() {
                 ))}
                 {varianceItems.length === 0 && (
                   <tr>
-                    <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                    <td colSpan={6} className="px-3 py-4 text-center theme-muted">
                       {isAr ? 'لا توجد موازنات مسجلة بعد.' : 'No budgets configured yet.'}
                     </td>
                   </tr>
@@ -351,13 +351,13 @@ export function Phase4CostBudgetAssetsPanel() {
 
       {tab === 'ASSETS' && (
         <div className="space-y-3">
-          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700">
+          <div className="rounded-lg bg-slate-950/60 border border-[var(--border-subtle)] px-3 py-2 text-xs font-semibold theme-muted">
             {isAr ? 'إجمالي القيمة الدفترية الصافية للأصول النشطة (NBV):' : 'Total Active Fleet & Facility Net Book Value (NBV):'}{' '}
-            <span className="text-slate-900 font-bold">{formatMoney(totalNbvCents)}</span>
+            <span className="text-[var(--text-primary)] font-bold">{formatMoney(totalNbvCents)}</span>
           </div>
-          <div className="overflow-x-auto rounded-lg border border-slate-200">
+          <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
             <table className="min-w-full text-xs">
-              <thead className="bg-slate-50 text-slate-600">
+              <thead className="bg-slate-950/70 theme-muted">
                 <tr>
                   <th className="px-3 py-2 text-left">Asset Code</th>
                   <th className="px-3 py-2 text-left">Name</th>
@@ -368,7 +368,7 @@ export function Phase4CostBudgetAssetsPanel() {
                   <th className="px-3 py-2 text-center">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-white/10">
                 {assets.map((a) => (
                   <tr key={a.id}>
                     <td className="px-3 py-2 font-mono font-semibold">{a.asset_code}</td>
@@ -382,7 +382,7 @@ export function Phase4CostBudgetAssetsPanel() {
                 ))}
                 {assets.length === 0 && (
                   <tr>
-                    <td colSpan={7} className="px-3 py-4 text-center text-slate-500">
+                    <td colSpan={7} className="px-3 py-4 text-center theme-muted">
                       {isAr ? 'لا توجد أصول ثابتة مسجلة بعد.' : 'No fixed assets capitalized yet.'}
                     </td>
                   </tr>

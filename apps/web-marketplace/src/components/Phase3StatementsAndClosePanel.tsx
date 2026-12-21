@@ -343,16 +343,16 @@ export function Phase3StatementsAndClosePanel() {
   };
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+    <div className="theme-card rounded-2xl border border-amber-500/25 bg-gradient-to-br from-[#0F172A]/95 via-[#0F172A]/85 to-amber-500/5 p-5 shadow-lg space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+          <h3 className="text-lg font-bold text-[var(--text-primary)] flex items-center gap-2">
             <ShieldCheck className="h-5 w-5 text-emerald-600" />
             {isAr
               ? 'القوائم المالية، إقفال الفترات، والرقابة الثنائية (Phase 3)'
               : 'IAS 1/7 Financial Statements, Period Close & Maker-Checker SoD'}
           </h3>
-          <p className="text-xs text-slate-500">
+          <p className="text-xs theme-muted">
             {isAr
               ? 'الميزانية العمومية، التدفقات النقدية، التغير في حقوق الملكية، كشف الحساب، وتصدير Excel/PDF'
               : 'Classified Balance Sheet, Indirect Cash Flow, Equity Changes, Account Drill-Down & Excel/CSV/PDF Export'}
@@ -383,7 +383,7 @@ export function Phase3StatementsAndClosePanel() {
               void loadCloseAndGovernance();
             }}
             disabled={busy}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 theme-input rounded-xl px-3 py-1.5 text-xs font-semibold theme-muted hover:bg-slate-950/50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
             {isAr ? 'تحديث' : 'Refresh'}
@@ -395,15 +395,15 @@ export function Phase3StatementsAndClosePanel() {
         <div
           className={`rounded-lg px-3 py-2 text-xs font-medium ${
             feedback.kind === 'ok'
-              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border border-rose-200'
+              ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+              : 'bg-rose-500/15 text-rose-300 border border-rose-500/30'
           }`}
         >
           {feedback.text}
         </div>
       )}
 
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
+      <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] pb-2">
         {(
           [
             ['STATEMENTS', isAr ? 'القوائم المالية' : 'Statements'],
@@ -423,7 +423,7 @@ export function Phase3StatementsAndClosePanel() {
               }
             }}
             className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              tab === key ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              tab === key ? 'bg-amber-500 text-slate-950 font-extrabold' : 'bg-slate-900/70 theme-muted hover:text-amber-300 border border-[var(--border-subtle)]'
             }`}
           >
             {label}
@@ -433,52 +433,52 @@ export function Phase3StatementsAndClosePanel() {
 
       {tab === 'STATEMENTS' && balanceSheet && (
         <div className="grid gap-4 md:grid-cols-3">
-          <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+          <div className="rounded-xl border border-[var(--border-subtle)] p-4 space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase text-slate-500">
+              <span className="text-xs font-bold uppercase theme-muted">
                 {isAr ? 'الميزانية العمومية' : 'Balance Sheet'}
               </span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                   balanceSheet.accounting_equation_balanced
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : 'bg-rose-100 text-rose-800'
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                    : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                 }`}
               >
                 {balanceSheet.accounting_equation_balanced ? 'A = L + E' : 'IMBALANCED'}
               </span>
             </div>
-            <div className="text-sm font-semibold text-slate-900">
+            <div className="text-sm font-semibold text-[var(--text-primary)]">
               {isAr ? 'الأصول' : 'Total Assets'}: {balanceSheet.totals.display_total_assets}
             </div>
-            <div className="text-xs text-slate-600">
+            <div className="text-xs theme-muted">
               {isAr ? 'الالتزامات' : 'Liabilities'}: {balanceSheet.totals.display_total_liabilities} ·{' '}
               {isAr ? 'حقوق الملكية' : 'Equity'}: {balanceSheet.totals.display_total_equity}
             </div>
-            <div className="text-[11px] text-amber-700 bg-amber-50 rounded p-2">
+            <div className="text-[11px] text-amber-300 bg-amber-500/15 border border-amber-500/30 rounded p-2">
               {isAr ? 'نقد الضمان المقيد (1010)' : 'Restricted Escrow Cash (1010)'}:{' '}
               {formatMoney(balanceSheet.cash_disclosure.restricted_escrow_trust_cash_1010_cents)}
             </div>
           </div>
 
           {cashFlow && (
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+            <div className="rounded-xl border border-[var(--border-subtle)] p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase text-slate-500">
+                <span className="text-xs font-bold uppercase theme-muted">
                   {isAr ? 'التدفقات النقدية (IAS 7)' : 'Cash Flow (IAS 7)'}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                    cashFlow.is_reconciled ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                    cashFlow.is_reconciled ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                   }`}
                 >
                   {cashFlow.is_reconciled ? 'RECONCILED' : 'DIFF'}
                 </span>
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
                 {isAr ? 'صافي التشغيل' : 'Operating'}: {cashFlow.operating_activities.display_net_cash}
               </div>
-              <div className="text-xs text-slate-600">
+              <div className="text-xs theme-muted">
                 {isAr ? 'الرصيد الافتتاحي' : 'Opening'}: {cashFlow.summary.display_opening_cash} →{' '}
                 {isAr ? 'الختامي' : 'Closing'}: {cashFlow.summary.display_closing_cash}
               </div>
@@ -486,17 +486,17 @@ export function Phase3StatementsAndClosePanel() {
           )}
 
           {equityChanges && (
-            <div className="rounded-xl border border-slate-200 p-4 space-y-2">
+            <div className="rounded-xl border border-[var(--border-subtle)] p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase text-slate-500">
+                <span className="text-xs font-bold uppercase theme-muted">
                   {isAr ? 'التغير في حقوق الملكية' : 'Changes in Equity'}
                 </span>
                 <CheckCircle2 className="h-4 w-4 text-emerald-600" />
               </div>
-              <div className="text-sm font-semibold text-slate-900">
+              <div className="text-sm font-semibold text-[var(--text-primary)]">
                 {isAr ? 'الختامي' : 'Closing Equity'}: {equityChanges.display_closing_equity}
               </div>
-              <div className="text-xs text-slate-600">
+              <div className="text-xs theme-muted">
                 {isAr ? 'صافي الدخل' : 'Net Income'}: {equityChanges.display_net_income}
               </div>
             </div>
@@ -511,12 +511,12 @@ export function Phase3StatementsAndClosePanel() {
               value={drillAccountCode}
               onChange={(e) => setDrillAccountCode(e.target.value)}
               placeholder="GL Code (e.g. 1010)"
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              className="theme-input rounded-xl px-3 py-1.5 text-xs"
             />
             <button
               type="button"
               onClick={() => void loadDrilldown(drillAccountCode)}
-              className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white"
+              className="rounded-lg bg-amber-500 text-slate-950 px-3 py-1.5 text-xs font-semibold text-white"
             >
               {isAr ? 'عرض كشف الحساب' : 'Load Ledger'}
             </button>
@@ -537,7 +537,7 @@ export function Phase3StatementsAndClosePanel() {
                     `account-ledger-${accountLedger.account_code}`
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700"
+                className="inline-flex items-center gap-1 theme-input rounded-xl px-3 py-1.5 text-xs font-semibold theme-muted"
               >
                 <Download className="h-3.5 w-3.5" />
                 CSV
@@ -545,9 +545,9 @@ export function Phase3StatementsAndClosePanel() {
             )}
           </div>
           {accountLedger && (
-            <div className="overflow-x-auto rounded-lg border border-slate-200">
+            <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
               <table className="min-w-full text-xs">
-                <thead className="bg-slate-50 text-slate-600">
+                <thead className="bg-slate-950/70 theme-muted">
                   <tr>
                     <th className="px-3 py-2 text-left">Date</th>
                     <th className="px-3 py-2 text-left">Entry #</th>
@@ -557,7 +557,7 @@ export function Phase3StatementsAndClosePanel() {
                     <th className="px-3 py-2 text-right">Running Balance</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-white/10">
                   {accountLedger.entries.map((row) => (
                     <tr key={`${row.journal_entry_id}-${row.running_balance_cents}`}>
                       <td className="px-3 py-2">{row.entry_date}</td>
@@ -570,7 +570,7 @@ export function Phase3StatementsAndClosePanel() {
                   ))}
                   {accountLedger.entries.length === 0 && (
                     <tr>
-                      <td colSpan={6} className="px-3 py-4 text-center text-slate-500">
+                      <td colSpan={6} className="px-3 py-4 text-center theme-muted">
                         {isAr ? 'لا توجد حركات مرحلة لهذا الحساب.' : 'No posted entries for this account.'}
                       </td>
                     </tr>
@@ -585,18 +585,18 @@ export function Phase3StatementsAndClosePanel() {
       {tab === 'CLOSE' && (
         <div className="space-y-3">
           {fiscalYears.map((fy) => (
-            <div key={fy.id} className="rounded-xl border border-slate-200 p-4 space-y-2">
+            <div key={fy.id} className="rounded-xl border border-[var(--border-subtle)] p-4 space-y-2">
               <div className="flex items-center justify-between">
-                <div className="font-bold text-sm text-slate-900">
-                  {fy.code} ({fy.start_date} → {fy.end_date}) — <span className="text-emerald-700">{fy.status}</span>
+                <div className="font-bold text-sm text-[var(--text-primary)]">
+                  {fy.code} ({fy.start_date} → {fy.end_date}) — <span className="text-emerald-400">{fy.status}</span>
                 </div>
               </div>
               <div className="grid gap-2 sm:grid-cols-3 md:grid-cols-4">
                 {fy.periods.map((p) => (
-                  <div key={p.id} className="rounded-lg border border-slate-200 p-2.5 text-xs space-y-1.5">
+                  <div key={p.id} className="rounded-lg border border-[var(--border-subtle)] p-2.5 text-xs space-y-1.5">
                     <div className="flex items-center justify-between font-semibold">
                       <span>{p.name}</span>
-                      <span className="text-[10px] uppercase text-slate-500">{p.status}</span>
+                      <span className="text-[10px] uppercase theme-muted">{p.status}</span>
                     </div>
                     {p.status !== 'LOCKED' && (
                       <div className="flex gap-1">
@@ -612,7 +612,7 @@ export function Phase3StatementsAndClosePanel() {
                         <button
                           type="button"
                           onClick={() => void handlePeriodAction(p.id, 'lock')}
-                          className="inline-flex items-center gap-1 rounded bg-slate-900 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 rounded bg-amber-500 text-slate-950 px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-slate-800"
                         >
                           <Lock className="h-3 w-3" /> Lock
                         </button>
@@ -629,12 +629,12 @@ export function Phase3StatementsAndClosePanel() {
       {tab === 'APPROVALS' && (
         <div className="space-y-2">
           {pendingApprovals.map((entry) => (
-            <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3 text-xs">
+            <div key={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] p-3 text-xs">
               <div>
-                <div className="font-semibold text-slate-900">
+                <div className="font-semibold text-[var(--text-primary)]">
                   {entry.entry_number} · {isAr ? entry.description_ar : entry.description_en}
                 </div>
-                <div className="text-slate-500">
+                <div className="theme-muted">
                   {entry.entry_date} · {formatMoney(entry.total_debit_cents)}
                 </div>
               </div>
@@ -657,7 +657,7 @@ export function Phase3StatementsAndClosePanel() {
             </div>
           ))}
           {pendingApprovals.length === 0 && (
-            <div className="rounded-lg border border-dashed border-slate-200 p-4 text-center text-xs text-slate-500">
+            <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs theme-muted">
               {isAr ? 'لا توجد قيود بانتظار الاعتماد.' : 'No journals pending Maker-Checker approval.'}
             </div>
           )}
@@ -665,9 +665,9 @@ export function Phase3StatementsAndClosePanel() {
       )}
 
       {tab === 'AUDIT' && (
-        <div className="overflow-x-auto rounded-lg border border-slate-200">
+        <div className="overflow-x-auto rounded-lg border border-[var(--border-subtle)]">
           <table className="min-w-full text-xs">
-            <thead className="bg-slate-50 text-slate-600">
+            <thead className="bg-slate-950/70 theme-muted">
               <tr>
                 <th className="px-3 py-2 text-left">Timestamp</th>
                 <th className="px-3 py-2 text-left">Action</th>
@@ -675,7 +675,7 @@ export function Phase3StatementsAndClosePanel() {
                 <th className="px-3 py-2 text-left">Entity</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100">
+            <tbody className="divide-y divide-white/10">
               {auditLogs.map((log) => (
                 <tr key={log.id}>
                   <td className="px-3 py-2 font-mono">{log.created_at.slice(0, 19).replace('T', ' ')}</td>
@@ -686,7 +686,7 @@ export function Phase3StatementsAndClosePanel() {
               ))}
               {auditLogs.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={4} className="px-3 py-4 text-center theme-muted">
                     {isAr ? 'لا توجد سجلات تدقيق بعد.' : 'No audit log entries recorded yet.'}
                   </td>
                 </tr>
