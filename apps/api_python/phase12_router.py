@@ -32,6 +32,7 @@ from apps.api_python.global_ports_seed import GLOBAL_PORTS_STARTER_PACK
 from apps.api_python.models import (
     GlobalPortCatalogue,
     Shipment,
+    Tenant,
     TenderDbRecord,
     TenderDocument,
     TenderDocumentDownload,
@@ -164,6 +165,68 @@ def normalize_canonical_tenant_type(raw: str | None) -> str:
     }
     resolved = mapping.get(key, key)
     return resolved if resolved in TENANT_CAPABILITY_PROFILES else "CARRIER_FLEET"
+
+
+async def _resolve_actor_canonical_tenant_type(
+    actor: VerifiedAccountingActor,
+    session: AsyncSession,
+) -> str:
+    """Resolve caller's canonical Phase 12 tenant type from DB Tenant row (fallback to JWT role)."""
+    if actor.is_super_admin or actor.role in ("SUPER_ADMIN", "PLATFORM_OPS"):
+        return "PLATFORM_SUPER_ADMIN"
+    tenant: Tenant | None = None
+    if actor.tenant_id is not None:
+        tenant = await session.scalar(select(Tenant).where(Tenant.id == actor.tenant_id))
+    if tenant is None and actor.tenant_slug:
+        tenant = await session.scalar(select(Tenant).where(Tenant.slug == actor.tenant_slug))
+    if tenant is not None:
+        raw_tt = tenant.canonical_tenant_type or (
+            tenant.tenant_type.value if hasattr(tenant.tenant_type, "value") else str(tenant.tenant_type)
+        )
+        return normalize_canonical_tenant_type(raw_tt)
+    role = (actor.role or "").strip().upper()
+    if role in ("NGO_ADMIN", "NGO_LOGISTICS_OFFICER"):
+        return "UN_NGO_HUMANITARIAN"
+    if role in ("SHIPPER_ADMIN", "SHIPPER_MANAGER"):
+        return "SHIPPER_COMMERCIAL"
+    if role in ("WAREHOUSE_MANAGER", "WAREHOUSE_SUPERVISOR", "WAREHOUSE_SCANNER"):
+        return "WAREHOUSE_OPERATOR"
+    if role == "BROKER_AGENT":
+        return "FREIGHT_FORWARDER_3PL"
+    if role == "CUSTOMS_BROKER":
+        return "CUSTOMS_BROKER"
+    if role == "DRIVER":
+        return "OWNER_OPERATOR"
+    return "CARRIER_FLEET"
+
+
+def _enforce_tender_category_scope(
+    canonical_tenant_type: str,
+    *,
+    tender_issuer_type: str | None = None,
+    is_un_ngo_zero_fee: bool = False,
+) -> None:
+    """Reject cross-tenant-type tender/rate-card access or mutations for non-admin single-type tenants."""
+    if canonical_tenant_type in ("PLATFORM_SUPER_ADMIN", "FREIGHT_FORWARDER_3PL"):
+        return
+    issuer = (tender_issuer_type or "").strip().upper()
+    if canonical_tenant_type == "UN_NGO_HUMANITARIAN":
+        if issuer == "SHIPPER_COMPANY":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: UN_NGO_HUMANITARIAN tenant cannot access or mutate commercial SHIPPER_COMPANY tenders.",
+            )
+    elif canonical_tenant_type in ("SHIPPER_COMMERCIAL", "WAREHOUSE_OPERATOR"):
+        if issuer == "UN_NGO":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: SHIPPER_COMMERCIAL tenant cannot access or mutate UN_NGO humanitarian tenders.",
+            )
+        if is_un_ngo_zero_fee:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Only UN_NGO_HUMANITARIAN or PLATFORM_SUPER_ADMIN tenants may apply 0% UN/NGO zero-fee pricing.",
+            )
 
 
 @router.get("/taxonomy")
@@ -490,6 +553,11 @@ async def save_shipment_manifest_and_rates(
     if shipment is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shipment not found.")
     enforce_tenant_scope(actor, shipment.shipper_tenant_id)
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        is_un_ngo_zero_fee=body.is_un_ngo_zero_fee,
+    )
 
     if (
         shipment.conversion_ratio_locked
@@ -562,6 +630,12 @@ async def save_tender_manifest_and_rates(
             enforce_tenant_scope(actor, uuid.UUID(tender.tenant_id))
         except ValueError:
             pass
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        tender_issuer_type=tender.issuer_type,
+        is_un_ngo_zero_fee=body.is_un_ngo_zero_fee,
+    )
 
     if (
         tender.conversion_ratio_locked
@@ -674,6 +748,11 @@ async def publish_phase12_tender_document(
             enforce_tenant_scope(actor, uuid.UUID(tender.tenant_id))
         except ValueError:
             pass
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        tender_issuer_type=tender.issuer_type,
+    )
 
     existing_ver = (
         await session.scalar(
@@ -748,6 +827,13 @@ async def list_phase12_tender_documents(
 ) -> dict[str, Any]:
     """List published tender documents grouped by COTO/PO/SO/BL-AWB with version, SHA-256, size & download audit."""
     scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    tender = await session.scalar(select(TenderDbRecord).where(TenderDbRecord.id == tender_id))
+    if tender is not None:
+        actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+        _enforce_tender_category_scope(
+            actor_canonical_type,
+            tender_issuer_type=tender.issuer_type,
+        )
     stmt = (
         select(TenderDocument)
         .where(TenderDocument.tender_id == tender_id)

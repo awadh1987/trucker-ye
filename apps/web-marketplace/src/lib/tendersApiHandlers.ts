@@ -6,6 +6,7 @@ import {
   computeTenderBidScore,
   evaluateBidderForTender,
   isTruckCertifiedForTender,
+  normalizeCanonicalTenantType,
   normalizeShipmentPricingProfile,
   normalizeSlug,
   type CurrencyCode,
@@ -83,6 +84,8 @@ function resolveCurrency(raw: unknown): CurrencyCode {
 }
 
 function isUnNgoUser(user: StoredUser): boolean {
+  const canonical = normalizeCanonicalTenantType(user.tenant_type, user.role);
+  if (canonical === 'UN_NGO_HUMANITARIAN') return true;
   const role = String(user.role || '').toUpperCase();
   return (
     role === 'NGO_ADMIN' ||
@@ -90,6 +93,18 @@ function isUnNgoUser(user: StoredUser): boolean {
     user.tenant_type === 'NGO_HUMANITARIAN' ||
     Boolean(user.available_roles?.includes('NGO'))
   );
+}
+
+function resolveTenantTenderScope(user: StoredUser) {
+  const canonical = normalizeCanonicalTenantType(user.tenant_type, user.role);
+  const isAdmin = isPlatformAdminUser(user);
+  const isStrictUnNgo = !isAdmin && canonical === 'UN_NGO_HUMANITARIAN';
+  const isStrictCommercial =
+    !isAdmin &&
+    (canonical === 'SHIPPER_COMMERCIAL' || canonical === 'WAREHOUSE_OPERATOR');
+  const canSwitchScope =
+    isAdmin || canonical === 'FREIGHT_FORWARDER_3PL';
+  return { canonical, isAdmin, isStrictUnNgo, isStrictCommercial, canSwitchScope };
 }
 
 function canIssueTender(user: StoredUser): boolean {
@@ -320,6 +335,26 @@ export async function handleTendersGet(
 
     const viewerIssuerCapable = canIssueTender(authUser);
     const viewerIsUnNgo = isUnNgoUser(authUser);
+    const tenantScope = resolveTenantTenderScope(authUser);
+
+    if (tenantScope.isStrictUnNgo && issuerFilter === 'SHIPPER_COMPANY') {
+      return NextResponse.json(
+        {
+          detail:
+            'Forbidden: UN_NGO_HUMANITARIAN tenants cannot query commercial SHIPPER_COMPANY tenders.',
+        },
+        { status: 403 }
+      );
+    }
+    if (tenantScope.isStrictCommercial && issuerFilter === 'UN_NGO') {
+      return NextResponse.json(
+        {
+          detail:
+            'Forbidden: SHIPPER_COMMERCIAL tenants cannot query UN_NGO humanitarian tenders.',
+        },
+        { status: 403 }
+      );
+    }
 
     let tenders: TenderRecord[];
     if (isAdmin) {
@@ -329,6 +364,12 @@ export async function handleTendersGet(
     } else {
       tenders = store.tenders.filter((td) => {
         const isOwn = td.tenant_slug.toLowerCase() === mySlug;
+        if (tenantScope.isStrictUnNgo && td.issuer_type !== 'UN_NGO') {
+          return false;
+        }
+        if (tenantScope.isStrictCommercial && td.issuer_type !== 'SHIPPER_COMPANY') {
+          return false;
+        }
         if (isOwn) return true;
         return td.status !== 'DRAFT';
       });
@@ -448,10 +489,25 @@ export async function handleTendersGet(
       return NextResponse.json({ detail: 'Tender not found.' }, { status: 404 });
     }
     const isAdmin = isPlatformAdminUser(authUser);
+    const tenantScope = resolveTenantTenderScope(authUser);
     const mySlug = (authUser.tenant_slug || '').toLowerCase();
     const isOwn = td.tenant_slug.toLowerCase() === mySlug;
     if (!isAdmin && !isOwn && td.status === 'DRAFT') {
       return NextResponse.json({ detail: 'Forbidden: Draft tender is private.' }, { status: 403 });
+    }
+    if (!isAdmin && !isOwn) {
+      if (tenantScope.isStrictUnNgo && td.issuer_type !== 'UN_NGO') {
+        return NextResponse.json(
+          { detail: 'Forbidden: Cross-tenant-type commercial tender access is blocked.' },
+          { status: 403 }
+        );
+      }
+      if (tenantScope.isStrictCommercial && td.issuer_type !== 'SHIPPER_COMPANY') {
+        return NextResponse.json(
+          { detail: 'Forbidden: Cross-tenant-type UN/NGO tender access is blocked.' },
+          { status: 403 }
+        );
+      }
     }
     const tBids = store.tenderBids.filter((b) => {
       if (b.tender_id !== td.id) return false;
@@ -517,14 +573,39 @@ export async function handleTendersPost(
       );
     }
 
-    const requestedIssuer = String(
-      body.issuer_type || (isUnNgoUser(authUser) ? 'UN_NGO' : 'SHIPPER_COMPANY')
-    ).toUpperCase() as TenderIssuerType;
+    const tenantScope = resolveTenantTenderScope(authUser);
+    const explicitIssuer = body.issuer_type
+      ? String(body.issuer_type).trim().toUpperCase()
+      : '';
+    const requestedIssuer = (
+      explicitIssuer || (isUnNgoUser(authUser) ? 'UN_NGO' : 'SHIPPER_COMPANY')
+    ) as TenderIssuerType;
     let issuerType: TenderIssuerType = VALID_ISSUER_TYPES.includes(requestedIssuer)
       ? requestedIssuer
       : 'SHIPPER_COMPANY';
-    if (!isAdmin && isUnNgoUser(authUser)) {
+
+    if (tenantScope.isStrictUnNgo) {
+      if (explicitIssuer && explicitIssuer !== 'UN_NGO') {
+        return NextResponse.json(
+          {
+            detail:
+              'Forbidden: UN_NGO_HUMANITARIAN tenants cannot issue commercial SHIPPER_COMPANY tenders.',
+          },
+          { status: 403 }
+        );
+      }
       issuerType = 'UN_NGO';
+    } else if (tenantScope.isStrictCommercial) {
+      if (issuerType === 'UN_NGO') {
+        return NextResponse.json(
+          {
+            detail:
+              'Forbidden: SHIPPER_COMMERCIAL tenants cannot issue UN_NGO humanitarian tenders.',
+          },
+          { status: 403 }
+        );
+      }
+      issuerType = 'SHIPPER_COMPANY';
     } else if (!isAdmin && !isUnNgoUser(authUser) && issuerType === 'UN_NGO') {
       return NextResponse.json(
         { detail: 'Forbidden: Only UN/NGO organizations or platform admins may issue UN_NGO tenders.' },
@@ -537,8 +618,36 @@ export async function handleTendersPost(
       ? tenderTypeRaw
       : 'SPOT_TENDER';
 
+    const explicitSector = body.cluster_or_sector
+      ? String(body.cluster_or_sector).trim().toUpperCase()
+      : '';
+    if (
+      tenantScope.isStrictUnNgo &&
+      (explicitSector === 'COMMERCIAL_CARGO' || explicitSector === 'INDUSTRIAL_BULK')
+    ) {
+      return NextResponse.json(
+        {
+          detail:
+            'Forbidden: UN_NGO_HUMANITARIAN tenants cannot issue commercial cargo sector tenders.',
+        },
+        { status: 403 }
+      );
+    }
+    if (
+      tenantScope.isStrictCommercial &&
+      (explicitSector === 'FSAC' || explicitSector === 'WASH' || explicitSector === 'SHELTER_NFI')
+    ) {
+      return NextResponse.json(
+        {
+          detail:
+            'Forbidden: SHIPPER_COMMERCIAL tenants cannot issue UN/NGO humanitarian cluster tenders.',
+        },
+        { status: 403 }
+      );
+    }
+
     const sectorRaw = String(
-      body.cluster_or_sector || (issuerType === 'UN_NGO' ? 'FSAC' : 'COMMERCIAL_CARGO')
+      explicitSector || (issuerType === 'UN_NGO' ? 'FSAC' : 'COMMERCIAL_CARGO')
     ).toUpperCase() as TenderClusterOrSector;
     const clusterOrSector: TenderClusterOrSector = VALID_SECTORS.includes(sectorRaw)
       ? sectorRaw

@@ -1020,7 +1020,7 @@ export function TenantOperationsWorkspace({
                   <div className="text-xs text-slate-300 leading-relaxed">
                     {isUnNgoIdentity
                       ? t(
-                        'Humanitarian UN/NGO workspace: publish sealed tenders, import FM-Sheet freight manifests, track donor batches & customs exemptions with 0% commercial markup and 1010 escrow segregation.',
+                        'Humanitarian UN/NGO workspace: publish sealed tenders, import FM-Sheet freight manifests, track donor batches & customs exemptions with 0% platform fee and 1010 escrow segregation.',
                         'بوابة المنظمات الأممية والإنسانية: إصدار المناقصات المختومة، استيراد منافيست الشحن FM-Sheet، متابعة دفعات المانحين والإعفاءات الجمركية بعمولة 0%.'
                       )
                       : t(
@@ -1071,10 +1071,15 @@ export function TenantOperationsWorkspace({
                       'Your organization carries the official Platform Approved stamp across your subdomain and public marketplace listings.',
                       'مؤسستك تحمل ختم الاعتماد الرسمي على نطاقك المستقل وعروض السوق العام.'
                     )
-                    : t(
-                      'Upload your commercial registration, tax card, and transport licenses and submit for Platform Admin approval to unlock the official Approved stamp.',
-                      'ارفع السجل التجاري والبطاقة الضريبية وتراخيص النقل وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
-                    )}
+                    : isUnNgoIdentity
+                      ? t(
+                        'Upload your UN/NGO registration, humanitarian charter, and exemption credentials and submit for Platform Admin approval to unlock the official Approved stamp.',
+                        'ارفع تسجيل المنظمة والتفويض الإنساني ووثائق الإعفاء وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
+                      )
+                      : t(
+                        'Upload your commercial registration, tax card, and transport licenses and submit for Platform Admin approval to unlock the official Approved stamp.',
+                        'ارفع السجل التجاري والبطاقة الضريبية وتراخيص النقل وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
+                      )}
                 </p>
                 <button
                   type="button"
@@ -1109,10 +1114,26 @@ export function TenantOperationsWorkspace({
                   {
                     id: 'TENDERS',
                     icon: Gavel,
-                    titleEn: isCarrierIdentity ? 'Tenders & Qualified Bids' : 'Tendering & Convoys',
-                    titleAr: isCarrierIdentity ? 'المناقصات وتقديم العطاءات' : 'المناقصات والقوافل',
-                    descEn: `${certifiedTrucksCount}/5 certified trucks · UN/NGO & commercial tenders`,
-                    descAr: `${certifiedTrucksCount}/5 شاحنات معتمدة · مناقصات المنظمات والشركات`,
+                    titleEn: isCarrierIdentity
+                      ? 'Tenders & Qualified Bids'
+                      : isUnNgoIdentity
+                        ? 'Humanitarian Tenders & Convoys'
+                        : 'Tendering & Convoys',
+                    titleAr: isCarrierIdentity
+                      ? 'المناقصات وتقديم العطاءات'
+                      : isUnNgoIdentity
+                        ? 'المناقصات الإغاثية والقوافل'
+                        : 'المناقصات والقوافل',
+                    descEn: isUnNgoIdentity
+                      ? 'Sealed humanitarian tenders · 0% platform fee · donor convoys'
+                      : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                        ? 'Commercial freight tenders · multi-lot corridors & rate cards'
+                        : `${certifiedTrucksCount}/5 certified trucks · UN/NGO & commercial tenders`,
+                    descAr: isUnNgoIdentity
+                      ? 'مناقصات إغاثية مختومة · عمولة 0% · قوافل المانحين'
+                      : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                        ? 'مناقصات الشحن التجاري · مسارات متعددة وبطاقات أسعار'
+                        : `${certifiedTrucksCount}/5 شاحنات معتمدة · مناقصات المنظمات والشركات`,
                   },
                   {
                     id: 'PROCUREMENT',
@@ -1812,6 +1833,7 @@ export function TenantOperationsWorkspace({
           <section className="space-y-4">
             <TendersPortalConsole
               tenantSlug={tenant.slug}
+              tenantType={capability.canonicalType}
               embedded
               onSwitchToProcurement={() => selectTab('PROCUREMENT')}
             />
@@ -1896,14 +1918,34 @@ export function TenantOperationsWorkspace({
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed">
                 {isTenantKybApproved(tenant)
-                  ? t(
-                    `KYB Approved · ${certifiedTrucksCount}/5 certified trucks ready for sealed UN/NGO tendering and Maker-Checker awards.`,
-                    `التوثيق القانوني معتمد · ${certifiedTrucksCount}/5 شاحنات معتمدة جاهزة للمناقصات المختومة وموافقات صانع-مدقق.`
-                  )
-                  : t(
-                    'Complete KYB dossier submission to unlock sealed UN/NGO tenders and sovereign customs clearance.',
-                    'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات المختومة والتخليص الجمركي السيادي.'
-                  )}
+                  ? isUnNgoIdentity
+                    ? t(
+                      'KYB Approved · Authorized for sealed humanitarian tenders, customs exemptions, and Maker-Checker awards.',
+                      'التوثيق القانوني معتمد · مؤهل لإصدار المناقصات الإغاثية المختومة والإعفاءات الجمركية وموافقات صانع-مدقق.'
+                    )
+                    : capability.canonicalType === 'SHIPPER_COMMERCIAL' || capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                      ? t(
+                        'KYB Approved · Authorized for commercial freight tenders, escrow shipments, and sovereign customs clearance.',
+                        'التوثيق القانوني معتمد · مؤهل لإصدار المناقصات التجارية وشحنات الضمان والتخليص الجمركي.'
+                      )
+                      : t(
+                        `KYB Approved · ${certifiedTrucksCount}/5 certified trucks ready for sealed UN/NGO tendering and Maker-Checker awards.`,
+                        `التوثيق القانوني معتمد · ${certifiedTrucksCount}/5 شاحنات معتمدة جاهزة للمناقصات المختومة وموافقات صانع-مدقق.`
+                      )
+                  : isUnNgoIdentity
+                    ? t(
+                      'Complete KYB dossier submission to unlock sealed humanitarian tenders and customs exemptions.',
+                      'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات الإغاثية المختومة والإعفاءات الجمركية.'
+                    )
+                    : capability.canonicalType === 'SHIPPER_COMMERCIAL' || capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                      ? t(
+                        'Complete KYB dossier submission to unlock commercial freight tenders and sovereign customs clearance.',
+                        'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات التجارية والتخليص الجمركي السيادي.'
+                      )
+                      : t(
+                        'Complete KYB dossier submission to unlock sealed UN/NGO tenders and sovereign customs clearance.',
+                        'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات المختومة والتخليص الجمركي السيادي.'
+                      )}
               </p>
               <button
                 type="button"

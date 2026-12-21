@@ -27,6 +27,8 @@ import {
 } from 'lucide-react';
 import {
   CURRENCY_CODES,
+  getTenantCapabilityProfile,
+  normalizeCanonicalTenantType,
   PHASE12_TENDER_DOC_LABELS,
   TENDER_BID_STATUS_LABELS,
   TENDER_ISSUER_LABELS,
@@ -115,18 +117,53 @@ interface TendersOverviewPayload {
 const PRICING_MODES = Object.keys(TRUCK_PRICING_MODE_LABELS) as TruckPricingMode[];
 const TENDER_TYPES = Object.keys(TENDER_TYPE_LABELS) as TenderType[];
 const TENDER_SECTORS = Object.keys(TENDER_SECTOR_LABELS) as TenderClusterOrSector[];
+const UN_NGO_ONLY_SECTORS: readonly TenderClusterOrSector[] = [
+  'FSAC',
+  'COLD_CHAIN_MEDICAL',
+  'WASH',
+  'SHELTER_NFI',
+];
+const COMMERCIAL_ONLY_SECTORS: readonly TenderClusterOrSector[] = [
+  'COMMERCIAL_CARGO',
+  'INDUSTRIAL_BULK',
+  'COLD_CHAIN_MEDICAL',
+];
 
 export function TendersPortalConsole({
   tenantSlug,
+  tenantType,
   embedded = false,
   onSwitchToProcurement,
 }: {
   tenantSlug?: string;
+  tenantType?: string;
   embedded?: boolean;
   onSwitchToProcurement?: () => void;
 }) {
   const { isAr, t, user, formatMoney, feeSchedule } = useTrucker();
   const router = useRouter();
+
+  const [overview, setOverview] = useState<TendersOverviewPayload | null>(null);
+
+  const effectiveTenantType = normalizeCanonicalTenantType(
+    tenantType || overview?.viewer_tenant_type || user?.tenant_type,
+    overview?.viewer_role || user?.role
+  );
+  const tenantCapability = useMemo(
+    () => getTenantCapabilityProfile(effectiveTenantType, overview?.viewer_role || user?.role),
+    [effectiveTenantType, overview?.viewer_role, user?.role]
+  );
+  const isStrictUnNgo = effectiveTenantType === 'UN_NGO_HUMANITARIAN';
+  const isStrictCommercial =
+    effectiveTenantType === 'SHIPPER_COMMERCIAL' || effectiveTenantType === 'WAREHOUSE_OPERATOR';
+  const canSwitchIssuerFilter =
+    effectiveTenantType === 'PLATFORM_SUPER_ADMIN' ||
+    effectiveTenantType === 'FREIGHT_FORWARDER_3PL';
+  const lockedIssuerType: TenderIssuerType | null = isStrictUnNgo
+    ? 'UN_NGO'
+    : isStrictCommercial
+      ? 'SHIPPER_COMPANY'
+      : null;
 
   const [activeTab, setActiveTab] = useState<TendersTab>('UN_NGO_CONTROL');
   const hasInitializedTabRef = useRef(false);
@@ -134,15 +171,20 @@ export function TendersPortalConsole({
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [overview, setOverview] = useState<TendersOverviewPayload | null>(null);
   const [selectedTenderId, setSelectedTenderId] = useState<string>('');
-  const [issuerFilter, setIssuerFilter] = useState<'ALL' | TenderIssuerType>('ALL');
+  const [issuerFilter, setIssuerFilter] = useState<'ALL' | TenderIssuerType>(
+    lockedIssuerType ?? 'ALL'
+  );
 
   // Create Tender Form state
-  const [formIssuerType, setFormIssuerType] = useState<TenderIssuerType>('UN_NGO');
+  const [formIssuerType, setFormIssuerType] = useState<TenderIssuerType>(
+    isStrictCommercial ? 'SHIPPER_COMPANY' : 'UN_NGO'
+  );
   const [formTitle, setFormTitle] = useState('');
   const [formTenderType, setFormTenderType] = useState<TenderType>('MULTI_LOT_CONVOY');
-  const [formSector, setFormSector] = useState<TenderClusterOrSector>('FSAC');
+  const [formSector, setFormSector] = useState<TenderClusterOrSector>(
+    isStrictCommercial ? 'COMMERCIAL_CARGO' : 'FSAC'
+  );
   const [formDonorRef, setFormDonorRef] = useState('');
   const [formOrigin, setFormOrigin] = useState('Aden Container Port');
   const [formDestination, setFormDestination] = useState("Sana'a Logistics Hub");
@@ -152,8 +194,10 @@ export function TendersPortalConsole({
   const [formStandbyAllowed, setFormStandbyAllowed] = useState(true);
   const [formSanadReimbursable, setFormSanadReimbursable] = useState(true);
   const [formRequireCustoms, setFormRequireCustoms] = useState(true);
-  const [formMinCertifiedTrucks, setFormMinCertifiedTrucks] = useState('5');
-  const [formRequireUnNgoStandards, setFormRequireUnNgoStandards] = useState(true);
+  const [formMinCertifiedTrucks, setFormMinCertifiedTrucks] = useState(
+    isStrictCommercial ? '0' : '5'
+  );
+  const [formRequireUnNgoStandards, setFormRequireUnNgoStandards] = useState(!isStrictCommercial);
   const [formDeadline, setFormDeadline] = useState(
     new Date(Date.now() + 10 * 86400_000).toISOString().slice(0, 10)
   );
@@ -310,6 +354,26 @@ export function TendersPortalConsole({
   }, [router, t, tenantSlug]);
 
   useEffect(() => {
+    if (lockedIssuerType) {
+      setIssuerFilter(lockedIssuerType);
+      setFormIssuerType(lockedIssuerType);
+      if (lockedIssuerType === 'UN_NGO') {
+        setFormMinCertifiedTrucks('5');
+        setFormRequireUnNgoStandards(true);
+        setFormSector((prev) =>
+          UN_NGO_ONLY_SECTORS.includes(prev) ? prev : 'FSAC'
+        );
+      } else {
+        setFormMinCertifiedTrucks('0');
+        setFormRequireUnNgoStandards(false);
+        setFormSector((prev) =>
+          COMMERCIAL_ONLY_SECTORS.includes(prev) ? prev : 'COMMERCIAL_CARGO'
+        );
+      }
+    }
+  }, [lockedIssuerType]);
+
+  useEffect(() => {
     void loadWorkspace();
   }, [loadWorkspace]);
 
@@ -327,15 +391,29 @@ export function TendersPortalConsole({
     total_budget_cents: 0,
   };
 
+  const scopedTenders = useMemo(() => {
+    if (lockedIssuerType) {
+      return tenders.filter((td) => td.issuer_type === lockedIssuerType);
+    }
+    return tenders;
+  }, [tenders, lockedIssuerType]);
+
   const filteredTenders = useMemo(() => {
-    if (issuerFilter === 'ALL') return tenders;
-    return tenders.filter((td) => td.issuer_type === issuerFilter);
-  }, [tenders, issuerFilter]);
+    if (lockedIssuerType) return scopedTenders;
+    if (issuerFilter === 'ALL') return scopedTenders;
+    return scopedTenders.filter((td) => td.issuer_type === issuerFilter);
+  }, [scopedTenders, issuerFilter, lockedIssuerType]);
 
   const selectedTender = useMemo(
-    () => tenders.find((td) => td.id === selectedTenderId) || filteredTenders[0] || null,
-    [tenders, filteredTenders, selectedTenderId]
+    () => scopedTenders.find((td) => td.id === selectedTenderId) || filteredTenders[0] || null,
+    [scopedTenders, filteredTenders, selectedTenderId]
   );
+
+  const availableSectors: readonly TenderClusterOrSector[] = isStrictUnNgo
+    ? UN_NGO_ONLY_SECTORS
+    : isStrictCommercial
+      ? COMMERCIAL_ONLY_SECTORS
+      : TENDER_SECTORS;
 
   const selectedTenderBids = useMemo(() => {
     if (!selectedTender) return [];
@@ -770,32 +848,45 @@ export function TendersPortalConsole({
   };
 
   const fleetElig = overview?.viewer_fleet_eligibility;
-  const viewerCanIssue = Boolean(overview?.viewer_can_issue);
-  const viewerIsUnNgo = Boolean(overview?.viewer_is_un_ngo);
+  const viewerCanIssue = overview ? Boolean(overview.viewer_can_issue) : tenantCapability.canPublishTenders;
+  const viewerCanBid = tenantCapability.canBidOnTenders;
+  const viewerIsUnNgo = isStrictUnNgo || Boolean(overview?.viewer_is_un_ngo);
   const isFreeTier = isFreeTierCode(feeSchedule.tierCode);
+
+  const scopedTenderCount = isStrictUnNgo
+    ? stats.un_ngo_tenders
+    : isStrictCommercial
+      ? stats.commercial_tenders
+      : stats.total_tenders;
 
   const navItems = viewerCanIssue
     ? [
       {
         id: 'UN_NGO_CONTROL',
-        label: viewerIsUnNgo
-          ? t('UN/NGO Tendering Control Panel', 'لوحة تحكم مناقصات UN/NGO')
-          : t('Commercial & UN/NGO Tenders', 'المناقصات التجارية والإغاثية'),
+        label: isStrictUnNgo
+          ? t('Humanitarian Tenders Control Panel', 'لوحة تحكم المناقصات الإغاثية والأممية')
+          : isStrictCommercial
+            ? t('Commercial Tenders Control Panel', 'لوحة تحكم المناقصات التجارية')
+            : t('All Tenders Control Panel', 'لوحة تحكم المناقصات (إغاثية وتجارية)'),
         icon: <ShieldCheck className="w-4 h-4" />,
-        badge: String(viewerIsUnNgo ? stats.un_ngo_tenders : stats.total_tenders),
+        badge: String(scopedTenderCount),
       },
       {
         id: 'MANAGE_TENDERS',
         label: t('Create & Manage Tenders', 'إنشاء وإدارة المناقصات'),
         icon: <PlusCircle className="w-4 h-4" />,
-        badge: String(stats.total_tenders),
+        badge: String(scopedTenderCount),
       },
-      {
-        id: 'BIDDING_WORKBENCH',
-        label: t('Bids & Carrier Workbench', 'منصة العطاءات والناقلين'),
-        icon: <Truck className="w-4 h-4" />,
-        badge: String(stats.open_tenders),
-      },
+      ...(viewerCanBid
+        ? [
+          {
+            id: 'BIDDING_WORKBENCH',
+            label: t('Bids & Carrier Workbench', 'منصة العطاءات والناقلين'),
+            icon: <Truck className="w-4 h-4" />,
+            badge: String(stats.open_tenders),
+          },
+        ]
+        : []),
     ]
     : [
       {
@@ -814,10 +905,12 @@ export function TendersPortalConsole({
 
   const headerActionsNode = (
     <div className="flex flex-wrap items-center gap-2">
-      <span className="px-2.5 py-1 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-400 text-[11px] font-mono font-bold">
-        {t('UN/NGO GATE: >= 5 CERTIFIED TRUCKS', 'شرط UN/NGO: 5+ شاحنات معتمدة')}
-      </span>
-      {!embedded && canSeePortalPath('/ngo-portal', user) && (
+      {!isStrictCommercial && (
+        <span className="px-2.5 py-1 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-500 dark:text-amber-400 text-[11px] font-mono font-bold">
+          {t('UN/NGO GATE: >= 5 CERTIFIED TRUCKS', 'شرط UN/NGO: 5+ شاحنات معتمدة')}
+        </span>
+      )}
+      {!embedded && !isStrictCommercial && canSeePortalPath('/ngo-portal', user) && (
         <Link
           href={tenantSlug ? `/${tenantSlug}/ngo-portal` : '/ngo-portal'}
           prefetch={false}
@@ -964,17 +1057,31 @@ export function TendersPortalConsole({
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div className="lightable-card rounded-2xl p-4 space-y-1">
           <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-            {t('Active & Total Tenders', 'إجمالي والمناقصات المفتوحة')}
+            {isStrictUnNgo
+              ? t('Active Humanitarian Tenders', 'المناقصات الإغاثية النشطة')
+              : isStrictCommercial
+                ? t('Active Commercial Tenders', 'المناقصات التجارية النشطة')
+                : t('Active & Total Tenders', 'إجمالي والمناقصات المفتوحة')}
           </div>
-          <div className="text-2xl font-extrabold">{stats.total_tenders}</div>
+          <div className="text-2xl font-extrabold">{scopedTenderCount}</div>
           <div className="text-xs text-amber-400 font-semibold">
-            {stats.un_ngo_tenders} UN/NGO · {stats.commercial_tenders}{' '}
-            {t('Commercial', 'تجارية')}
+            {isStrictUnNgo ? (
+              t('UN / NGO Humanitarian · 0% Fee', 'منظمات أممية وإغاثية · عمولة 0%')
+            ) : isStrictCommercial ? (
+              t('Commercial Enterprise Freight', 'مناقصات النقل التجاري للشركات')
+            ) : (
+              <>
+                {stats.un_ngo_tenders} UN/NGO · {stats.commercial_tenders}{' '}
+                {t('Commercial', 'تجارية')}
+              </>
+            )}
           </div>
         </div>
         <div className="lightable-card rounded-2xl p-4 space-y-1">
           <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-            {t('Bidder Vetting Gate (>= 5)', 'تدقيق أهلية العطاءات (5+ شاحنات)')}
+            {isStrictCommercial
+              ? t('Bidder Vetting & Qualification', 'تدقيق أهلية العطاءات والناقلين')
+              : t('Bidder Vetting Gate (>= 5)', 'تدقيق أهلية العطاءات (5+ شاحنات)')}
           </div>
           <div className="text-2xl font-extrabold text-emerald-400">
             {stats.eligible_bids}{' '}
@@ -983,7 +1090,9 @@ export function TendersPortalConsole({
             </span>
           </div>
           <div className="text-xs text-slate-400">
-            {t('Server-enforced fleet & UN/NGO standards', 'تحقق إلزامي من الأسطول ومعايير UN/NGO')}
+            {isStrictCommercial
+              ? t('Server-enforced fleet & KYB compliance', 'تحقق إلزامي من الأسطول والتوثيق القانوني')
+              : t('Server-enforced fleet & UN/NGO standards', 'تحقق إلزامي من الأسطول ومعايير UN/NGO')}
           </div>
         </div>
         <div className="lightable-card rounded-2xl p-4 space-y-1">
@@ -1009,31 +1118,44 @@ export function TendersPortalConsole({
       </div>
 
       {/* ================================================================ */}
-      {/* TAB 1: UN / NGO TENDERING CONTROL PANEL                          */}
+      {/* TAB 1: TENDERING CONTROL PANEL                                   */}
       {/* ================================================================ */}
       {activeTab === 'UN_NGO_CONTROL' && (
         <div className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              {(['ALL', 'UN_NGO', 'SHIPPER_COMPANY'] as const).map((kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => setIssuerFilter(kind)}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${issuerFilter === kind
-                    ? 'border-amber-500 bg-amber-500/15 text-amber-400'
-                    : 'border-[var(--border-subtle)] theme-surface text-slate-400'
-                    }`}
-                >
-                  {kind === 'ALL'
-                    ? t('All Issuers', 'الكل')
-                    : isAr
-                      ? TENDER_ISSUER_LABELS[kind].ar
-                      : TENDER_ISSUER_LABELS[kind].en}
-                </button>
-              ))}
-            </div>
-            {overview?.viewer_can_issue && (
+            {canSwitchIssuerFilter ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {(['ALL', 'UN_NGO', 'SHIPPER_COMPANY'] as const).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => setIssuerFilter(kind)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${issuerFilter === kind
+                      ? 'border-amber-500 bg-amber-500/15 text-amber-400'
+                      : 'border-[var(--border-subtle)] theme-surface text-slate-400'
+                      }`}
+                  >
+                    {kind === 'ALL'
+                      ? t('All Issuers', 'الكل')
+                      : isAr
+                        ? TENDER_ISSUER_LABELS[kind].ar
+                        : TENDER_ISSUER_LABELS[kind].en}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-amber-500/35 bg-amber-500/10 text-amber-300 text-xs font-bold">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>
+                  {isStrictUnNgo
+                    ? t('Humanitarian UN/NGO Tenders Scope (0% Fee)', 'نطاق مناقصات المنظمات الأممية والإغاثية (عمولة 0%)')
+                    : isStrictCommercial
+                      ? t('Commercial Shipper Tenders Scope', 'نطاق المناقصات التجارية للشركات')
+                      : t('Eligible Open Tenders Directory', 'دليل المناقصات المفتوحة المؤهلة')}
+                </span>
+              </div>
+            )}
+            {viewerCanIssue && (
               <button
                 type="button"
                 onClick={() => setActiveTab('MANAGE_TENDERS')}
@@ -1050,15 +1172,25 @@ export function TendersPortalConsole({
               <Gavel className="w-8 h-8 text-amber-400 mx-auto" />
               <div className="font-bold text-sm">
                 {t(
-                  'No tenders published yet for this filter.',
-                  'لا توجد مناقصات منشورة بعد ضمن هذا التصنيف.'
+                  'No tenders published yet for this workspace.',
+                  'لا توجد مناقصات منشورة بعد ضمن هذه البوابة.'
                 )}
               </div>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
-                {t(
-                  'Create a UN/NGO humanitarian tender (enforcing >= 5 certified trucks and UN/NGO compliance) or a commercial shipper tender from the Create & Manage tab.',
-                  'أنشئ مناقصة إغاثية أممية (تفرض 5+ شاحنات معتمدة ومعايير UN/NGO) أو مناقصة تجارية للشركات من تبويب إنشاء وإدارة المناقصات.'
-                )}
+                {isStrictUnNgo
+                  ? t(
+                    'Create a humanitarian UN/NGO tender (enforcing >= 5 certified trucks, 0% platform fee, and humanitarian compliance) from the Create & Manage tab.',
+                    'أنشئ مناقصة إغاثية أممية (تفرض 5+ شاحنات معتمدة وعمولة 0% ومعايير المنظمات) من تبويب إنشاء وإدارة المناقصات.'
+                  )
+                  : isStrictCommercial
+                    ? t(
+                      'Create a commercial freight tender with multi-lot corridors and rate cards from the Create & Manage tab.',
+                      'أنشئ مناقصة نقل تجاري للشركات بمسارات متعددة وبطاقات أسعار من تبويب إنشاء وإدارة المناقصات.'
+                    )
+                    : t(
+                      'Create a UN/NGO humanitarian tender (enforcing >= 5 certified trucks and UN/NGO compliance) or a commercial shipper tender from the Create & Manage tab.',
+                      'أنشئ مناقصة إغاثية أممية (تفرض 5+ شاحنات معتمدة ومعايير UN/NGO) أو مناقصة تجارية للشركات من تبويب إنشاء وإدارة المناقصات.'
+                    )}
               </p>
             </div>
           ) : (
@@ -1187,12 +1319,14 @@ export function TendersPortalConsole({
                       </div>
                       <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5">
                         <div className="text-[10px] text-sky-300 font-bold uppercase">
-                          {t('UN/NGO Standards', 'معايير الأمم المتحدة')}
+                          {isStrictCommercial
+                            ? t('Compliance Standard', 'معيار الامتثال')
+                            : t('UN/NGO Standards', 'معايير الأمم المتحدة')}
                         </div>
                         <div className="font-extrabold mt-0.5">
-                          {selectedTender.require_un_ngo_standards
+                          {selectedTender.require_un_ngo_standards && !isStrictCommercial
                             ? t('Enforced (KYC + No-Commingling)', 'إلزامي (توثيق + عدم خلط)')
-                            : t('Commercial Standard', 'معيار تجاري قياسي')}
+                            : t('Verified Standard (KYB)', 'معيار قياسي موثق')}
                         </div>
                       </div>
                       <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-2.5">
@@ -1599,7 +1733,9 @@ export function TendersPortalConsole({
                                   </div>
                                 </div>
                                 <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
-                                  <div className="text-slate-400">{t('UN/NGO', 'الامتثال')}</div>
+                                  <div className="text-slate-400">
+                                    {isStrictCommercial ? t('Compliance', 'الامتثال') : t('UN/NGO', 'الامتثال')}
+                                  </div>
                                   <div className="font-extrabold">
                                     {bid.score_breakdown?.compliance_score ?? 0}
                                   </div>
@@ -1708,13 +1844,22 @@ export function TendersPortalConsole({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-extrabold text-amber-300">
-                    {t('Issue New Freight / Humanitarian Tender (4-Step Wizard)', 'إصدار مناقصة نقل أو إغاثة جديدة (معالج من 4 خطوات)')}
+                    {isStrictUnNgo
+                      ? t('Issue New Humanitarian Tender (4-Step Wizard)', 'إصدار مناقصة إغاثية جديدة (معالج من 4 خطوات)')
+                      : isStrictCommercial
+                        ? t('Issue New Commercial Freight Tender (4-Step Wizard)', 'إصدار مناقصة نقل تجاري جديدة (معالج من 4 خطوات)')
+                        : t('Issue New Freight / Humanitarian Tender (4-Step Wizard)', 'إصدار مناقصة نقل أو إغاثة جديدة (معالج من 4 خطوات)')}
                   </h2>
                   <p className="text-xs text-slate-400">
-                    {t(
-                      'UN/NGO tenders enforce >= 5 certified trucks and 0% platform fee automatically. Complete all 4 steps including Publish Documents & Attachments.',
-                      'تفرض مناقصات UN/NGO تلقائياً حد >= 5 شاحنات معتمدة وعمولة 0%. أكمل الخطوات الأربع بما فيها نشر المستندات والمرفقات.'
-                    )}
+                    {isStrictCommercial
+                      ? t(
+                        'Configure origin/destination ports, multi-unit cargo manifest, commercial rate card, and bidder document pack in 4 steps.',
+                        'حدّد الموانئ والمنافيست وبطاقة الأسعار التجارية وحزمة مستندات المناقصة خلال 4 خطوات.'
+                      )
+                      : t(
+                        'UN/NGO tenders enforce >= 5 certified trucks and 0% platform fee automatically. Complete all 4 steps including Publish Documents & Attachments.',
+                        'تفرض مناقصات UN/NGO تلقائياً حد >= 5 شاحنات معتمدة وعمولة 0%. أكمل الخطوات الأربع بما فيها نشر المستندات والمرفقات.'
+                      )}
                   </p>
                 </div>
               </div>
@@ -1748,24 +1893,38 @@ export function TendersPortalConsole({
               {wizardStep === 1 && (
                 <>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                    <label className="space-y-1 text-xs">
-                      <span className="font-bold">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
-                      <select
-                        value={formIssuerType}
-                        disabled={!isGlobalAdmin}
-                        onChange={(e) => handleIssuerTypeChange(e.target.value as TenderIssuerType)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                      >
-                        <option value="UN_NGO">
-                          {isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en}
-                        </option>
-                        <option value="SHIPPER_COMPANY">
-                          {isAr
-                            ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
-                            : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
-                        </option>
-                      </select>
-                    </label>
+                    <div className="space-y-1 text-xs">
+                      <span className="font-bold block">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
+                      {canSwitchIssuerFilter ? (
+                        <select
+                          value={formIssuerType}
+                          onChange={(e) => handleIssuerTypeChange(e.target.value as TenderIssuerType)}
+                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                        >
+                          <option value="UN_NGO">
+                            {isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en}
+                          </option>
+                          <option value="SHIPPER_COMPANY">
+                            {isAr
+                              ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
+                              : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
+                          </option>
+                        </select>
+                      ) : (
+                        <div className="w-full rounded-xl border border-amber-500/35 bg-slate-950/80 px-3 py-2 text-xs font-extrabold text-amber-300 flex items-center justify-between gap-2">
+                          <span>
+                            {formIssuerType === 'UN_NGO'
+                              ? isAr
+                                ? TENDER_ISSUER_LABELS.UN_NGO.ar
+                                : TENDER_ISSUER_LABELS.UN_NGO.en
+                              : isAr
+                                ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
+                                : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
+                          </span>
+                          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                        </div>
+                      )}
+                    </div>
 
                     <label className="space-y-1 text-xs md:col-span-2">
                       <span className="font-bold">{t('Tender Title', 'عنوان المناقصة')}</span>
@@ -1774,10 +1933,17 @@ export function TendersPortalConsole({
                         required
                         value={formTitle}
                         onChange={(e) => setFormTitle(e.target.value)}
-                        placeholder={t(
-                          'e.g. WFP Emergency Food Basket Convoy — Aden Port to Sanaa & Taiz',
-                          'مثال: مناقصة نقل سلال غذائية إغاثية — ميناء عدن إلى صنعاء وتعز'
-                        )}
+                        placeholder={
+                          isStrictCommercial
+                            ? t(
+                              'e.g. Q3 Industrial & Retail Container Corridor — Aden Port to Sanaa',
+                              'مثال: مناقصة نقل حاويات وبضائع تجارية — ميناء عدن إلى صنعاء'
+                            )
+                            : t(
+                              'e.g. Emergency Relief Food Basket Convoy — Aden Port to Sanaa & Taiz',
+                              'مثال: مناقصة نقل سلال غذائية إغاثية — ميناء عدن إلى صنعاء وتعز'
+                            )
+                        }
                         className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
                       />
                     </label>
@@ -1804,7 +1970,7 @@ export function TendersPortalConsole({
                         onChange={(e) => setFormSector(e.target.value as TenderClusterOrSector)}
                         className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
                       >
-                        {TENDER_SECTORS.map((sec) => (
+                        {availableSectors.map((sec) => (
                           <option key={sec} value={sec}>
                             {isAr ? TENDER_SECTOR_LABELS[sec].ar : TENDER_SECTOR_LABELS[sec].en}
                           </option>
@@ -2061,22 +2227,24 @@ export function TendersPortalConsole({
                         />
                       </label>
 
-                      <label className="flex items-center gap-2 pt-4 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={formRequireUnNgoStandards}
-                          disabled={formIssuerType === 'UN_NGO'}
-                          onChange={(e) => {
-                            setFormRequireUnNgoStandards(e.target.checked);
-                            if (e.target.checked && Number(formMinCertifiedTrucks) < 5) {
-                              setFormMinCertifiedTrucks('5');
-                            }
-                          }}
-                        />
-                        <span className="font-bold">
-                          {t('Require UN/NGO Standards', 'إلزام معايير UN/NGO')}
-                        </span>
-                      </label>
+                      {!isStrictCommercial && (
+                        <label className="flex items-center gap-2 pt-4 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={formRequireUnNgoStandards}
+                            disabled={formIssuerType === 'UN_NGO'}
+                            onChange={(e) => {
+                              setFormRequireUnNgoStandards(e.target.checked);
+                              if (e.target.checked && Number(formMinCertifiedTrucks) < 5) {
+                                setFormMinCertifiedTrucks('5');
+                              }
+                            }}
+                          />
+                          <span className="font-bold">
+                            {t('Require UN/NGO Standards', 'إلزام معايير UN/NGO')}
+                          </span>
+                        </label>
+                      )}
 
                       <label className="flex items-center gap-2 pt-4 cursor-pointer">
                         <input
@@ -2612,24 +2780,44 @@ export function TendersPortalConsole({
               <h2 className="text-lg font-extrabold flex items-center gap-2">
                 <Gavel className="w-5 h-5 text-amber-500 shrink-0" />
                 <span>
-                  {viewerCanIssue
-                    ? t(
-                      'Tenant Tendering & Multi-Lot Convoys',
-                      'المناقصات والعطاءات والقوافل متعددة الدفعات'
-                    )
-                    : t('Carrier Tendering & Qualified Bidding', 'المناقصات وتقديم العطاءات المؤهلة')}
+                  {!viewerCanIssue
+                    ? t('Carrier Tendering & Qualified Bidding', 'المناقصات وتقديم العطاءات المؤهلة')
+                    : isStrictUnNgo
+                      ? t(
+                        'Humanitarian Tendering & Multi-Lot Convoys',
+                        'مناقصات المنظمات الأممية والقوافل الإغاثية'
+                      )
+                      : isStrictCommercial
+                        ? t(
+                          'Commercial Tendering & Multi-Lot Convoys',
+                          'المناقصات التجارية والقوافل متعددة الدفعات'
+                        )
+                        : t(
+                          'Tenant Tendering & Multi-Lot Convoys',
+                          'المناقصات والعطاءات والقوافل متعددة الدفعات'
+                        )}
                 </span>
               </h2>
               <p className="text-xs theme-muted">
                 {!viewerCanIssue
                   ? t(
-                    'Bid on eligible commercial & UN/NGO freight tenders backed by your tenant fleet (>= 5 certified trucks required for UN/NGO tenders).',
-                    'قدّم عطاءاتك على المناقصات التجارية والإغاثية المؤهلة باستخدام شاحنات أسطولك (يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات).'
+                    'Bid on eligible open freight tenders backed by your tenant fleet (>= 5 certified trucks required for UN/NGO tenders).',
+                    'قدّم عطاءاتك على المناقصات المؤهلة باستخدام شاحنات أسطولك (يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات).'
                   )
-                  : t(
-                    'Issue commercial or UN/NGO multi-lot tenders, enforce >= 5 certified trucks eligibility, evaluate sealed bids, and convert awards to trips.',
-                    'أصدر المناقصات التجارية أو الإغاثية متعددة الدفعات، طبّق شرط 5+ شاحنات معتمدة، قيّم العروض وحوّل الترسية مباشرة إلى رحلات.'
-                  )}
+                  : isStrictUnNgo
+                    ? t(
+                      'Issue humanitarian multi-lot tenders, enforce >= 5 certified trucks eligibility, evaluate sealed bids, and convert awards to trips with 0% platform fee.',
+                      'أصدر المناقصات الإغاثية متعددة الدفعات، طبّق شرط 5+ شاحنات معتمدة، قيّم العروض المختومة وحوّل الترسية مباشرة إلى رحلات بعمولة 0%.'
+                    )
+                    : isStrictCommercial
+                      ? t(
+                        'Issue commercial multi-lot freight tenders, configure fleet requirements, evaluate sealed bids, and convert awards directly to shipments.',
+                        'أصدر المناقصات التجارية متعددة الدفعات، حدّد متطلبات الأسطول، قيّم العروض المختومة وحوّل الترسية مباشرة إلى شحنات.'
+                      )
+                      : t(
+                        'Issue commercial or UN/NGO multi-lot tenders, enforce >= 5 certified trucks eligibility, evaluate sealed bids, and convert awards to trips.',
+                        'أصدر المناقصات التجارية أو الإغاثية متعددة الدفعات، طبّق شرط 5+ شاحنات معتمدة، قيّم العروض وحوّل الترسية مباشرة إلى رحلات.'
+                      )}
               </p>
             </div>
             {headerActionsNode}
@@ -2668,23 +2856,40 @@ export function TendersPortalConsole({
     <PortalSidebarShell
       portalId="tenders-portal"
       portalTitle={
-        viewerCanIssue
-          ? t(
-            'Tendering Portal & UN/NGO Control Panel',
-            'بوابة المناقصات ولوحة تحكم مناقصات الأمم المتحدة والمنظمات'
-          )
-          : t('Carrier Tendering & Bidding', 'المناقصات وتقديم العطاءات للناقلين')
+        !viewerCanIssue
+          ? t('Carrier Tendering & Bidding', 'المناقصات وتقديم العطاءات للناقلين')
+          : isStrictUnNgo
+            ? t(
+              'UN/NGO Humanitarian Tendering Control Panel',
+              'لوحة تحكم مناقصات الأمم المتحدة والمنظمات الإغاثية'
+            )
+            : isStrictCommercial
+              ? t('Commercial Freight Tendering Portal', 'بوابة المناقصات التجارية للشركات')
+              : t(
+                'Tendering Portal & Control Panel',
+                'بوابة المناقصات ولوحة التحكم'
+              )
       }
       portalSubtitle={
         !viewerCanIssue
           ? t(
-            'Bid on eligible commercial & UN/NGO freight tenders · >= 5 certified trucks required for UN/NGO tenders',
-            'تقديم العطاءات على المناقصات التجارية والإغاثية المؤهلة · يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات'
+            'Bid on eligible freight tenders · >= 5 certified trucks required for UN/NGO tenders',
+            'تقديم العطاءات على المناقصات المؤهلة · يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات'
           )
-          : t(
-            'UN/NGO & Enterprise Freight Tendering, >= 5 Certified Fleet Eligibility Enforcement, Weighted Scoring & Award-to-Shipment',
-            'مناقصات المنظمات الأممية والشركات، التحقق الإلزامي من >= 5 شاحنات معتمدة، التقييم المرجح والترسية المباشرة للشحنات'
-          )
+          : isStrictUnNgo
+            ? t(
+              'UN/NGO Humanitarian Freight Tendering, >= 5 Certified Fleet Eligibility Enforcement, Weighted Scoring & Award-to-Shipment (0% Fee)',
+              'مناقصات المنظمات الأممية والإغاثية، التحقق الإلزامي من >= 5 شاحنات معتمدة، التقييم المرجح والترسية المباشرة للشحنات (عمولة 0%)'
+            )
+            : isStrictCommercial
+              ? t(
+                'Commercial Enterprise Freight Tendering, Multi-Lot Corridors, Weighted Bid Scoring & Award-to-Shipment',
+                'المناقصات التجارية للشركات، المسارات متعددة الدفعات، التقييم المرجح والترسية المباشرة للشحنات'
+              )
+              : t(
+                'UN/NGO & Enterprise Freight Tendering, >= 5 Certified Fleet Eligibility Enforcement, Weighted Scoring & Award-to-Shipment',
+                'مناقصات المنظمات الأممية والشركات، التحقق الإلزامي من >= 5 شاحنات معتمدة، التقييم المرجح والترسية المباشرة للشحنات'
+              )
       }
       portalIcon={<Gavel className="w-5 h-5 text-amber-400" />}
       activeTab={activeTab}

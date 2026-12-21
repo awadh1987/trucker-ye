@@ -32,6 +32,7 @@ import {
   formatShipmentPrimaryPrice,
   formatTruckPrimaryPrice,
   matchTrucksToShipment,
+  normalizeCanonicalTenantType,
   type BookingMode,
   type CargoManifestLine,
   type DirectTruckRentalRecord,
@@ -90,6 +91,8 @@ export function ShipperOperationsConsole() {
     authLoading,
     switchActiveRole,
   } = useTrucker();
+  const isUnNgoTenant =
+    normalizeCanonicalTenantType(user?.tenant_type, user?.role) === 'UN_NGO_HUMANITARIAN';
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<ShipperTab>('SHIPMENTS');
@@ -1106,7 +1109,11 @@ export function ShipperOperationsConsole() {
               <div>
                 <h2 className="text-lg font-bold flex items-center gap-2">
                   <PlusCircle className="w-5 h-5 text-amber-500" />
-                  <span>{t('Publish Commercial Corridor Shipment', 'نشر شحنة تجارية على الممر')}</span>
+                  <span>
+                    {isUnNgoTenant
+                      ? t('Publish Humanitarian Corridor Shipment', 'نشر شحنة إغاثية على الممر')
+                      : t('Publish Commercial Corridor Shipment', 'نشر شحنة تجارية على الممر')}
+                  </span>
                 </h2>
                 <p className="text-xs theme-muted mt-0.5">
                   {t(
@@ -1911,7 +1918,9 @@ export function ShipperOperationsConsole() {
             {/* Available Fleet Grid */}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-base font-bold">
-                {t('Verified Commercial Trucks Available for Direct Charter', 'شاحنات تجارية موثقة متاحة للتأجير المباشر')}
+                {isUnNgoTenant
+                  ? t('Verified Certified Trucks Available for Direct Charter', 'شاحنات معتمدة وموثقة متاحة للتأجير المباشر')
+                  : t('Verified Commercial Trucks Available for Direct Charter', 'شاحنات تجارية موثقة متاحة للتأجير المباشر')}
               </h2>
               <div className="w-full sm:w-64">
                 <EquipmentSelect

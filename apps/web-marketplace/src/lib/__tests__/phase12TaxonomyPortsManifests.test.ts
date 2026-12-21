@@ -9,6 +9,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { NextRequest } from 'next/server';
 import {
   CANONICAL_TENANT_TYPES,
   GLOBAL_PORTS_STARTER_PACK,
@@ -19,6 +20,9 @@ import {
   normalizeCanonicalTenantType,
   searchGlobalPortsLocal,
 } from '../../../../../packages/shared-contracts/src/index';
+import { createSignedSessionToken } from '../authSecurity';
+import { getStore } from '../mockStore';
+import { handleTendersGet, handleTendersPost } from '../tendersApiHandlers';
 
 // 1. Canonical 10-Type Tenant Taxonomy & Capability Matrix
 assert.equal(CANONICAL_TENANT_TYPES.length, 10, 'Must define exactly 10 canonical tenant types');
@@ -215,4 +219,140 @@ for (const token of ['49.2 CBM/FEU', 'war_risk_insurance_included', 'stevedoring
   assert.ok(builderSrc.includes(token), `ManifestAndRateCardBuilder missing UN/NGO dossier control '${token}'`);
 }
 
-console.log('PASS: Phase 12 taxonomy, global ports, manifest/rate-card engine & tender docs UI checks passed.');
+// =========================================================================
+// 7. Strict Cross-Tenant-Type UI & API Isolation Regression Tests
+// =========================================================================
+assert.ok(
+  workspaceSrc.includes('tenantType={capability.canonicalType}'),
+  'TenantOperationsWorkspace must pass tenantType={capability.canonicalType} to TendersPortalConsole'
+);
+assert.ok(
+  tendersSrc.includes('isStrictUnNgo') &&
+    tendersSrc.includes('isStrictCommercial') &&
+    tendersSrc.includes('canSwitchIssuerFilter'),
+  'TendersPortalConsole must enforce strict tenantType locking (isStrictUnNgo / isStrictCommercial / canSwitchIssuerFilter)'
+);
+assert.ok(
+  tendersSrc.includes('{canSwitchIssuerFilter ? (') &&
+    tendersSrc.includes('{!isStrictCommercial && (') &&
+    tendersSrc.includes('UN_NGO_ONLY_SECTORS') &&
+    tendersSrc.includes('COMMERCIAL_ONLY_SECTORS'),
+  'TendersPortalConsole must gate issuer switcher, UN/NGO badges, and sector options by tenantType'
+);
+
+// Verify Tenders API enforces 403 on cross-tenant-type queries & creations
+async function runCrossTenantTendersApiIsolationAssertions() {
+  const store = getStore();
+  const ngoUser = {
+    id: 'test-unicef-ngo-user',
+    email: 'test-unicef@unicef.org',
+    passwordHash: 'x',
+    nameEn: 'UNICEF Ops',
+    nameAr: 'عمليات يونيسف',
+    role: 'NGO_ADMIN',
+    active_role: 'NGO',
+    tenant_id: 'tid-unicef-test',
+    tenant_slug: 'unicef-test',
+    tenant_type: 'NGO_HUMANITARIAN' as const,
+    available_roles: ['NGO'],
+    createdAt: new Date().toISOString(),
+  };
+  const shipperUser = {
+    id: 'test-commercial-shipper-user',
+    email: 'test-shipper@acme.ye',
+    passwordHash: 'x',
+    nameEn: 'Acme Shipper',
+    nameAr: 'شركة أكمي',
+    role: 'SHIPPER_ADMIN',
+    active_role: 'SHIPPER',
+    tenant_id: 'tid-acme-test',
+    tenant_slug: 'acme-test',
+    tenant_type: 'SHIPPER' as const,
+    available_roles: ['SHIPPER'],
+    createdAt: new Date().toISOString(),
+  };
+  store.users.push(ngoUser as any, shipperUser as any);
+
+  const ngoToken = createSignedSessionToken(ngoUser);
+  const shipperToken = createSignedSessionToken(shipperUser);
+
+  try {
+    // 1. UN_NGO_HUMANITARIAN querying ?issuer_type=SHIPPER_COMPANY -> 403
+    const reqNgoCrossGet = new NextRequest(
+      'https://unicef.trucker-ye.online/api/v2/tenders?issuer_type=SHIPPER_COMPANY',
+      { headers: { authorization: `Bearer ${ngoToken}` } }
+    );
+    const resNgoCrossGet = await handleTendersGet(reqNgoCrossGet, ['tenders']);
+    assert.strictEqual(resNgoCrossGet.status, 403, 'UN_NGO querying SHIPPER_COMPANY tenders must return 403');
+
+    // 2. UN_NGO_HUMANITARIAN default GET returns ONLY UN_NGO tenders (zero SHIPPER_COMPANY)
+    const reqNgoGet = new NextRequest(
+      'https://unicef.trucker-ye.online/api/v2/tenders',
+      { headers: { authorization: `Bearer ${ngoToken}` } }
+    );
+    const resNgoGet = await handleTendersGet(reqNgoGet, ['tenders']);
+    assert.strictEqual(resNgoGet.status, 200);
+    const ngoPayload = (await resNgoGet.json()) as { tenders: Array<{ issuer_type: string }> };
+    assert.ok(
+      ngoPayload.tenders.every((td) => td.issuer_type === 'UN_NGO'),
+      'UN_NGO GET /api/v2/tenders must never return SHIPPER_COMPANY tenders'
+    );
+
+    // 3. UN_NGO_HUMANITARIAN creating SHIPPER_COMPANY tender -> 403
+    const reqNgoCrossPost = new NextRequest('https://unicef.trucker-ye.online/api/v2/tenders', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${ngoToken}` },
+    });
+    const resNgoCrossPost = await handleTendersPost(reqNgoCrossPost, ['tenders'], {
+      title: 'Illegal Commercial Tender from UN/NGO',
+      origin: 'Aden',
+      destination: 'Sanaa',
+      issuer_type: 'SHIPPER_COMPANY',
+    });
+    assert.strictEqual(resNgoCrossPost.status, 403, 'UN_NGO creating SHIPPER_COMPANY tender must return 403');
+
+    // 4. SHIPPER_COMMERCIAL querying ?issuer_type=UN_NGO -> 403
+    const reqShipperCrossGet = new NextRequest(
+      'https://trucker-ye.online/api/v2/tenders?issuer_type=UN_NGO',
+      { headers: { authorization: `Bearer ${shipperToken}` } }
+    );
+    const resShipperCrossGet = await handleTendersGet(reqShipperCrossGet, ['tenders']);
+    assert.strictEqual(resShipperCrossGet.status, 403, 'SHIPPER_COMMERCIAL querying UN_NGO tenders must return 403');
+
+    // 5. SHIPPER_COMMERCIAL default GET returns ONLY SHIPPER_COMPANY tenders (zero UN_NGO)
+    const reqShipperGet = new NextRequest('https://trucker-ye.online/api/v2/tenders', {
+      headers: { authorization: `Bearer ${shipperToken}` },
+    });
+    const resShipperGet = await handleTendersGet(reqShipperGet, ['tenders']);
+    assert.strictEqual(resShipperGet.status, 200);
+    const shipperPayload = (await resShipperGet.json()) as { tenders: Array<{ issuer_type: string }> };
+    assert.ok(
+      shipperPayload.tenders.every((td) => td.issuer_type === 'SHIPPER_COMPANY'),
+      'SHIPPER_COMMERCIAL GET /api/v2/tenders must never return UN_NGO tenders'
+    );
+
+    // 6. SHIPPER_COMMERCIAL creating UN_NGO tender -> 403
+    const reqShipperCrossPost = new NextRequest('https://trucker-ye.online/api/v2/tenders', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${shipperToken}` },
+    });
+    const resShipperCrossPost = await handleTendersPost(reqShipperCrossPost, ['tenders'], {
+      title: 'Illegal UN/NGO Tender from Commercial Shipper',
+      origin: 'Aden',
+      destination: 'Sanaa',
+      issuer_type: 'UN_NGO',
+    });
+    assert.strictEqual(resShipperCrossPost.status, 403, 'SHIPPER_COMMERCIAL creating UN_NGO tender must return 403');
+  } finally {
+    store.users = store.users.filter((u) => u.id !== ngoUser.id && u.id !== shipperUser.id);
+  }
+}
+
+runCrossTenantTendersApiIsolationAssertions()
+  .then(() => {
+    console.log('PASS: Phase 12 taxonomy, global ports, manifest/rate-card engine, tender docs & cross-tenant-type isolation checks passed.');
+  })
+  .catch((err) => {
+    console.error('FAIL:', err);
+    process.exit(1);
+  });

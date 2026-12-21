@@ -605,5 +605,69 @@ async def test_phase12_api_ports_xlsx_import_and_tender_docs_audit(
             assert len(listed) == 2
             assert listed[0]["download_count"] == 1
             assert listed[0]["recent_downloads"][0]["bidder_name"] == "Red Sea Logistics"
+
+            # 5. Cross-tenant-type strict 403 enforcement (UN_NGO_HUMANITARIAN <-> SHIPPER_COMMERCIAL)
+            tid_comm = uuid.uuid4()
+            uid_comm = uuid.uuid4()
+            db_session.add(
+                Tenant(
+                    id=tid_comm,
+                    slug="acme-commercial",
+                    name_en="Acme Commercial Trading",
+                    name_ar="أكمي للتجارة",
+                    tenant_type=TenantType.SHIPPER_COMMERCIAL,
+                    canonical_tenant_type="SHIPPER_COMMERCIAL",
+                    default_currency=CurrencyCode.USD,
+                    default_locale=LocaleCode.EN,
+                )
+            )
+            db_session.add(
+                TenderDbRecord(
+                    id="tnd-phase12-commercial",
+                    tender_number="TND-2026-COMM-01",
+                    tenant_id=str(tid_comm),
+                    tenant_slug="acme-commercial",
+                    issuer_type="SHIPPER_COMPANY",
+                    title="Commercial Bulk Flour Aden to Taiz",
+                    origin="Aden Port",
+                    destination="Taiz",
+                    status="BIDDING_OPEN",
+                )
+            )
+            await db_session.commit()
+
+            hdr_comm_reader = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_comm, role='SHIPPER_ADMIN', email='ops@acme.ye', tenant_id=tid_comm, tenant_slug='acme-commercial')}"
+            }
+            hdr_comm_poster = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_comm, role='ACCOUNTANT', email='fin@acme.ye', tenant_id=tid_comm, tenant_slug='acme-commercial')}"
+            }
+
+            # Commercial shipper reading UN_NGO tender documents -> 403
+            res_comm_read_ngo = await client.get(
+                "/api/v2/phase12/tenders/tnd-phase12-coto/documents",
+                headers=hdr_comm_reader,
+            )
+            assert res_comm_read_ngo.status_code == 403
+
+            # UN_NGO reading Commercial tender documents -> 403
+            res_ngo_read_comm = await client.get(
+                "/api/v2/phase12/tenders/tnd-phase12-commercial/documents",
+                headers=hdr_unicef,
+            )
+            assert res_ngo_read_comm.status_code == 403
+
+            # Commercial shipper trying to apply 0% UN/NGO zero-fee pricing on its own commercial tender -> 403
+            res_comm_zero_fee = await client.put(
+                "/api/v2/phase12/tenders/tnd-phase12-commercial/manifest-and-rates",
+                headers=hdr_comm_poster,
+                json={
+                    "is_un_ngo_zero_fee": True,
+                    "pricing_basis": "PER_CBM",
+                    "cargo_lines": [],
+                    "pricing_lines": [],
+                },
+            )
+            assert res_comm_zero_fee.status_code == 403
     finally:
         app.dependency_overrides.clear()

@@ -278,7 +278,7 @@ export function ManifestAndRateCardBuilder({
       },
       {
         line_no: 7,
-        description: 'Humanitarian Volume Discount',
+        description: isUnNgoZeroFee ? 'Humanitarian Volume Discount' : 'Commercial Volume Discount',
         category: 'DISCOUNT',
         location: 'Corridor-Wide',
         rate_usd_cents: -17000,
