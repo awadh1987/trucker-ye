@@ -744,6 +744,14 @@ class Shipment(Base, TimestampMixin):
     multimodal_legs: Mapped[list[dict[str, Any]]] = mapped_column(
         JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
     )
+    landed_cost_breakdown_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    customs_exemption_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("customs_exemptions.id", ondelete="SET NULL"),
+        nullable=True,
+    )
 
     # S3 Proof of Delivery & Bill of Lading References
     bol_s3_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
@@ -2627,6 +2635,8 @@ class TenderDbRecord(Base, TimestampMixin):
     award_approval_status: Mapped[str] = mapped_column(
         String(24), default="NOT_REQUIRED", server_default=text("'NOT_REQUIRED'"), nullable=False
     )
+    pr_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    awarded_po_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     is_test_data: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False, index=True
     )
@@ -2827,6 +2837,80 @@ class AiToolProvenanceLog(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
+class CustomsExemption(Base, TimestampMixin):
+    """Humanitarian/UNGM & Commercial Customs Duty/VAT Exemption Certificate Registry."""
+
+    __tablename__ = "customs_exemptions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ACTIVE', 'EXPIRING_SOON', 'EXPIRED', 'REVOKED')",
+            name="ck_customs_exemptions_status",
+        ),
+        Index("ix_customs_exemptions_tenant_status", "tenant_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    certificate_number: Mapped[str] = mapped_column(String(80), unique=True, nullable=False, index=True)
+    issuing_authority: Mapped[str] = mapped_column(String(160), nullable=False)
+    corridor_regime: Mapped[str] = mapped_column(
+        String(40), default="UN_NGO_EXEMPT", server_default=text("'UN_NGO_EXEMPT'"), nullable=False
+    )
+    transport_mode: Mapped[str] = mapped_column(
+        String(24), default="SEA", server_default=text("'SEA'"), nullable=False
+    )
+    hs_codes_json: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    duty_waiver_bps: Mapped[int] = mapped_column(Integer, default=10_000, server_default=text("10000"), nullable=False)
+    vat_waiver_bps: Mapped[int] = mapped_column(Integer, default=10_000, server_default=text("10000"), nullable=False)
+    tender_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("tenders.id", ondelete="SET NULL"), nullable=True
+    )
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="ACTIVE", server_default=text("'ACTIVE'"), nullable=False
+    )
+    notes: Mapped[str | None] = mapped_column(String(400), nullable=True)
+
+
+class TenderDocument(Base, TimestampMixin):
+    """Versioned UNGM Tender Solicitation Pack, BoQ, Addendum, or Award Notice."""
+
+    __tablename__ = "tender_documents"
+    __table_args__ = (
+        CheckConstraint(
+            "doc_type IN ('RFP_PACK', 'BOQ', 'TECH_SPEC', 'ADDENDUM', 'EXEMPTION_CERT', 'AWARD_NOTICE')",
+            name="ck_tender_documents_type",
+        ),
+        Index("ix_tender_documents_tender_ver", "tender_id", "version_no"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tender_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    doc_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    file_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    sha256_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    version_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    is_public_to_bidders: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    uploaded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
 
 

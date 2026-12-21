@@ -2,6 +2,7 @@
 
 import React from 'react';
 import {
+  Anchor,
   CreditCard,
   Database,
   FileCheck2,
@@ -24,6 +25,7 @@ export type PartyWorkspaceTabId =
   | 'FLEET'
   | 'USERS'
   | 'OPERATIONS'
+  | 'MULTIMODAL'
   | 'TENDERS'
   | 'PROCUREMENT'
   | 'VAULT'
@@ -59,6 +61,7 @@ const TAB_ICONS: Record<PartyWorkspaceTabId, React.ComponentType<{ className?: s
   FLEET: Truck,
   USERS: Users,
   OPERATIONS: SlidersHorizontal,
+  MULTIMODAL: Anchor,
   TENDERS: Gavel,
   PROCUREMENT: Package,
   VAULT: Vault,

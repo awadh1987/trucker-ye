@@ -46,6 +46,7 @@ import type { PgTenantClientRequestRow, PgTenantUserRow } from '../lib/pgPlatfor
 import { useTrucker } from '../context/TruckerContext';
 import { EquipmentSelect } from './EquipmentSelect';
 import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
+import { MultimodalUngmControlPanel } from './MultimodalUngmControlPanel';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { PartyWorkspaceNav, type PartyWorkspaceTabId } from './PartyWorkspaceNav';
 import { ProcurementSupplyChainConsole } from './ProcurementSupplyChainConsole';
@@ -92,6 +93,7 @@ function normalizeInitialWorkspaceTab(raw?: string): WorkspaceTab {
     return 'PROCUREMENT';
   }
   if (key === 'VAULT' || key === 'QUALIFICATION' || key === 'BILLING') return 'VAULT';
+  if (key === 'MULTIMODAL' || key === 'SEA' || key === 'AIR' || key === 'EXEMPTIONS') return 'MULTIMODAL';
   if (key === 'USERS' || key === 'DRIVERS') return 'USERS';
   if (key === 'OPERATIONS' || key === 'SHIPMENTS' || key === 'REQUESTS') return 'OPERATIONS';
   if (key === 'KYB' || key === 'VERIFICATION' || key === 'LEGAL') return 'KYB';
@@ -775,6 +777,7 @@ export function TenantOperationsWorkspace({
               { id: 'FLEET', en: 'Fleet', ar: 'الأسطول', badge: String(trucks.length) },
               { id: 'USERS', en: 'Users & Drivers', ar: 'المستخدمون والسائقون', badge: String(tenantUsers.length) },
               { id: 'OPERATIONS', en: 'Operations & سند', ar: 'الطلبات والشحنات والسندات' },
+              { id: 'MULTIMODAL', en: 'Sea / Air / Land & UNGM', ar: 'بحري / جوي / بري وUNGM' },
               {
                 id: 'TENDERS',
                 en: isCarrierIdentity
@@ -1683,6 +1686,15 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {/* TAB 4: LEGAL & OFFICIAL KYB VERIFICATION */}
         {/* ===================================================================== */}
+        {activeTab === 'MULTIMODAL' && (
+          <MultimodalUngmControlPanel
+            locale={locale === 'ar' ? 'ar' : 'en'}
+            tenantSlug={tenant.slug}
+            onOpenTenders={() => selectTab('TENDERS')}
+            onOpenProcurement={() => selectTab('PROCUREMENT')}
+          />
+        )}
+
         {activeTab === 'VAULT' && (
           <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {/* Sovereign DB Vault & KMS Envelope */}

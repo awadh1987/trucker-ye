@@ -971,8 +971,10 @@ from apps.api_python.accounting_phase3_router import router as accounting_phase3
 from apps.api_python.accounting_phase4_router import router as accounting_phase4_router
 from apps.api_python.accounting_phase5_router import router as accounting_phase5_router
 from apps.api_python.phase8_global_router import router as phase8_global_router
+from apps.api_python.phase9_multimodal_ungm_router import router as phase9_multimodal_ungm_router
 app.include_router(accounting_phase2_router)
 app.include_router(accounting_phase3_router)
 app.include_router(accounting_phase4_router)
 app.include_router(accounting_phase5_router)
 app.include_router(phase8_global_router)
+app.include_router(phase9_multimodal_ungm_router)
