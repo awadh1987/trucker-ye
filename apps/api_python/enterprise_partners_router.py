@@ -411,7 +411,9 @@ async def update_shipper_policy(
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Persist shipper procurement policy and white-label portal branding in SQLite/PostgreSQL."""
-    slug = _normalize_slug(body.tenant_slug or actor.tenant_slug or "yemen-grain-traders")
+    slug = _normalize_slug(body.tenant_slug or actor.tenant_slug or "")
+    if not slug:
+        raise HTTPException(status_code=400, detail="Valid tenant_slug is required.")
     tenant = await db.scalar(select(Tenant).where(Tenant.slug == slug))
     if tenant is None:
         tenant = Tenant(

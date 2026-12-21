@@ -26,8 +26,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  USER_ROLE_CLASS_BADGES,
+  VIEWER_PERSONA_PROFILES,
   getTenantCapabilityProfile,
+  resolveViewerPersona,
   type TenantDbRoutingPublic,
+  type UserRoleClass,
 } from '@trucker-os/shared-contracts';
 import type { PartyWorkspaceNavItem, PartyWorkspaceTabId } from './PartyWorkspaceNav';
 
@@ -51,9 +55,13 @@ export interface HoverHierarchySidebarProps {
   tierNameEn: string;
   tierNameAr: string;
   showsFleetWidgets: boolean;
+  canOpenBillingGate?: boolean;
+  userRoleClass?: UserRoleClass;
   dbRouting?: TenantDbRoutingPublic | null;
   isolatedDbName?: string | null;
   externalOpenSignal?: number;
+  /** Notifies parent layout when drawer is pinned on wide viewports (>=1440px) so content shifts cleanly instead of overlapping */
+  onPinnedChange?: (pinned: boolean) => void;
 }
 
 interface HierarchyGroupDef {
@@ -128,9 +136,12 @@ export function HoverHierarchySidebar({
   tierNameEn,
   tierNameAr,
   showsFleetWidgets,
+  canOpenBillingGate = false,
+  userRoleClass,
   dbRouting,
   isolatedDbName,
   externalOpenSignal = 0,
+  onPinnedChange,
 }: HoverHierarchySidebarProps) {
   const isAr = locale === 'ar';
   const t = (en: string, ar: string) => (isAr ? ar : en);
@@ -138,10 +149,17 @@ export function HoverHierarchySidebar({
     () => getTenantCapabilityProfile(capabilityType),
     [capabilityType]
   );
+  const viewerPersona = useMemo(
+    () => resolveViewerPersona(capability.canonicalType),
+    [capability.canonicalType]
+  );
+  const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
 
-  // Collapsed by default; supports edge hover-reveal, 280ms grace delay, Pin toggle, and Esc to close
+  // Collapsed by default; supports edge hover-reveal, 280ms grace delay, Pin toggle (only on >=1440px wide viewports), and Esc to close.
+  // On 1024px / 1280px / mobile viewports, drawer strictly overlays with backdrop and auto-collapses so main content NEVER clips or overlaps.
   const [isOpen, setIsOpen] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
+  const [widePinAllowed, setWidePinAllowed] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({
     command: true,
     operations: true,
@@ -149,6 +167,27 @@ export function HoverHierarchySidebar({
     governance: true,
     workspace: false,
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(min-width: 1440px)');
+    const sync = () => {
+      const ok = mq.matches;
+      setWidePinAllowed(ok);
+      if (!ok) {
+        setIsPinned(false);
+      }
+    };
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
+
+  const effectivePinned = isPinned && widePinAllowed;
+
+  useEffect(() => {
+    onPinnedChange?.(effectivePinned);
+  }, [effectivePinned, onPinnedChange]);
 
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -165,13 +204,13 @@ export function HoverHierarchySidebar({
   }, [clearCloseTimer]);
 
   const handlePointerLeave = useCallback(() => {
-    if (isPinned) return;
+    if (effectivePinned) return;
     clearCloseTimer();
     closeTimerRef.current = setTimeout(() => {
       setIsOpen(false);
       closeTimerRef.current = null;
     }, HOVER_CLOSE_DELAY_MS);
-  }, [clearCloseTimer, isPinned]);
+  }, [clearCloseTimer, effectivePinned]);
 
   useEffect(() => {
     return () => clearCloseTimer();
@@ -239,13 +278,13 @@ export function HoverHierarchySidebar({
 
   const handleSelectItem = (tabId: PartyWorkspaceTabId) => {
     onSelectTab(tabId);
-    if (!isPinned) {
+    if (!effectivePinned) {
       clearCloseTimer();
       setIsOpen(false);
     }
   };
 
-  const drawerVisible = isOpen || isPinned;
+  const drawerVisible = isOpen || effectivePinned;
   const quotaReached = maxActiveTrucks !== -1 && activeTrucksCount >= maxActiveTrucks;
   const isIsolated =
     dbRouting?.isolation_mode === 'ISOLATED_LOCAL_DB' ||
@@ -278,14 +317,14 @@ export function HoverHierarchySidebar({
         </div>
       )}
 
-      {/* Subtle backdrop when open and unpinned */}
-      {drawerVisible && !isPinned && (
+      {/* Clickable backdrop whenever drawer overlays content (all unpinned states + all viewports < 1440px) */}
+      {drawerVisible && !effectivePinned && (
         <div
           onClick={() => {
             clearCloseTimer();
             setIsOpen(false);
           }}
-          className="fixed inset-0 z-40 bg-slate-950/45 backdrop-blur-[1px] transition-opacity"
+          className="fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[2px] transition-opacity"
           aria-hidden="true"
         />
       )}
@@ -296,7 +335,7 @@ export function HoverHierarchySidebar({
         aria-hidden={!drawerVisible}
         onMouseEnter={handlePointerEnter}
         onMouseLeave={handlePointerLeave}
-        className={`fixed inset-y-0 start-0 z-50 flex w-72 sm:w-80 max-w-[86vw] flex-col border-e border-amber-500/30 bg-slate-950/98 text-slate-100 shadow-2xl backdrop-blur-md transition-transform duration-200 ease-out ${
+        className={`fixed inset-y-0 start-0 z-50 flex w-72 max-w-[85vw] flex-col border-e border-amber-500/30 bg-slate-950/98 text-slate-100 shadow-2xl backdrop-blur-md transition-transform duration-200 ease-out ${
           drawerVisible
             ? 'translate-x-0 pointer-events-auto'
             : isAr
@@ -316,32 +355,34 @@ export function HoverHierarchySidebar({
               {t(tenantNameEn, tenantNameAr)}
             </div>
             <div className="truncate text-[11px] text-slate-400">
-              {t(capabilityBadgeEn, capabilityBadgeAr)}
+              {t(personaMeta.workspaceBadgeEn || capabilityBadgeEn, personaMeta.workspaceBadgeAr || capabilityBadgeAr)}
             </div>
           </div>
 
           <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                clearCloseTimer();
-                setIsPinned((prev) => !prev);
-                setIsOpen(true);
-              }}
-              aria-pressed={isPinned}
-              title={
-                isPinned
-                  ? t('Unpin drawer (auto-hide on mouse leave)', 'إلغاء التثبيت (إخفاء تلقائي)')
-                  : t('Pin drawer open', 'تثبيت القائمة مفتوحة')
-              }
-              className={`rounded-lg border p-1.5 transition-colors cursor-pointer ${
-                isPinned
-                  ? 'border-amber-400 bg-amber-500 text-slate-950'
-                  : 'border-slate-700 bg-slate-900 text-amber-300 hover:border-amber-500/50'
-              }`}
-            >
-              {isPinned ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
-            </button>
+            {widePinAllowed && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearCloseTimer();
+                  setIsPinned((prev) => !prev);
+                  setIsOpen(true);
+                }}
+                aria-pressed={effectivePinned}
+                title={
+                  effectivePinned
+                    ? t('Unpin drawer (auto-hide on mouse leave)', 'إلغاء التثبيت (إخفاء تلقائي)')
+                    : t('Pin drawer open on wide screen', 'تثبيت القائمة مفتوحة')
+                }
+                className={`rounded-lg border p-1.5 transition-colors cursor-pointer ${
+                  effectivePinned
+                    ? 'border-amber-400 bg-amber-500 text-slate-950'
+                    : 'border-slate-700 bg-slate-900 text-amber-300 hover:border-amber-500/50'
+                }`}
+              >
+                {effectivePinned ? <Pin className="w-3.5 h-3.5" /> : <PinOff className="w-3.5 h-3.5" />}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => {
@@ -458,7 +499,7 @@ export function HoverHierarchySidebar({
             </button>
           </div>
 
-          {showsFleetWidgets ? (
+          {showsFleetWidgets && canOpenBillingGate ? (
             <button
               type="button"
               onClick={onOpenBillingGate}
@@ -477,9 +518,13 @@ export function HoverHierarchySidebar({
               </span>
             </button>
           ) : (
-            <div className="flex items-center justify-between rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 font-bold text-emerald-300">
-              <span className="truncate">{t(capabilityBadgeEn, capabilityBadgeAr)}</span>
-              <span className="font-mono text-[10px] text-slate-400">Esc</span>
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1.5 font-bold text-emerald-300">
+              <span className="truncate">
+                {userRoleClass
+                  ? t(USER_ROLE_CLASS_BADGES[userRoleClass].en, USER_ROLE_CLASS_BADGES[userRoleClass].ar)
+                  : t(capabilityBadgeEn, capabilityBadgeAr)}
+              </span>
+              <span className="font-mono text-[10px] text-slate-400 shrink-0">Esc</span>
             </div>
           )}
         </div>

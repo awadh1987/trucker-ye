@@ -1223,6 +1223,11 @@ export interface ProcurementRequisition {
   pallet_count: number;
   weight_mt: number;
   volume_cbm: number;
+  quantity_slots?: Array<{
+    unit_code: string;
+    custom_unit_label?: string;
+    quantity: number;
+  }>;
   pricing_mode: TruckPricingMode;
   estimated_budget_cents: number;
   currency: CurrencyCode;
@@ -3385,6 +3390,11 @@ export interface TenderRecord {
   origin: string;
   destination: string;
   lots: TenderLotSpec[];
+  quantity_slots?: Array<{
+    unit_code: string;
+    custom_unit_label?: string;
+    quantity: number;
+  }>;
   pricing_mode: TruckPricingMode;
   currency: CurrencyCode;
   estimated_budget_cents: number;

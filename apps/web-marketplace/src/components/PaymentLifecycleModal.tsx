@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   PAYMENT_METHOD_CATALOG,
+  resolveWorkspaceActionCapabilities,
   type DisputeEvidenceBundle,
   type OperationLifecycleAction,
   type PaymentLedgerSummary,
@@ -52,7 +53,12 @@ export function PaymentLifecycleModal({
   onUpdated,
   onOpenDocuments,
 }: PaymentLifecycleModalProps) {
-  const { t, locale, currency, currencySpec, formatMoney, toUsdCents, authFetch } = useTrucker();
+  const { t, locale, currency, currencySpec, formatMoney, toUsdCents, authFetch, user } = useTrucker();
+  const userAccess = resolveWorkspaceActionCapabilities(
+    user?.tenant_type,
+    user?.role,
+    user?.active_role
+  );
   const { notifyAction, beginBusy } = useFeedbackAndSafety();
   const [tab, setTab] = useState<ModalTab>('PAYMENTS');
   const [summary, setSummary] = useState<PaymentLedgerSummary | null>(null);
@@ -133,6 +139,16 @@ export function PaymentLifecycleModal({
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userAccess.canDispatchTreasuryPayouts) {
+      setFeedback({
+        kind: 'err',
+        text: t(
+          'Maker-Checker governance: Recording payments requires Admin or Checker role.',
+          'حوكمة صانع-مدقق: ترحيل المدفوعات يتطلب صلاحية مدير أو مدقق مالي.'
+        ),
+      });
+      return;
+    }
     if (!summary || busy) return;
     setBusy(true);
     setFeedback(null);
@@ -447,6 +463,23 @@ export function PaymentLifecycleModal({
             </button>
           </div>
         </div>
+
+        {!userAccess.canDispatchTreasuryPayouts && (
+          <div className="px-5 py-2 border-b border-amber-500/30 bg-amber-500/10 text-[11px] font-bold text-amber-300 flex items-center gap-2 shrink-0">
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {userAccess.isReadOnlyViewer
+                ? t(
+                    'Read-Only Viewer Role: Payment ledger & evidence bundle are viewable only; financial mutations are locked.',
+                    'دور المشاهد للقراءة فقط: يمكنك استعراض سجل المدفوعات وملف الأدلة فقط مع إغلاق عمليات التعديل.'
+                  )
+                : t(
+                    `Active role (${userAccess.roleClass}): Financial settlement, hold, refund & close mutations require Admin or Finance Checker.`,
+                    `الدور الحالي (${userAccess.roleClass}): تنفيذ التسوية والتجميد والاسترداد يتطلب مدير المؤسسة أو المدقق المالي.`
+                  )}
+            </span>
+          </div>
+        )}
 
         {/* Summary KPI Strip */}
         {summary && (

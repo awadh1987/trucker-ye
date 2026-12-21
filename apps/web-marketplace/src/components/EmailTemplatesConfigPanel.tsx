@@ -126,7 +126,7 @@ export function EmailTemplatesConfigPanel({
   const [preview, setPreview] = useState<RenderedEmailPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [testRecipient, setTestRecipient] = useState(user?.email || 'ops@trucker-ye.online');
-  const [sampleRef, setSampleRef] = useState('TRK-YE-2026-1001');
+  const [sampleRef, setSampleRef] = useState('TRK-REF-001');
 
   // Auto-reply editing state
   const [editingRule, setEditingRule] = useState<AutoReplyRule | null>(null);
@@ -645,7 +645,7 @@ export function EmailTemplatesConfigPanel({
                 <input
                   value={sampleRef}
                   onChange={(e) => setSampleRef(e.target.value)}
-                  placeholder="TRK-YE-2026-1001"
+                  placeholder="TRK-REF-001"
                   className="w-36 rounded-lg border border-white/15 bg-slate-950 px-2.5 py-1 font-mono text-xs text-slate-100"
                 />
                 <input

@@ -926,7 +926,40 @@ async def switch_active_role(p: SwitchRoleReq, authorization: str | None = Heade
     if not uid:
         raise HTTPException(status_code=401, detail="Authentication required.")
     extras = _USER_EXTRAS.setdefault(uid, {})
-    allowed = extras.get("available_roles", ["SHIPPER", "CARRIER", "BROKER"])
+    allowed = extras.get("available_roles")
+    if not allowed:
+        # Derive strictly from persisted DB User/Tenant record (never default single-type tenants to multi-role!)
+        eng, sf = _sf()
+        async with sf() as db:
+            u = await db.scalar(select(User).where(User.id == uuid.UUID(uid)))
+            if not u:
+                await eng.dispose()
+                raise HTTPException(status_code=404, detail="User not found.")
+            tenant = (
+                await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+                if u.tenant_id
+                else None
+            )
+            tt_raw = (
+                (tenant.canonical_tenant_type or tenant.tenant_type.value)
+                if tenant
+                else u.role.value
+            )
+            tt = str(tt_raw or "").upper()
+            if tt in ("PLATFORM_SUPER_ADMIN", "PLATFORM_OPERATOR", "FREIGHT_FORWARDER_3PL", "HYBRID"):
+                allowed = ["SHIPPER", "CARRIER", "BROKER", "NGO"]
+            elif tt in ("UN_NGO_HUMANITARIAN", "NGO_HUMANITARIAN", "UN_NGO"):
+                allowed = ["NGO"]
+            elif tt in ("SHIPPER_COMMERCIAL", "SHIPPER", "SHIPPER_ENTERPRISE", "TRADER_WHOLESALER"):
+                allowed = ["SHIPPER"]
+            elif tt in ("WAREHOUSE_OPERATOR", "WAREHOUSE_3PL"):
+                allowed = ["WAREHOUSE"]
+            elif tt == "CUSTOMS_BROKER":
+                allowed = ["CUSTOMS_BROKER"]
+            else:
+                allowed = ["CARRIER"]
+        await eng.dispose()
+        extras["available_roles"] = allowed
     if p.active_role not in allowed:
         raise HTTPException(status_code=403, detail="Role not available for this account.")
     extras["active_role"] = p.active_role

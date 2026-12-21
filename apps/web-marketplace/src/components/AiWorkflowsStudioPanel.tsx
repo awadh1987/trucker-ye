@@ -428,7 +428,7 @@ export function AiWorkflowsStudioPanel({
               type="text"
               value={novaQuery}
               onChange={(e) => setNovaQuery(e.target.value)}
-              placeholder={t('Enter shipment ref or tracking token (e.g. TRK-GCC-2026-1002)', 'أدخل رقم الشحنة أو رمز التتبع')}
+              placeholder={t('Enter shipment reference or tracking token', 'أدخل رقم الشحنة أو رمز التتبع')}
               className="flex-1 rounded-xl border border-white/15 bg-slate-900/80 px-3 py-2 text-xs font-mono"
             />
             <button

@@ -400,8 +400,8 @@ export function getContextualQuickPrompts(params: {
         agent: 'SENTINEL',
         labelEn: 'Audit ePOD & seal status',
         labelAr: 'تدقيق ePOD والأختام',
-        promptEn: 'Audit eBOL, seal verification, and escrow readiness for TRK-YE-2026-1001.',
-        promptAr: 'دقق حالة بوليصة eBOL والأختام وجاهزية الضمان المالي للشحنة TRK-YE-2026-1001.',
+        promptEn: 'Audit eBOL, seal verification, and escrow readiness for my active shipment.',
+        promptAr: 'دقق حالة بوليصة eBOL والأختام وجاهزية الضمان المالي لشحنتي النشطة.',
       }
     );
   } else {
@@ -423,12 +423,12 @@ export function getContextualQuickPrompts(params: {
         promptAr: 'حلل مسار ورسوم جمارك براد من الرياض إلى المكلا عبر المنفذ الأمثل.',
       },
       {
-        id: 'track-demo',
+        id: 'track-shipment-guide',
         agent: 'NOVA',
-        labelEn: 'Track TRK-YE-2026-1001',
-        labelAr: 'تتبع TRK-YE-2026-1001',
-        promptEn: 'Track shipment TRK-YE-2026-1001 and check live telemetry status.',
-        promptAr: 'تتبع الشحنة TRK-YE-2026-1001 واعرض حالة التتبع والضمان.',
+        labelEn: 'Track a shipment',
+        labelAr: 'تتبع شحنة حية',
+        promptEn: 'How do I track a shipment by reference ID and check live GPS telemetry and escrow status?',
+        promptAr: 'كيف أتتبع شحنة برقم المرجع وأتحقق من حالة التتبع والضمان المالي؟',
       },
       {
         id: 'support-ticket',

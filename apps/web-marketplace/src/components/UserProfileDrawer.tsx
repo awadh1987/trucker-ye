@@ -112,10 +112,10 @@ export function UserProfileDrawer({
       <div className="flex-1" onClick={onClose} aria-hidden="true" />
       <aside
         dir={isAr ? 'rtl' : 'ltr'}
-        className="w-full max-w-[420px] h-full bg-white dark:bg-slate-950 border-s border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden text-slate-900 dark:text-slate-100"
+        className="w-full max-w-[420px] h-full bg-slate-950 border-s border-amber-500/30 shadow-2xl flex flex-col overflow-hidden text-slate-100"
       >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/90 flex items-start justify-between gap-3">
+        <div className="px-5 py-4 border-b border-slate-800 bg-slate-900/95 flex items-start justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-11 h-11 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center font-black text-base shrink-0 overflow-hidden">
               {user?.avatar_url ? (

@@ -19,7 +19,7 @@ import type {
   TrialBalanceSnapshot,
   WarehouseHubRecord,
 } from '@trucker-os/shared-contracts';
-import { getStore } from './mockStore';
+import { getStore, isDemoMockDataEnabled, SEEDED_PLACEHOLDER_TENANT_SLUGS } from './mockStore';
 import { loadEnterpriseState } from './enterprisePersistence';
 import { loadSqliteSnapshot } from './sqlitePersistence';
 
@@ -81,8 +81,71 @@ export function getAdminStore(): AdminStoreState {
   if (!globalForAdminStore.__truckerAdminStoreV1) {
     const now = Date.now();
     const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
+    const demoEnabled = isDemoMockDataEnabled();
 
-    globalForAdminStore.__truckerAdminStoreV1 = {
+    if (!demoEnabled) {
+      globalForAdminStore.__truckerAdminStoreV1 = {
+        subUsers: [],
+        drivers: [],
+        warehouses: [],
+        contractLanes: [],
+        shipperPolicies: {},
+        kybQueue: [],
+        disputes: [],
+        pricingConfig: {
+          managedBrokerageMarginFloorBps: 1000,
+          managedBrokerageMarginTargetBps: 1450,
+          marketplaceCommissionBps: 350,
+          quickpayFeeBps: 250,
+          maxFuelAdvancePct: 40,
+          detentionHourlyRateCents: 7500,
+          detentionFreeHours: 2,
+          updatedAt: hoursAgo(24),
+          updatedBy: 'Trucker OS Platform Admin',
+        },
+        fxHistory: [
+          {
+            id: 'fxh-001',
+            currencyCode: 'YER_ADEN',
+            previousRatePerUsd: 2040,
+            newRatePerUsd: 2050,
+            source: 'ADEN_TREASURY_DESK',
+            publishedBy: 'Trucker OS Platform Admin',
+            publishedAt: hoursAgo(36),
+          },
+          {
+            id: 'fxh-002',
+            currencyCode: 'YER_SANAA',
+            previousRatePerUsd: 534,
+            newRatePerUsd: 535,
+            source: 'SANAA_TREASURY_DESK',
+            publishedBy: 'Trucker OS Platform Admin',
+            publishedAt: hoursAgo(36),
+          },
+          {
+            id: 'fxh-003',
+            currencyCode: 'SAR',
+            previousRatePerUsd: 3.75,
+            newRatePerUsd: 3.75,
+            source: 'SAMA_PEG_ORACLE',
+            publishedBy: 'Trucker OS Platform Admin',
+            publishedAt: hoursAgo(48),
+          },
+        ],
+        tenantGovernance: {},
+        gatewayConfig: {
+          whatsappMetaCloudEnabled: true,
+          whatsappTwilioFallbackEnabled: true,
+          emailSmtpEnabled: true,
+          inAppRealtimeEnabled: true,
+          enforce2faOnSuperAdminMutations: true,
+          enforce2faOnCarrierPayouts: true,
+          updatedAt: hoursAgo(18),
+        },
+        auditLogs: [],
+      };
+    } else {
+      globalForAdminStore.__truckerAdminStoreV1 = {
       subUsers: [
         {
           id: 'sub-flt-001',
@@ -583,14 +646,23 @@ export function getAdminStore(): AdminStoreState {
         },
       ],
     };
+    }
 
     const persisted = loadEnterpriseState();
     const adminStore = globalForAdminStore.__truckerAdminStoreV1;
-    syncAdminStoreFromSqlite(adminStore);
+    if (demoEnabled) {
+      syncAdminStoreFromSqlite(adminStore);
+    }
     for (const [slug, gov] of Object.entries(persisted.tenantGovernance)) {
+      if (!demoEnabled && (SEEDED_PLACEHOLDER_TENANT_SLUGS.has(slug.toLowerCase()) || slug.toLowerCase().startsWith('smoke-'))) {
+        continue;
+      }
       adminStore.tenantGovernance[slug] = gov;
     }
     for (const [slug, pol] of Object.entries(persisted.shipperPolicies)) {
+      if (!demoEnabled && (SEEDED_PLACEHOLDER_TENANT_SLUGS.has(slug.toLowerCase()) || slug.toLowerCase().startsWith('smoke-'))) {
+        continue;
+      }
       adminStore.shipperPolicies[slug] = {
         ...(adminStore.shipperPolicies[slug] || {}),
         ...(pol as ShipperProcurementPolicy),
@@ -607,9 +679,15 @@ export function getAdminStore(): AdminStoreState {
 export function syncAdminStoreFromSqlite(adminStore: AdminStoreState): void {
   const snapshot = loadSqliteSnapshot();
   if (!snapshot) return;
+  const demoEnabled = isDemoMockDataEnabled();
+  const isScrubbedDemoSlug = (raw?: string | null): boolean => {
+    const s = (raw || '').trim().toLowerCase();
+    return Boolean(s && (SEEDED_PLACEHOLDER_TENANT_SLUGS.has(s) || s.startsWith('smoke-')));
+  };
 
   // 0. Sync tenant governance status from SQLite tenants (including suspended / pending KYB)
   for (const row of snapshot.tenants) {
+    if (!demoEnabled && isScrubbedDemoSlug(row.slug)) continue;
     const dbStatus: 'ACTIVE' | 'SUSPENDED' | 'PENDING_KYB' = !row.is_active
       ? 'SUSPENDED'
       : !row.kyc_verified
@@ -772,7 +850,7 @@ export function ensureShipperPolicy(tenantSlug: string): ShipperProcurementPolic
       autoApproveThresholdCents: 150000,
       dualSignoffThresholdCents: 350000,
       allowedBookingModes: ['PUBLIC_BID', 'DIRECT_RENTAL', 'MANAGED_RATE'],
-      preferredCarrierSlugs: ['al-saeed-overland'],
+      preferredCarrierSlugs: [],
       requireEpodBeforeRelease: true,
       prepaidWalletBalanceCents: 1000000,
       creditLimitCents: 3000000,

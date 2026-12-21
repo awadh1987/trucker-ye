@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import {
   normalizeTruckPricingProfile,
+  resolveWorkspaceActionCapabilities,
   type TruckMediaCategory,
   type TruckPricingProfile,
   type TruckRichProfile,
@@ -33,6 +34,8 @@ type PanelTab = 'IDENTITY' | 'MEDIA' | 'PRICING' | 'LIFECYCLE';
 
 interface TruckControlPanelModalProps {
   truck: TruckUnitSummary;
+  tenantType?: string;
+  readOnly?: boolean;
   onClose: () => void;
   onUpdated: (updated: TruckUnitSummary) => void;
   onDeleted: (truckId: string) => void;
@@ -56,11 +59,19 @@ const FUEL_TYPES = [
 
 export function TruckControlPanelModal({
   truck: initialTruck,
+  tenantType,
+  readOnly = false,
   onClose,
   onUpdated,
   onDeleted,
 }: TruckControlPanelModalProps) {
-  const { locale, t, authFetch } = useTrucker();
+  const { locale, t, authFetch, user } = useTrucker();
+  const userAccess = resolveWorkspaceActionCapabilities(
+    tenantType || user?.tenant_type,
+    user?.role,
+    user?.active_role
+  );
+  const canMutate = !readOnly && userAccess.canMutateFleet;
   const [truck, setTruck] = useState<TruckUnitSummary>(initialTruck);
   const [tab, setTab] = useState<PanelTab>('IDENTITY');
   const [busy, setBusy] = useState(false);
@@ -128,6 +139,10 @@ export function TruckControlPanelModal({
 
   async function handleSaveIdentity(e: React.FormEvent) {
     e.preventDefault();
+    if (!canMutate) {
+      setNotice({ kind: 'err', text: t('Read-only role cannot edit fleet specs.', 'الدور الحالي للقراءة فقط ولا يسمح بتعديل الشاحنة.') });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -290,6 +305,10 @@ export function TruckControlPanelModal({
   }
 
   async function handleToggleArchive(nextArchived: boolean) {
+    if (!canMutate) {
+      setNotice({ kind: 'err', text: t('Read-only role cannot archive or restore fleet units.', 'الدور الحالي للقراءة فقط ولا يسمح بالأرشفة أو الاستعادة.') });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     setDeleteBlockedCounts(null);
@@ -301,7 +320,7 @@ export function TruckControlPanelModal({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        if (data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) {
+        if ((data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) && userAccess.canSeeFleetUpgradeModal) {
           setNotice({
             kind: 'err',
             text:
@@ -331,6 +350,10 @@ export function TruckControlPanelModal({
   }
 
   async function handleGuardedDelete() {
+    if (!canMutate) {
+      setNotice({ kind: 'err', text: t('Read-only role cannot delete fleet units.', 'الدور الحالي للقراءة فقط ولا يسمح بحذف الشاحنة.') });
+      return;
+    }
     if (deleteConfirmPlate.trim().toUpperCase() !== truck.plate.trim().toUpperCase()) {
       setNotice({
         kind: 'err',

@@ -59,13 +59,21 @@ import {
 import { fetchPgPlatformSnapshot } from './pgPlatformBridge';
 
 export function isDemoMockDataEnabled(): boolean {
-  if ((process.env.TRUCKER_ENABLE_DEMO_MOCK_DATA || '').trim().toLowerCase() === 'false') {
+  // Never auto-seed demo/mock fixtures in production builds or runtime, even if legacy env flags exist.
+  if (process.env.NODE_ENV === 'production') {
     return false;
+  }
+  const explicit = (process.env.TRUCKER_ENABLE_DEMO_MOCK_DATA || '').trim().toLowerCase();
+  if (explicit === 'false' || explicit === '0') {
+    return false;
+  }
+  if (explicit === 'true' || explicit === '1' || process.env.TRUCKER_ALLOW_DEMO_SEED === '1') {
+    return true;
   }
   try {
     return !loadEnterpriseState().mockDataPurged;
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -366,55 +374,79 @@ const globalForStore = globalThis as unknown as { __truckerMockStoreV5?: MockSto
 
 export function getStore(): MockStore {
   if (!globalForStore.__truckerMockStoreV5) {
-    const now = Date.now();
-    const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
-    const minsAgo = (m: number) => new Date(now - m * 60 * 1000).toISOString();
+    const demoEnabled = isDemoMockDataEnabled();
+    if (!demoEnabled) {
+      globalForStore.__truckerMockStoreV5 = {
+        users: [],
+        tenants: [],
+        trucks: [],
+        shipments: [],
+        bids: [],
+        rentals: [],
+        documents: [],
+        auditEvents: [],
+        telemetryPings: [],
+        journalEntries: [],
+        negotiations: [],
+        partnerLeads: [],
+        procurementRequisitions: [],
+        procurementQuotes: [],
+        procurementOrders: [],
+        tenders: [],
+        tenderBids: [],
+        fxRates: { ...DEFAULT_FX_RATES },
+        fxUpdatedAt: new Date().toISOString(),
+      };
+    } else {
+      const now = Date.now();
+      const hoursAgo = (h: number) => new Date(now - h * 3600 * 1000).toISOString();
+      const minsAgo = (m: number) => new Date(now - m * 60 * 1000).toISOString();
 
-    const shp1Escrow = buildEscrowFundingJournal(145000);
-    const shp2Escrow = buildEscrowFundingJournal(380000);
+      const shp1Escrow = buildEscrowFundingJournal(145000);
+      const shp2Escrow = buildEscrowFundingJournal(380000);
 
-    // Seed Stream 1 (GL 4040): Active tenant SaaS & White-Label subscriptions
-    const subAlSaeedJournal = buildSubscriptionBillingJournal({
-      amountCents: 143_040,
-      tenantSlug: 'al-saeed-overland',
-      tierNameEn: 'Fleet Pro / 3PL Hybrid',
-      tierNameAr: 'باقة الأساطيل المتقدمة و3PL المزدوج',
-      billingCycle: 'ANNUAL',
-      invoiceNumber: 'SUB-2026-1001',
-    });
-    const subHadramoutJournal = buildSubscriptionBillingJournal({
-      amountCents: 449_100,
-      tenantSlug: 'hadramout-exports',
-      tierNameEn: 'White-Label Sovereign {slug}.trucker-ye.online',
-      tierNameAr: 'باقة الهوية الخاصة السيادية',
-      billingCycle: 'ANNUAL',
-      invoiceNumber: 'SUB-2026-1003',
-    });
+      // Seed Stream 1 (GL 4040): Active tenant SaaS & White-Label subscriptions
+      const subAlSaeedJournal = buildSubscriptionBillingJournal({
+        amountCents: 143_040,
+        tenantSlug: 'al-saeed-overland',
+        tierNameEn: 'Fleet Pro / 3PL Hybrid',
+        tierNameAr: 'باقة الأساطيل المتقدمة و3PL المزدوج',
+        billingCycle: 'ANNUAL',
+        invoiceNumber: 'SUB-2026-1001',
+      });
+      const subHadramoutJournal = buildSubscriptionBillingJournal({
+        amountCents: 449_100,
+        tenantSlug: 'hadramout-exports',
+        tierNameEn: 'White-Label Sovereign {slug}.trucker-ye.online',
+        tierNameAr: 'باقة الهوية الخاصة السيادية',
+        billingCycle: 'ANNUAL',
+        invoiceNumber: 'SUB-2026-1003',
+      });
 
-    // Seed Stream 2 (GL 4020) + Stream 4 (GL 4030 QuickPay & GL 1150 Fuel Advance)
-    const completedMarketplaceEscrow = buildEscrowFundingJournal(280_000);
-    const completedMarketplaceFuelAdv = buildFuelAdvanceJournal(84_000); // 30% fuel advance (under 40% cap)
-    const completedMarketplaceSplit = calculateEscrowSplit({
-      grossAmountCents: 280_000,
-      platformCommissionBps: 250, // Fleet Pro discounted 2.50% take-rate
-      fuelAdvanceCents: 84_000,
-      quickpayElected: true,
-      quickpayFeeBps: 175, // Fleet Pro discounted 1.75% 48h QuickPay fee
-    });
-    const completedMarketplaceSettle = buildEscrowSettlementJournal(completedMarketplaceSplit);
+      // Seed Stream 2 (GL 4020) + Stream 4 (GL 4030 QuickPay & GL 1150 Fuel Advance)
+      const completedMarketplaceEscrow = buildEscrowFundingJournal(280_000);
+      const completedMarketplaceFuelAdv = buildFuelAdvanceJournal(84_000); // 30% fuel advance (under 40% cap)
+      const completedMarketplaceSplit = calculateEscrowSplit({
+        grossAmountCents: 280_000,
+        platformCommissionBps: 250, // Fleet Pro discounted 2.50% take-rate
+        fuelAdvanceCents: 84_000,
+        quickpayElected: true,
+        quickpayFeeBps: 175, // Fleet Pro discounted 1.75% 48h QuickPay fee
+      });
+      const completedMarketplaceSettle = buildEscrowSettlementJournal(completedMarketplaceSplit);
 
-    // Active fuel advance receivable on in-transit shipment shp-002 (GL 1150 active balance)
-    const activeFuelAdvanceJournal = buildFuelAdvanceJournal(114_000); // 30% of $3,800
+      // Active fuel advance receivable on in-transit shipment shp-002 (GL 1150 active balance)
+      const activeFuelAdvanceJournal = buildFuelAdvanceJournal(114_000); // 30% of $3,800
 
-    // Seed Stream 3 (GL 4010 Gross Brokerage Revenue & GL 5010 Carrier Linehaul Cost = 14.5% spread)
-    const managedBrokerageEscrow = buildEscrowFundingJournal(620_000);
-    const managedBrokerageJournal = buildManagedBrokerageJournal({
-      shipperGrossCents: 620_000, // $6,200 shipper bill rate
-      carrierBuyRateCents: 530_100, // $5,301 carrier buy rate -> $899 (14.50%) net brokerage spread
-      shipmentRef: 'TRK-BRK-2026-0882',
-    });
+      // Seed Stream 3 (GL 4010 Gross Brokerage Revenue & GL 5010 Carrier Linehaul Cost = 14.5% spread)
+      const managedBrokerageEscrow = buildEscrowFundingJournal(620_000);
+      const managedBrokerageJournal = buildManagedBrokerageJournal({
+        shipperGrossCents: 620_000, // $6,200 shipper bill rate
+        carrierBuyRateCents: 530_100, // $5,301 carrier buy rate -> $899 (14.50%) net brokerage spread
+        shipmentRef: 'TRK-BRK-2026-0882',
+      });
 
-    globalForStore.__truckerMockStoreV5 = {
+      globalForStore.__truckerMockStoreV5 = {
       users: [
         {
           id: 'usr-hybrid-001',
@@ -1468,10 +1500,13 @@ export function getStore(): MockStore {
       fxRates: { ...DEFAULT_FX_RATES },
       fxUpdatedAt: new Date().toISOString(),
     };
+    }
 
     const persisted = loadEnterpriseState();
     const store = globalForStore.__truckerMockStoreV5;
-    syncMockStoreFromSqlite(store);
+    if (demoEnabled) {
+      syncMockStoreFromSqlite(store);
+    }
     if (persisted.partnerLeads.length > 0) {
       const seen = new Set(store.partnerLeads.map((l) => l.id));
       for (const lead of persisted.partnerLeads) {
@@ -1482,6 +1517,10 @@ export function getStore(): MockStore {
       }
     }
     for (const [slug, savedTenant] of Object.entries(persisted.tenants)) {
+      const lowerSlug = slug.toLowerCase();
+      if (!demoEnabled && (DEMO_MOCK_SLUGS.has(lowerSlug) || lowerSlug.startsWith('smoke-'))) {
+        continue;
+      }
       const idx = store.tenants.findIndex((t) => t.slug === slug);
       if (idx >= 0) {
         store.tenants[idx] = {
@@ -1563,6 +1602,11 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
   const snapshot = loadSqliteSnapshot();
   if (!snapshot) return;
 
+  const demoEnabled = isDemoMockDataEnabled();
+  const isScrubbedDemoSlug = (raw?: string | null): boolean => {
+    const s = (raw || '').trim().toLowerCase();
+    return Boolean(s && (DEMO_MOCK_SLUGS.has(s) || s.startsWith('smoke-')));
+  };
   const persisted = loadEnterpriseState();
   const dbConfigsBySlug = new Map(
     listTenantDbConfigs().map((cfg) => [cfg.tenant_slug.toLowerCase(), cfg])
@@ -1571,6 +1615,7 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
   // 1. Merge tenants by slug
   for (const row of snapshot.tenants) {
     const slug = row.slug;
+    if (!demoEnabled && isScrubbedDemoSlug(slug)) continue;
     const portalType = mapDbTenantTypeToPortal(row.tenant_type, row.branding_config);
     const initials = (row.name_en || slug).slice(0, 2).toUpperCase();
     const { branding, dualRoleEnabled } = parseBrandingConfig(row.branding_config, initials);
@@ -1642,6 +1687,7 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
 
   // 2. Merge users by email (never exposes or copies DB password_hash)
   for (const row of snapshot.users) {
+    if (!demoEnabled && isScrubbedDemoSlug(row.tenant_slug)) continue;
     const emailLower = row.email.trim().toLowerCase();
     const existing = store.users.find((u) => u.email.trim().toLowerCase() === emailLower);
     const portalTenant = store.tenants.find((t) => t.slug === row.tenant_slug);
@@ -1701,6 +1747,7 @@ export function syncMockStoreFromSqlite(store: MockStore): void {
 
   // 3. Merge trucks by plate number
   for (const row of snapshot.trucks) {
+    if (!demoEnabled && isScrubbedDemoSlug(row.carrier_slug)) continue;
     const plateUpper = row.plate_number.trim().toUpperCase();
     const portalType = mapDbTruckTypeToPortal(row.truck_type);
     const driverDisplay = row.driver_name_ar || row.driver_name_en
@@ -1849,13 +1896,49 @@ export async function syncMockStoreFromPostgresAsync(
     const pgUserEmails = new Set(pgSnap.users.map((u) => u.email.toLowerCase()));
     const pgTruckPlates = new Set(pgSnap.trucks.map((tr) => tr.plate_number.toUpperCase()));
     store.tenants = store.tenants.filter(
-      (t) => pgTenantSlugs.has(t.slug.toLowerCase()) && !t.is_test_data
+      (t) =>
+        pgTenantSlugs.has(t.slug.toLowerCase()) &&
+        !t.is_test_data &&
+        !DEMO_MOCK_SLUGS.has(t.slug.toLowerCase()) &&
+        !t.slug.toLowerCase().startsWith('smoke-')
     );
-    store.users = store.users.filter((u) => pgUserEmails.has(u.email.toLowerCase()));
-    store.trucks = store.trucks.filter((tr) => pgTruckPlates.has(tr.plate.toUpperCase()));
+    store.users = store.users.filter(
+      (u) =>
+        pgUserEmails.has(u.email.toLowerCase()) &&
+        !DEMO_MOCK_SLUGS.has((u.tenant_slug || '').toLowerCase())
+    );
+    store.trucks = store.trucks.filter(
+      (tr) =>
+        pgTruckPlates.has(tr.plate.toUpperCase()) &&
+        !isSampleDemoTruck(tr) &&
+        !DEMO_MOCK_SLUGS.has((tr.carrier_slug || '').toLowerCase())
+    );
     store.shipments = store.shipments.filter(
-      (sh) => !DEMO_MOCK_SLUGS.has((sh.shipperSlug || '').toLowerCase())
+      (sh) =>
+        !isSampleDemoShipment(sh) &&
+        !DEMO_MOCK_SLUGS.has((sh.shipperSlug || '').toLowerCase())
     );
+    store.bids = store.bids.filter(
+      (b) =>
+        !SEEDED_SAMPLE_SHIPMENT_IDS.has(b.shipmentId) &&
+        !DEMO_MOCK_SLUGS.has((b.carrierSlug || '').toLowerCase())
+    );
+    store.rentals = store.rentals.filter(
+      (r) =>
+        r.id !== 'rnt-201' &&
+        !SEEDED_SAMPLE_TRUCK_IDS.has(r.truckId) &&
+        !DEMO_MOCK_SLUGS.has((r.carrierSlug || '').toLowerCase())
+    );
+    store.documents = store.documents.filter(
+      (d) => !d.id.startsWith('doc-seed-') && !SEEDED_SAMPLE_SHIPMENT_IDS.has(d.shipmentId)
+    );
+    store.auditEvents = store.auditEvents.filter(
+      (a) => !SEEDED_SAMPLE_SHIPMENT_IDS.has(a.shipmentId)
+    );
+    store.telemetryPings = store.telemetryPings.filter(
+      (p) => !SEEDED_SAMPLE_TRUCK_IDS.has(p.truckId) && !SEEDED_SAMPLE_SHIPMENT_IDS.has(p.shipmentId || '')
+    );
+    store.journalEntries = store.journalEntries.filter((je) => !je.id.startsWith('je-seed-'));
   }
 
   const persisted = loadEnterpriseState();

@@ -36,9 +36,13 @@ import {
 } from 'lucide-react';
 import {
   getTenantCapabilityProfile,
+  getTenantRoleOptionsForType,
   isTabEnabledForTenant,
   isTenantKybApproved,
+  resolveFieldPlaceholders,
   resolveViewerPersona,
+  resolveWorkspaceActionCapabilities,
+  USER_ROLE_CLASS_BADGES,
   VIEWER_PERSONA_PROFILES,
   type CargoManifestLine,
   type EquipmentUnitAllocation,
@@ -113,17 +117,6 @@ function normalizeInitialWorkspaceTab(raw?: string): WorkspaceTab {
   return 'OVERVIEW';
 }
 
-const TENANT_ROLE_OPTIONS = [
-  { value: 'CARRIER_ADMIN', en: 'Fleet / Carrier Admin', ar: 'مدير الأسطول والعمليات' },
-  { value: 'DISPATCHER', en: 'Dispatcher', ar: 'منسق تشغيل ورحلات' },
-  { value: 'DRIVER', en: 'Driver', ar: 'سائق شاحنة' },
-  { value: 'ACCOUNTANT', en: 'Accountant / Finance', ar: 'محاسب ومالية' },
-  { value: 'SHIPPER_ADMIN', en: 'Shipper / Logistics Admin', ar: 'مدير الشحن والطلبات' },
-  { value: 'BROKER_AGENT', en: 'Freight Broker', ar: 'وسيط شحن' },
-  { value: 'WAREHOUSE_MANAGER', en: 'Warehouse Manager', ar: 'مدير مستودع' },
-  { value: 'CUSTOMS_BROKER', en: 'Customs Broker', ar: 'مخلّص جمركي' },
-] as const;
-
 export function TenantOperationsWorkspace({
   tenant: initialTenant,
   trucks: initialTrucks,
@@ -150,6 +143,7 @@ export function TenantOperationsWorkspace({
     normalizeInitialWorkspaceTab(initialTab)
   );
   const [sidebarOpenSignal, setSidebarOpenSignal] = useState(0);
+  const [sidebarPinned, setSidebarPinned] = useState(false);
 
   const selectTab = (nextTab: WorkspaceTab) => {
     setActiveTab(nextTab);
@@ -202,7 +196,10 @@ export function TenantOperationsWorkspace({
   const [newUserNameEn, setNewUserNameEn] = useState('');
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPhone, setNewUserPhone] = useState('');
-  const [newUserRole, setNewUserRole] = useState('DRIVER');
+  const [newUserRole, setNewUserRole] = useState<string>(() => {
+    const opts = getTenantRoleOptionsForType(initialTenant.tenant_type);
+    return opts[0]?.value || 'DISPATCHER';
+  });
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserTruckPlate, setNewUserTruckPlate] = useState('');
   const [resetPwUserId, setResetPwUserId] = useState<string | null>(null);
@@ -247,9 +244,12 @@ export function TenantOperationsWorkspace({
     truckQuota.maxActiveTrucks !== -1 && activeTrucks.length >= truckQuota.maxActiveTrucks;
 
   const openAddTruckOrUpgrade = () => {
+    if (!capability.showsFleetWidgets || !userAccess.canMutateFleet) return;
     setActiveTab('FLEET');
     if (isTruckQuotaReached) {
-      setShowUpgradeModal(true);
+      if (userAccess.canSeeFleetUpgradeModal) {
+        setShowUpgradeModal(true);
+      }
     } else {
       setShowRegisterTruckModal(true);
     }
@@ -329,7 +329,7 @@ export function TenantOperationsWorkspace({
       });
       const data = await res.json();
       if (!res.ok) {
-        if (data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) {
+        if ((data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) && userAccess.canSeeFleetUpgradeModal) {
           setShowRegisterTruckModal(false);
           setShowUpgradeModal(true);
         }
@@ -689,7 +689,30 @@ export function TenantOperationsWorkspace({
     () => resolveViewerPersona(capability.canonicalType, roleLabel),
     [capability.canonicalType, roleLabel]
   );
+  const userAccess = useMemo(
+    () =>
+      resolveWorkspaceActionCapabilities(
+        tenant.tenant_type || user?.tenant_type,
+        user?.role,
+        user?.active_role
+      ),
+    [tenant.tenant_type, user?.tenant_type, user?.role, user?.active_role]
+  );
+  const scopedRoleOptions = useMemo(
+    () => getTenantRoleOptionsForType(capability.canonicalType),
+    [capability.canonicalType]
+  );
   const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
+  const fieldPlaceholders = useMemo(
+    () =>
+      resolveFieldPlaceholders(
+        capability.canonicalType,
+        viewerPersona,
+        locale === 'ar',
+        tenant.slug
+      ),
+    [capability.canonicalType, viewerPersona, locale, tenant.slug]
+  );
   const isCarrierIdentity =
     capability.canonicalType === 'CARRIER_FLEET' || capability.canonicalType === 'OWNER_OPERATOR';
   const isCustomsIdentity = capability.canonicalType === 'CUSTOMS_BROKER';
@@ -722,6 +745,7 @@ export function TenantOperationsWorkspace({
   };
 
   const handlePrimaryCapabilityCta = () => {
+    if (userAccess.isReadOnlyViewer) return;
     if (capability.primaryCtaOpensTruckModal && capability.showsFleetWidgets) {
       openAddTruckOrUpgrade();
       return;
@@ -732,7 +756,12 @@ export function TenantOperationsWorkspace({
   const allNavItems: Array<{ id: WorkspaceTab; en: string; ar: string; badge?: string }> = [
     { id: 'OVERVIEW', en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
     { id: 'FLEET', en: 'Fleet', ar: 'الأسطول', badge: String(trucks.length) },
-    { id: 'USERS', en: 'Users & Drivers', ar: 'المستخدمون والسائقون', badge: String(tenantUsers.length) },
+    {
+      id: 'USERS',
+      en: capability.showsFleetWidgets ? 'Users & Drivers' : 'Users & Roles',
+      ar: capability.showsFleetWidgets ? 'المستخدمون والسائقون' : 'المستخدمون والصلاحيات',
+      badge: String(tenantUsers.length),
+    },
     {
       id: 'OPERATIONS',
       en: isUnNgoIdentity ? 'ePOD & Aid Operations' : 'Operations & سند',
@@ -822,7 +851,9 @@ export function TenantOperationsWorkspace({
         capabilityBadgeAr={capability.badgeAr}
         activeTab={activeTab}
         onSelectTab={selectTab}
-        onOpenBillingGate={() => setShowUpgradeModal(true)}
+        onOpenBillingGate={() => {
+          if (userAccess.canSeeFleetUpgradeModal) setShowUpgradeModal(true);
+        }}
         kybApproved={isTenantKybApproved(tenant)}
         certifiedTrucksCount={certifiedTrucksCount}
         activeTrucksCount={activeTrucks.length}
@@ -830,39 +861,50 @@ export function TenantOperationsWorkspace({
         tierNameEn={truckQuota.tierNameEn}
         tierNameAr={truckQuota.tierNameAr}
         showsFleetWidgets={capability.showsFleetWidgets}
+        canOpenBillingGate={userAccess.canSeeFleetUpgradeModal}
+        userRoleClass={userAccess.roleClass}
         dbRouting={dbRouting}
         isolatedDbName={isolatedDbName}
         items={visibleNavItems}
         externalOpenSignal={sidebarOpenSignal}
+        onPinnedChange={setSidebarPinned}
       />
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
+      <div
+        className={`w-full min-w-0 overflow-x-hidden transition-[padding] duration-200 ${
+          sidebarPinned ? 'min-[1440px]:ps-[18.5rem]' : ''
+        }`}
+      >
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8 min-w-0">
         {/* Role-Classified Operations Header */}
         <section
-          className="lightable-card rounded-3xl p-6 sm:p-8 border space-y-5"
+          className="lightable-card rounded-3xl p-5 sm:p-7 border space-y-5 min-w-0 overflow-hidden"
           style={{ borderColor: `${primaryColor}45` }}
         >
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+          <div className="flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4 min-w-0">
+            <div className="space-y-2 min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] font-mono">
                 <span
-                  className="px-2.5 py-1 rounded-lg font-bold text-slate-950"
+                  className="px-2.5 py-1 rounded-lg font-bold text-slate-950 max-w-full truncate"
                   style={{ backgroundColor: primaryColor }}
                 >
                   {capability.canonicalType}
                 </span>
-                <span className="px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-400 font-bold">
+                <span className="px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-400 font-bold max-w-full truncate">
                   {t(personaMeta.workspaceBadgeEn, personaMeta.workspaceBadgeAr)}
                 </span>
-                <span className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
-                  <Database className="w-3.5 h-3.5" />
-                  <span>{dbNameDisplay}</span>
+                <span className={`px-2.5 py-1 rounded-lg border font-bold max-w-full truncate ${USER_ROLE_CLASS_BADGES[userAccess.roleClass].tone}`}>
+                  {t(USER_ROLE_CLASS_BADGES[userAccess.roleClass].en, USER_ROLE_CLASS_BADGES[userAccess.roleClass].ar)}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1 max-w-full truncate">
+                  <Database className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{dbNameDisplay}</span>
                 </span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold flex items-center gap-2.5">
-                <LayoutDashboard className="w-6 h-6 shrink-0" style={{ color: primaryColor }} />
-                <span>{t(`${tenant.name_en} — Operations Suite`, `${tenant.name_ar} — مركز الإدارة والتشغيل`)}</span>
+              <h1 className="text-xl sm:text-2xl xl:text-3xl font-extrabold flex items-start sm:items-center gap-2.5 break-words leading-snug">
+                <LayoutDashboard className="w-6 h-6 shrink-0 mt-0.5 sm:mt-0" style={{ color: primaryColor }} />
+                <span className="min-w-0 break-words">{t(`${tenant.name_en} — Operations Suite`, `${tenant.name_ar} — مركز الإدارة والتشغيل`)}</span>
               </h1>
-              <p className="text-xs sm:text-sm theme-muted">
+              <p className="text-xs sm:text-sm theme-muted break-words">
                 {t(
                   `${personaMeta.deskTitleEn} · ${capability.identityEn} (${viewerPersona}).`,
                   `${personaMeta.deskTitleAr} · ${capability.identityAr} (${viewerPersona}).`
@@ -870,19 +912,21 @@ export function TenantOperationsWorkspace({
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handlePrimaryCapabilityCta}
-                className="px-4 py-2 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition-opacity"
-                style={{ backgroundColor: primaryColor }}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{t(capability.primaryCtaEn, capability.primaryCtaAr)}</span>
-              </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 xl:justify-end">
+              {!userAccess.isReadOnlyViewer && (
+                <button
+                  type="button"
+                  onClick={handlePrimaryCapabilityCta}
+                  className="px-4 py-2 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer hover:opacity-90 transition-opacity"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t(capability.primaryCtaEn, capability.primaryCtaAr)}</span>
+                </button>
+              )}
               <Link
                 href={isStandaloneTenantHost ? '/client-portal' : `/${tenant.slug}/client-portal`}
-                className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 transition-colors"
+                className="px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] text-xs font-bold whitespace-nowrap hover:border-amber-500/60 transition-colors"
               >
                 {t('Client Portal', 'بوابة العملاء')}
               </Link>
@@ -890,10 +934,10 @@ export function TenantOperationsWorkspace({
                 href="https://trucker-ye.online/market"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-amber-500/20 transition-colors"
+                className="px-3.5 py-2 rounded-xl border border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap hover:bg-amber-500/20 transition-colors"
               >
                 <span>{t('Public Exchange', 'السوق العام')}</span>
-                <ExternalLink className="w-3.5 h-3.5" />
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
               </a>
             </div>
           </div>
@@ -930,7 +974,9 @@ export function TenantOperationsWorkspace({
             locale={locale === 'ar' ? 'ar' : 'en'}
             activeTab={activeTab}
             onSelectTab={selectTab}
-            onOpenBillingGate={() => setShowUpgradeModal(true)}
+            onOpenBillingGate={() => {
+              if (userAccess.canSeeFleetUpgradeModal) setShowUpgradeModal(true);
+            }}
             onOpenSidebarDrawer={() => setSidebarOpenSignal((n) => n + 1)}
             kybApproved={isTenantKybApproved(tenant)}
             certifiedTrucksCount={certifiedTrucksCount}
@@ -940,6 +986,9 @@ export function TenantOperationsWorkspace({
             tierNameAr={truckQuota.tierNameAr}
             showsFleetWidgets={capability.showsFleetWidgets}
             showsMultiTruckDispatch={capability.showsMultiTruckDispatch}
+            canOpenBillingGate={userAccess.canSeeFleetUpgradeModal}
+            userRoleClass={userAccess.roleClass}
+            capabilityType={capability.canonicalType}
             capabilityBadgeEn={capability.badgeEn}
             capabilityBadgeAr={capability.badgeAr}
             dbRouting={dbRouting}
@@ -1036,7 +1085,7 @@ export function TenantOperationsWorkspace({
                         ? t('Open Fleet Panel', 'فتح لوحة الأسطول')
                         : t('Manage My Truck', 'إدارة شاحنتي')}
                     </button>
-                    {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && (
+                    {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && userAccess.canSeeFleetUpgradeModal && (
                       <button
                         type="button"
                         onClick={() => setShowUpgradeModal(true)}
@@ -1299,8 +1348,8 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {activeTab === 'FLEET' && capability.showsFleetWidgets && (
           <section className="space-y-5">
-            {/* Free-Tier 1-Truck Quota Banner (Multi-Truck Fleet scaling ONLY for CARRIER_FLEET / 3PL / Admin, NOT OWNER_OPERATOR) */}
-            {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && (
+            {/* Free-Tier 1-Truck Quota Banner (Multi-Truck Fleet scaling ONLY for CARRIER_FLEET / 3PL / Admin, NOT OWNER_OPERATOR or non-fleet) */}
+            {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && userAccess.canSeeFleetQuotaMeters && (
               <div
                 className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isTruckQuotaReached
                   ? 'border-amber-500/50 bg-amber-500/10'
@@ -1326,13 +1375,15 @@ export function TenantOperationsWorkspace({
                     )}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowUpgradeModal(true)}
-                  className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                >
-                  {t('Upgrade for Truck #2+', 'الترقية لإضافة شاحنة 2+')}
-                </button>
+                {userAccess.canSeeFleetUpgradeModal && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  >
+                    {t('Upgrade for Truck #2+', 'الترقية لإضافة شاحنة 2+')}
+                  </button>
+                )}
               </div>
             )}
 
@@ -1391,15 +1442,17 @@ export function TenantOperationsWorkspace({
                     )}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={openAddTruckOrUpgrade}
-                  className="px-4 py-2.5 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{ backgroundColor: primaryColor }}
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>{t('Register New Truck', 'تسجيل شاحنة جديدة')}</span>
-                </button>
+                {userAccess.canMutateFleet && (
+                  <button
+                    type="button"
+                    onClick={openAddTruckOrUpgrade}
+                    className="px-4 py-2.5 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                    style={{ backgroundColor: primaryColor }}
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>{t('Register New Truck', 'تسجيل شاحنة جديدة')}</span>
+                  </button>
+                )}
               </div>
 
               {trucks.length === 0 ? (
@@ -1454,21 +1507,23 @@ export function TenantOperationsWorkspace({
                           <span>{t('Control Panel', 'لوحة التحكم')}</span>
                         </button>
 
-                        <button
-                          type="button"
-                          disabled={togglingId === tr.id}
-                          onClick={() => handleToggleMarketPublish(tr)}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors border ${tr.is_public_listed
-                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
-                            : 'theme-input hover:border-amber-500/60'
-                            }`}
-                        >
-                          {togglingId === tr.id
-                            ? '...'
-                            : tr.is_public_listed
-                              ? t('Listed on Market ✓', 'منشور بالسوق ✓')
-                              : t('Publish to Market', 'نشر بالسوق العام')}
-                        </button>
+                        {userAccess.canMutateFleet && (
+                          <button
+                            type="button"
+                            disabled={togglingId === tr.id}
+                            onClick={() => handleToggleMarketPublish(tr)}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors border ${tr.is_public_listed
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
+                              : 'theme-input hover:border-amber-500/60'
+                              }`}
+                          >
+                            {togglingId === tr.id
+                              ? '...'
+                              : tr.is_public_listed
+                                ? t('Listed on Market ✓', 'منشور بالسوق ✓')
+                                : t('Publish to Market', 'نشر بالسوق العام')}
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
@@ -1487,7 +1542,11 @@ export function TenantOperationsWorkspace({
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-lg font-extrabold flex items-center gap-2">
                   <Users className="w-5 h-5" style={{ color: primaryColor }} />
-                  <span>{t('Tenant Users & Drivers', 'مستخدمو وسائقو المؤسسة')}</span>
+                  <span>
+                    {capability.showsFleetWidgets
+                      ? t('Tenant Users & Drivers', 'مستخدمو وسائقو المؤسسة')
+                      : t('Organization Users & Governance Roles', 'مستخدمو المؤسسة وصلاحيات الحوكمة')}
+                  </span>
                 </h2>
                 <span className="font-mono text-xs theme-muted">{tenantUsers.length}</span>
               </div>
@@ -1533,82 +1592,86 @@ export function TenantOperationsWorkspace({
                           <select
                             aria-label={t('Role', 'الدور')}
                             value={tu.role}
-                            disabled={userBusy === tu.id || isSelf}
+                            disabled={userBusy === tu.id || isSelf || !userAccess.canManageUsers}
                             onChange={(e) => handleUpdateUser(tu, { role: e.target.value })}
-                            className="theme-input rounded-lg px-2 py-1 text-[11px] font-bold"
+                            className="rounded-lg border border-amber-500/30 bg-slate-950 px-2 py-1 text-[11px] font-bold text-slate-100 disabled:opacity-50"
                           >
-                            {TENANT_ROLE_OPTIONS.map((opt) => (
-                              <option key={opt.value} value={opt.value}>
+                            {scopedRoleOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value} className="bg-slate-950 text-slate-100">
                                 {t(opt.en, opt.ar)}
                               </option>
                             ))}
                           </select>
 
-                          <select
-                            aria-label={t('Assigned Truck', 'الشاحنة المخصصة')}
-                            value={tu.assigned_truck_plate || ''}
-                            disabled={userBusy === tu.id}
-                            onChange={(e) => handleUpdateUser(tu, { assigned_truck_plate: e.target.value })}
-                            className="theme-input rounded-lg px-2 py-1 text-[11px] font-mono"
-                          >
-                            <option value="">{t('No Truck', 'بدون شاحنة')}</option>
-                            {trucks.map((tr) => (
-                              <option key={tr.id} value={tr.plate}>
-                                {tr.plate} — {tr.model}
-                              </option>
-                            ))}
-                          </select>
+                          {capability.showsFleetWidgets && (
+                            <select
+                              aria-label={t('Assigned Truck', 'الشاحنة المخصصة')}
+                              value={tu.assigned_truck_plate || ''}
+                              disabled={userBusy === tu.id || !userAccess.canManageUsers}
+                              onChange={(e) => handleUpdateUser(tu, { assigned_truck_plate: e.target.value })}
+                              className="rounded-lg border border-amber-500/30 bg-slate-950 px-2 py-1 text-[11px] font-mono text-slate-100 disabled:opacity-50"
+                            >
+                              <option value="" className="bg-slate-950 text-slate-100">{t('No Truck', 'بدون شاحنة')}</option>
+                              {trucks.map((tr) => (
+                                <option key={tr.id} value={tr.plate} className="bg-slate-950 text-slate-100">
+                                  {tr.plate} — {tr.model}
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setResetPwUserId(resetPwUserId === tu.id ? null : tu.id);
-                            setResetPwDraft('');
-                          }}
-                          className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
-                        >
-                          <KeyRound className="w-3.5 h-3.5 text-amber-500" />
-                          <span>{t('Reset Password', 'إعادة تعيين كلمة المرور')}</span>
-                        </button>
+                      {userAccess.canManageUsers && (
+                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setResetPwUserId(resetPwUserId === tu.id ? null : tu.id);
+                              setResetPwDraft('');
+                            }}
+                            className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5 text-amber-500" />
+                            <span>{t('Reset Password', 'إعادة تعيين كلمة المرور')}</span>
+                          </button>
 
-                        {!isSelf && (
-                          <>
-                            <button
-                              type="button"
-                              disabled={userBusy === tu.id}
-                              onClick={() => handleUpdateUser(tu, { is_active: !tu.is_active })}
-                              className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
-                            >
-                              {tu.is_active ? (
-                                <>
-                                  <UserX className="w-3.5 h-3.5 text-amber-500" />
-                                  <span>{t('Suspend', 'إيقاف')}</span>
-                                </>
-                              ) : (
-                                <>
-                                  <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
-                                  <span>{t('Activate', 'تفعيل')}</span>
-                                </>
-                              )}
-                            </button>
+                          {!isSelf && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={userBusy === tu.id}
+                                onClick={() => handleUpdateUser(tu, { is_active: !tu.is_active })}
+                                className="px-2.5 py-1.5 rounded-lg border border-[var(--border-subtle)] font-bold inline-flex items-center gap-1 hover:border-amber-500/60 cursor-pointer"
+                              >
+                                {tu.is_active ? (
+                                  <>
+                                    <UserX className="w-3.5 h-3.5 text-amber-500" />
+                                    <span>{t('Suspend', 'إيقاف')}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                                    <span>{t('Activate', 'تفعيل')}</span>
+                                  </>
+                                )}
+                              </button>
 
-                            <button
-                              type="button"
-                              disabled={userBusy === tu.id}
-                              onClick={() => handleDeleteUser(tu)}
-                              className="px-2.5 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 hover:bg-rose-500/10 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>{t('Delete', 'حذف')}</span>
-                            </button>
-                          </>
-                        )}
-                      </div>
+                              <button
+                                type="button"
+                                disabled={userBusy === tu.id}
+                                onClick={() => handleDeleteUser(tu)}
+                                className="px-2.5 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold inline-flex items-center gap-1 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{t('Delete', 'حذف')}</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
 
-                      {resetPwUserId === tu.id && (
+                      {userAccess.canManageUsers && resetPwUserId === tu.id && (
                         <div className="flex flex-wrap gap-2 pt-2">
                           <input
                             type="password"
@@ -1634,111 +1697,133 @@ export function TenantOperationsWorkspace({
               </div>
             </div>
 
-            {/* Add New User / Driver Form */}
-            <form onSubmit={handleCreateUser} className="lg:col-span-5 lightable-card rounded-3xl p-6 space-y-4">
-              <h3 className="text-base font-extrabold flex items-center gap-2">
-                <UserPlus className="w-4 h-4" style={{ color: primaryColor }} />
-                <span>{t('Add Tenant User or Driver', 'إضافة مستخدم أو سائق جديد')}</span>
-              </h3>
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="font-semibold block mb-1">{t('Full Name (Arabic) *', 'الاسم الكامل (بالعربية) *')}</label>
-                  <input
-                    required
-                    value={newUserNameAr}
-                    onChange={(e) => setNewUserNameAr(e.target.value)}
-                    placeholder="سالم محمد العولقي"
-                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold block mb-1">{t('Full Name (English)', 'الاسم الكامل (بالإنجليزية)')}</label>
-                  <input
-                    value={newUserNameEn}
-                    onChange={(e) => setNewUserNameEn(e.target.value)}
-                    placeholder="Salem Al-Awlaqi"
-                    dir="ltr"
-                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold block mb-1">{t('Email *', 'البريد الإلكتروني *')}</label>
-                  <input
-                    required
-                    type="email"
-                    value={newUserEmail}
-                    onChange={(e) => setNewUserEmail(e.target.value)}
-                    placeholder={`driver@${tenant.slug}.trucker-ye.online`}
-                    dir="ltr"
-                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold block mb-1">{t('WhatsApp / Phone *', 'الهاتف / واتساب *')}</label>
-                  <input
-                    required
-                    value={newUserPhone}
-                    onChange={(e) => setNewUserPhone(e.target.value)}
-                    placeholder="+96777xxxxxxx"
-                    dir="ltr"
-                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {/* Add New User Form (Admin-only; scoped roles; truck assignment ONLY for fleet tenants) */}
+            {userAccess.canManageUsers ? (
+              <form onSubmit={handleCreateUser} className="lg:col-span-5 lightable-card rounded-3xl p-6 space-y-4">
+                <h3 className="text-base font-extrabold flex items-center gap-2">
+                  <UserPlus className="w-4 h-4" style={{ color: primaryColor }} />
+                  <span>
+                    {capability.showsFleetWidgets
+                      ? t('Add Tenant User or Driver', 'إضافة مستخدم أو سائق جديد')
+                      : t('Add Organization User (Maker / Checker / Viewer)', 'إضافة مستخدم للمؤسسة (صانع / مدقق / مشاهد)')}
+                  </span>
+                </h3>
+                <div className="space-y-3 text-xs">
                   <div>
-                    <label className="font-semibold block mb-1">{t('Role *', 'الدور الوظيفي *')}</label>
-                    <select
-                      value={newUserRole}
-                      onChange={(e) => setNewUserRole(e.target.value)}
-                      className="theme-input w-full rounded-xl px-3 py-2 text-xs font-bold"
-                    >
-                      {TENANT_ROLE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {t(opt.en, opt.ar)}
-                        </option>
-                      ))}
-                    </select>
+                    <label className="font-semibold block mb-1">{t('Full Name (Arabic) *', 'الاسم الكامل (بالعربية) *')}</label>
+                    <input
+                      required
+                      value={newUserNameAr}
+                      onChange={(e) => setNewUserNameAr(e.target.value)}
+                      placeholder="سالم محمد العولقي"
+                      className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
                   </div>
                   <div>
-                    <label className="font-semibold block mb-1">{t('Assign Truck (Optional)', 'تخصيص شاحنة (اختياري)')}</label>
-                    <select
-                      value={newUserTruckPlate}
-                      onChange={(e) => setNewUserTruckPlate(e.target.value)}
-                      className="theme-input w-full rounded-xl px-3 py-2 text-xs font-mono"
-                    >
-                      <option value="">{t('None', 'بدون')}</option>
-                      {trucks.map((tr) => (
-                        <option key={tr.id} value={tr.plate}>
-                          {tr.plate}
-                        </option>
-                      ))}
-                    </select>
+                    <label className="font-semibold block mb-1">{t('Full Name (English)', 'الاسم الكامل (بالإنجليزية)')}</label>
+                    <input
+                      value={newUserNameEn}
+                      onChange={(e) => setNewUserNameEn(e.target.value)}
+                      placeholder="Salem Al-Awlaqi"
+                      dir="ltr"
+                      className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">{t('Email *', 'البريد الإلكتروني *')}</label>
+                    <input
+                      required
+                      type="email"
+                      value={newUserEmail}
+                      onChange={(e) => setNewUserEmail(e.target.value)}
+                      placeholder={fieldPlaceholders.email}
+                      dir="ltr"
+                      className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">{t('WhatsApp / Phone *', 'الهاتف / واتساب *')}</label>
+                    <input
+                      required
+                      value={newUserPhone}
+                      onChange={(e) => setNewUserPhone(e.target.value)}
+                      placeholder={fieldPlaceholders.phone}
+                      dir="ltr"
+                      className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
+                  </div>
+                  <div className={`grid grid-cols-1 ${capability.showsFleetWidgets ? 'sm:grid-cols-2' : ''} gap-3`}>
+                    <div>
+                      <label className="font-semibold block mb-1">{t('Role *', 'الدور الوظيفي *')}</label>
+                      <select
+                        value={newUserRole}
+                        onChange={(e) => setNewUserRole(e.target.value)}
+                        className="w-full rounded-xl border border-amber-500/30 bg-slate-950 px-3 py-2 text-xs font-bold text-slate-100"
+                      >
+                        {scopedRoleOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value} className="bg-slate-950 text-slate-100">
+                            {t(opt.en, opt.ar)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {capability.showsFleetWidgets && (
+                      <div>
+                        <label className="font-semibold block mb-1">{t('Assign Truck (Optional)', 'تخصيص شاحنة (اختياري)')}</label>
+                        <select
+                          value={newUserTruckPlate}
+                          onChange={(e) => setNewUserTruckPlate(e.target.value)}
+                          className="w-full rounded-xl border border-amber-500/30 bg-slate-950 px-3 py-2 text-xs font-mono text-slate-100"
+                        >
+                          <option value="" className="bg-slate-950 text-slate-100">{t('None', 'بدون')}</option>
+                          {trucks.map((tr) => (
+                            <option key={tr.id} value={tr.plate} className="bg-slate-950 text-slate-100">
+                              {tr.plate}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                  <div>
+                    <label className="font-semibold block mb-1">{t('Initial Password (min 8 chars) *', 'كلمة المرور الأولية (8 أحرف+) *')}</label>
+                    <input
+                      required
+                      type="password"
+                      minLength={8}
+                      value={newUserPassword}
+                      onChange={(e) => setNewUserPassword(e.target.value)}
+                      placeholder="••••••••••••"
+                      className="theme-input w-full rounded-xl px-3 py-2 text-sm"
+                    />
                   </div>
                 </div>
-                <div>
-                  <label className="font-semibold block mb-1">{t('Initial Password (min 8 chars) *', 'كلمة المرور الأولية (8 أحرف+) *')}</label>
-                  <input
-                    required
-                    type="password"
-                    minLength={8}
-                    value={newUserPassword}
-                    onChange={(e) => setNewUserPassword(e.target.value)}
-                    placeholder="••••••••••••"
-                    className="theme-input w-full rounded-xl px-3 py-2 text-sm"
-                  />
+                <button
+                  type="submit"
+                  disabled={userBusy === 'create'}
+                  className="w-full py-2.5 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  {userBusy === 'create'
+                    ? t('Creating Account...', 'جاري إنشاء الحساب...')
+                    : capability.showsFleetWidgets
+                      ? t('Create Tenant User / Driver', 'إنشاء حساب المستخدم / السائق')
+                      : t('Create Organization User', 'إنشاء حساب مستخدم للمؤسسة')}
+                </button>
+              </form>
+            ) : (
+              <div className="lg:col-span-5 rounded-3xl border border-amber-500/25 bg-slate-950/85 p-6 space-y-2 text-xs text-slate-300">
+                <div className="font-extrabold text-sm text-amber-300">
+                  {t('User Governance Restricted to Organization Admins', 'إدارة المستخدمين مقصورة على مديري المؤسسة')}
                 </div>
+                <p className="text-slate-400 leading-relaxed">
+                  {t(
+                    `Your current role (${roleLabel} · ${userAccess.roleClass}) has read-only access to the user roster.`,
+                    `دورك الحالي (${roleLabel} · ${userAccess.roleClass}) يتيح استعراض قائمة المستخدمين للقراءة فقط.`
+                  )}
+                </p>
               </div>
-              <button
-                type="submit"
-                disabled={userBusy === 'create'}
-                className="w-full py-2.5 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-60"
-                style={{ backgroundColor: primaryColor }}
-              >
-                {userBusy === 'create'
-                  ? t('Creating Account...', 'جاري إنشاء الحساب...')
-                  : t('Create Tenant User / Driver', 'إنشاء حساب المستخدم / السائق')}
-              </button>
-            </form>
+            )}
           </section>
         )}
 
@@ -1790,29 +1875,31 @@ export function TenantOperationsWorkspace({
                           {reqItem.phone} · {reqItem.volume}
                         </div>
                       </div>
-                      <div className="flex flex-wrap gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'QUOTED')}
-                          className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400 font-bold cursor-pointer"
-                        >
-                          {t('Send Quote', 'إرسال عرض سعر')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'CONVERTED')}
-                          className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold cursor-pointer"
-                        >
-                          {t('Accept & Dispatch', 'قبول وتشغيل')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleClientRequestAction(reqItem.reference_code, 'DECLINED')}
-                          className="px-3 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
-                        >
-                          {t('Decline', 'رفض')}
-                        </button>
-                      </div>
+                      {userAccess.canSubmitOperationsForms && (
+                        <div className="flex flex-wrap gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleClientRequestAction(reqItem.reference_code, 'QUOTED')}
+                            className="px-3 py-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-400 font-bold cursor-pointer"
+                          >
+                            {t('Send Quote', 'إرسال عرض سعر')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleClientRequestAction(reqItem.reference_code, 'CONVERTED')}
+                            className="px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 font-bold cursor-pointer"
+                          >
+                            {t('Accept & Dispatch', 'قبول وتشغيل')}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleClientRequestAction(reqItem.reference_code, 'DECLINED')}
+                            className="px-3 py-1.5 rounded-lg border border-rose-500/35 text-rose-600 dark:text-rose-400 font-bold cursor-pointer"
+                          >
+                            {t('Decline', 'رفض')}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -1830,7 +1917,7 @@ export function TenantOperationsWorkspace({
                   required
                   value={epodRef}
                   onChange={(e) => setEpodRef(e.target.value)}
-                  placeholder={t('Shipment Ref (TRK-...)', 'مرجع الشحنة')}
+                  placeholder={`${t('Ref', 'المرجع')} (${fieldPlaceholders.vaultRef})`}
                   dir="ltr"
                   className="theme-input rounded-xl px-3 py-2.5 font-mono"
                 />
@@ -1858,13 +1945,19 @@ export function TenantOperationsWorkspace({
                   className="theme-input rounded-xl px-3 py-2.5"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={epodBusy}
-                className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs cursor-pointer"
-              >
-                {epodBusy ? t('Recording...', 'جاري التوثيق...') : t('Save سند / ePOD Proof', 'حفظ وتوثيق السند / ePOD')}
-              </button>
+              {userAccess.canSubmitOperationsForms ? (
+                <button
+                  type="submit"
+                  disabled={epodBusy}
+                  className="px-5 py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-extrabold text-xs cursor-pointer"
+                >
+                  {epodBusy ? t('Recording...', 'جاري التوثيق...') : t('Save سند / ePOD Proof', 'حفظ وتوثيق السند / ePOD')}
+                </button>
+              ) : (
+                <div className="rounded-xl border border-slate-700 bg-slate-900/70 px-3 py-2 text-xs text-slate-400">
+                  {t('Read-only viewer role cannot submit ePOD or voucher records.', 'دور المشاهد للقراءة فقط لا يسمح بتوثيق السندات أو ePOD.')}
+                </div>
+              )}
             </form>
 
             {/* Role-Classified Operations Modules */}
@@ -1936,6 +2029,10 @@ export function TenantOperationsWorkspace({
           <section className="space-y-4">
             <ProcurementSupplyChainConsole
               tenantSlug={tenant.slug}
+              tenantType={capability.canonicalType}
+              tenantNameEn={tenant.name_en}
+              tenantNameAr={tenant.name_ar}
+              isolatedDbName={dbNameDisplay}
               embedded
               onSwitchToTenders={() => selectTab('TENDERS')}
             />
@@ -1958,6 +2055,7 @@ export function TenantOperationsWorkspace({
               locale={locale === 'ar' ? 'ar' : 'en'}
               tenantType={capability.canonicalType}
               isUnNgoZeroFee={isUnNgoIdentity}
+              readOnly={userAccess.isReadOnlyViewer}
               equipmentUnits={wsEquipmentUnits}
               onEquipmentUnitsChange={setWsEquipmentUnits}
               cargoLines={wsCargoLines}
@@ -2047,36 +2145,84 @@ export function TenantOperationsWorkspace({
               </button>
             </div>
 
-            {/* Billing Gate & Fleet Plan Quota */}
-            <div className="theme-card rounded-2xl border border-amber-500/35 bg-slate-950/90 p-5 space-y-3">
-              <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-amber-400" />
-                {t('Billing Gate & Plan Quota', 'بوابة الفوترة وسقف الباقة')}
-              </h3>
-              <div className="text-xs text-slate-300 space-y-1">
-                <div>
-                  <span className="text-slate-400">{t('Active Plan:', 'الباقة الحالية:')} </span>
-                  <span className="font-bold text-amber-200">
-                    {t(truckQuota.tierNameEn, truckQuota.tierNameAr)}
-                  </span>
+            {/* Third Vault Card: Fleet Plan Quota ONLY for road fleet/bidder tenants; Escrow & Governance Entitlement for UN/NGO & all non-fleet tenants */}
+            {userAccess.canSeeFleetQuotaMeters ? (
+              <div className="theme-card rounded-2xl border border-amber-500/35 bg-slate-950/90 p-5 space-y-3">
+                <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-400" />
+                  {t('Billing Gate & Fleet Plan Quota', 'بوابة الفوترة وسقف الأسطول')}
+                </h3>
+                <div className="text-xs text-slate-300 space-y-1">
+                  <div>
+                    <span className="text-slate-400">{t('Active Plan:', 'الباقة الحالية:')} </span>
+                    <span className="font-bold text-amber-200">
+                      {t(truckQuota.tierNameEn, truckQuota.tierNameAr)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">{t('Active Fleet Quota:', 'سقف الأسطول النشط:')} </span>
+                    <span className="font-mono font-bold text-slate-100">
+                      {truckQuota.maxActiveTrucks === -1
+                        ? `${activeTrucks.length} / ∞`
+                        : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <span className="text-slate-400">{t('Active Fleet Quota:', 'سقف الأسطول النشط:')} </span>
-                  <span className="font-mono font-bold text-slate-100">
-                    {truckQuota.maxActiveTrucks === -1
-                      ? `${activeTrucks.length} / ∞`
-                      : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
-                  </span>
-                </div>
+                {userAccess.canSeeFleetUpgradeModal ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowUpgradeModal(true)}
+                    className="w-full rounded-xl bg-amber-500 px-3 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 cursor-pointer"
+                  >
+                    {t('Manage Fleet Plan & Billing Gate', 'إدارة باقة الأسطول وبوابة الترقية')}
+                  </button>
+                ) : (
+                  <div className="rounded-xl border border-slate-700 bg-slate-900/80 px-3 py-2 text-[11px] font-bold text-slate-400">
+                    {t('Plan changes require Organization Admin role.', 'تعديل الباقة يتطلب صلاحية مدير المؤسسة.')}
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => setShowUpgradeModal(true)}
-                className="w-full rounded-xl bg-amber-500 px-3 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 cursor-pointer"
-              >
-                {t('Manage Plan & Billing Gate', 'إدارة الباقة وبوابة الترقية')}
-              </button>
-            </div>
+            ) : (
+              <div className="theme-card rounded-2xl border border-emerald-500/35 bg-slate-950/90 p-5 space-y-3">
+                <h3 className="text-sm font-black text-emerald-300 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                  {isUnNgoIdentity
+                    ? t('Humanitarian 0% Fee & 1010 Escrow Policy', 'سياسة الإغاثة 0% وعزل الضمان 1010')
+                    : t('Organization Entitlement & 1010 Escrow Vault', 'صلاحيات المؤسسة وعزل الضمان 1010')}
+                </h3>
+                <div className="text-xs text-slate-300 space-y-1.5">
+                  <div>
+                    <span className="text-slate-400">{t('Workspace Scope:', 'نطاق المؤسسة:')} </span>
+                    <span className="font-bold text-amber-200">
+                      {t(personaMeta.workspaceBadgeEn, personaMeta.workspaceBadgeAr)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">{t('Platform Fee Tier:', 'هيكل الرسوم:')} </span>
+                    <span className="font-mono font-bold text-emerald-300">
+                      {capability.platformFeePct === 0
+                        ? t('0.00% Humanitarian Exemption', '0.00% إعفاء إنساني كامل')
+                        : `${capability.platformFeePct.toFixed(2)}% · 1010 Escrow Segregated`}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400">{t('Active User Governance:', 'صلاحية المستخدم الحالي:')} </span>
+                    <span className="font-mono font-bold text-slate-100">
+                      {userAccess.roleClass} · GL 1010 ≠ 1000
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => selectTab(capability.primaryCtaTab as WorkspaceTab)}
+                  className="w-full rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs font-black text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                >
+                  {isUnNgoIdentity
+                    ? t('Open Sealed Tenders & Exemptions Desk', 'فتح مكتب المناقصات المختومة والإعفاءات')
+                    : t(`Open ${capability.primaryCtaEn.replace(/^\+\s*/, '')}`, `فتح ${capability.primaryCtaAr.replace(/^\+\s*/, '')}`)}
+                </button>
+              </div>
+            )}
           </section>
         )}
 
@@ -2246,15 +2392,24 @@ export function TenantOperationsWorkspace({
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={savingOrg}
-                className="px-6 py-3 rounded-xl text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-                style={{ backgroundColor: primaryColor }}
-              >
-                <Save className="w-4 h-4" />
-                <span>{savingOrg ? t('Saving...', 'جاري الحفظ...') : t('Save Organization Profile', 'حفظ إعدادات المؤسسة')}</span>
-              </button>
+              {userAccess.canManageBranding ? (
+                <button
+                  type="submit"
+                  disabled={savingOrg}
+                  className="px-6 py-3 rounded-xl text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                  style={{ backgroundColor: primaryColor }}
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{savingOrg ? t('Saving...', 'جاري الحفظ...') : t('Save Organization Profile', 'حفظ إعدادات المؤسسة')}</span>
+                </button>
+              ) : (
+                <div className="rounded-xl border border-amber-500/30 bg-slate-900/80 px-4 py-2.5 text-xs text-slate-300">
+                  {t(
+                    'Organization profile edits require an Admin role.',
+                    'تعديل إعدادات المؤسسة والهوية البصرية يتطلب صلاحية مدير المؤسسة.'
+                  )}
+                </div>
+              )}
             </form>
 
             {/* Right Column: Theme Engine Sync & Isolated DB Status */}
@@ -2325,20 +2480,25 @@ export function TenantOperationsWorkspace({
           </section>
         )}
       </div>
+      </div>
 
-      {/* Free-Tier 1-Truck Upgrade Gate Modal */}
-      <FleetUpgradeGateModal
-        open={showUpgradeModal}
-        onClose={() => setShowUpgradeModal(false)}
-        activeTrucksCount={activeTrucks.length}
-        maxActiveTrucks={truckQuota.maxActiveTrucks > 0 ? truckQuota.maxActiveTrucks : 1}
-        tierNameEn={truckQuota.tierNameEn}
-        tierNameAr={truckQuota.tierNameAr}
-        upgradeUrl={truckQuota.upgradeUrl}
-      />
+      {/* Free-Tier 1-Truck Upgrade Gate Modal — STRICTLY mounted ONLY for road fleet/bidder tenants & admin roles */}
+      {userAccess.canSeeFleetUpgradeModal && showUpgradeModal && (
+        <FleetUpgradeGateModal
+          open={showUpgradeModal}
+          onClose={() => setShowUpgradeModal(false)}
+          activeTrucksCount={activeTrucks.length}
+          maxActiveTrucks={truckQuota.maxActiveTrucks > 0 ? truckQuota.maxActiveTrucks : 1}
+          tierNameEn={truckQuota.tierNameEn}
+          tierNameAr={truckQuota.tierNameAr}
+          upgradeUrl={truckQuota.upgradeUrl}
+          tenantType={capability.canonicalType}
+          userRole={roleLabel}
+        />
+      )}
 
-      {/* Register New Truck Modal */}
-      {showRegisterTruckModal && (
+      {/* Register New Truck Modal — STRICTLY gated to fleet-capable tenants & non-viewer roles */}
+      {capability.showsFleetWidgets && userAccess.canMutateFleet && showRegisterTruckModal && (
         <div
           role="dialog"
           aria-modal="true"
@@ -2499,9 +2659,11 @@ export function TenantOperationsWorkspace({
       )}
 
       {/* Full Truck Control Panel Modal (Identity/Specs, Media Upload, Pricing, Archive/Restore, Guarded Delete) */}
-      {selectedTruck && (
+      {capability.showsFleetWidgets && selectedTruck && (
         <TruckControlPanelModal
           truck={selectedTruck}
+          tenantType={capability.canonicalType}
+          readOnly={!userAccess.canMutateFleet}
           onClose={() => setSelectedTruck(null)}
           onUpdated={(updated) => {
             setTrucks((prev) =>

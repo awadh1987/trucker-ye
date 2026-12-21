@@ -1144,7 +1144,7 @@ export async function handleAdminPost(
         { status: 400 }
       );
     }
-    const carrierSlug = String(body.preferred_carrier_slug || 'al-saeed-overland');
+    const carrierSlug = String(body.preferred_carrier_slug || '').trim();
     const carrier = store.tenants.find((x) => x.slug === carrierSlug);
     const created = {
       id: `lane-${crypto.randomUUID().slice(0, 6)}`,

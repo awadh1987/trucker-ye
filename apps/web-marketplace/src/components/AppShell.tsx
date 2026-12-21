@@ -528,7 +528,7 @@ export function AppShell({
               >
                 <Search className="w-4 h-4 text-amber-500 shrink-0" />
                 <span className="theme-muted">
-                  {t('Search 110 hubs & portals...', 'ابحث بين 110 محور وبوابة...')}
+                  {t('Search global ports, corridors & portals...', 'ابحث في الموانئ والممرات والبوابات...')}
                 </span>
               </button>
 

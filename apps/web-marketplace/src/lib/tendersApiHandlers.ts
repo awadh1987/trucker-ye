@@ -10,9 +10,11 @@ import {
   normalizeCanonicalTenantType,
   normalizeShipmentPricingProfile,
   normalizeSlug,
+  resolveWorkspaceActionCapabilities,
   type CurrencyCode,
   type CustomsClearanceRecord,
   type HumanitarianCluster,
+  type QuantitySlotEntry,
   type ShipmentSummary,
   type TenderBidRecord,
   type TenderBidStatus,
@@ -109,16 +111,19 @@ function resolveTenantTenderScope(user: StoredUser) {
 }
 
 function canIssueTender(user: StoredUser): boolean {
+  const access = resolveWorkspaceActionCapabilities(user.tenant_type, user.role, user.active_role);
+  if (access.isReadOnlyViewer) return false;
   if (isPlatformAdminUser(user)) return true;
-  return getTenantCapabilityProfile(user.tenant_type, user.role).canPublishTenders;
+  return access.canPublishTenders;
 }
 
 function canManageTender(user: StoredUser, tender: TenderRecord): boolean {
+  const access = resolveWorkspaceActionCapabilities(user.tenant_type, user.role, user.active_role);
+  if (access.isReadOnlyViewer) return false;
   if (isPlatformAdminUser(user)) return true;
   if (!tender.tenant_slug || !user.tenant_slug) return false;
   if (tender.tenant_slug.toLowerCase() !== user.tenant_slug.toLowerCase()) return false;
-  const role = String(user.role || '').toUpperCase();
-  return role !== 'DRIVER';
+  return access.canApproveOrAward;
 }
 
 function resolveTenantAndFleet(tenantSlug: string) {
@@ -728,6 +733,19 @@ export async function handleTendersPost(
       String(body.tender_number || '').trim().toUpperCase() ||
       `${prefix}-${new Date().getUTCFullYear()}-${crypto.randomUUID().slice(0, 5).toUpperCase()}`;
 
+    const rawTenderSlots = Array.isArray(body.quantity_slots)
+      ? (body.quantity_slots as Record<string, unknown>[])
+      : [];
+    const quantitySlots: QuantitySlotEntry[] = rawTenderSlots
+      .map((s) => ({
+        unit_code: String(s?.unit_code || 'CBM').trim().toUpperCase(),
+        custom_unit_label: s?.custom_unit_label
+          ? String(s.custom_unit_label).trim().slice(0, 80)
+          : undefined,
+        quantity: Math.max(0, Number(s?.quantity || 0)),
+      }))
+      .filter((s) => s.unit_code.length > 0);
+
     const tender: TenderRecord = {
       id,
       tender_number: tenderNumber,
@@ -741,6 +759,7 @@ export async function handleTendersPost(
       origin,
       destination,
       lots,
+      quantity_slots: quantitySlots.length > 0 ? quantitySlots : undefined,
       pricing_mode: pricingMode,
       currency,
       estimated_budget_cents: estimatedBudgetCents,
@@ -849,11 +868,15 @@ export async function handleTendersPost(
 
   // 3. POST /api/v2/tenders/:id/bids — Submit Structured Bid (Enforces >= 5 Certified Trucks + UN/NGO Standards)
   if (path[1] && path[2] === 'bids' && path.length === 3) {
-    const callerCapability = getTenantCapabilityProfile(authUser.tenant_type, authUser.role);
-    if (!isAdmin && !callerCapability.canBidOnTenders) {
+    const callerAccess = resolveWorkspaceActionCapabilities(
+      authUser.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!isAdmin && !callerAccess.canBidOnTenders) {
       return NextResponse.json(
         {
-          detail: `Forbidden: Tenant type ${callerCapability.canonicalType} cannot submit carrier bids on tenders.`,
+          detail: `Forbidden: Tenant type ${callerAccess.canonicalType} with role ${callerAccess.roleClass} cannot submit carrier bids on tenders.`,
         },
         { status: 403 }
       );

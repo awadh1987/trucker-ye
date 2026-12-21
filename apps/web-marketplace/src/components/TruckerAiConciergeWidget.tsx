@@ -595,11 +595,11 @@ export function TruckerAiConciergeWidget() {
           <span>{isAr ? "المساعد الذكي · المعلم" : "AI Assistant · Teacher"}</span>
         </button>
       ) : (
-        <div className="w-[min(92vw,410px)] h-[min(80vh,610px)] rounded-2xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 shadow-2xl flex flex-col overflow-hidden text-slate-900 dark:text-slate-100">
-          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 space-y-2 shrink-0">
+        <div className="w-[min(92vw,410px)] h-[min(80vh,610px)] rounded-2xl bg-slate-950 border border-amber-500/30 shadow-2xl flex flex-col overflow-hidden text-slate-100">
+          <div className="px-3.5 py-2.5 border-b border-slate-800 bg-slate-900 space-y-2 shrink-0">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-1.5 min-w-0">
-                <MessageSquare className="w-4 h-4 text-amber-600 shrink-0" />
+                <MessageSquare className="w-4 h-4 text-amber-500 shrink-0" />
                 <h2 className="text-xs font-bold truncate">{isAr ? "المساعد الذكي · Trucker OS" : "Trucker OS Unified AI"}</h2>
               </div>
               <div className="flex items-center gap-1 shrink-0">
@@ -607,13 +607,13 @@ export function TruckerAiConciergeWidget() {
                   value={selectedAccent}
                   onChange={(e) => setSelectedAccent(e.target.value as ArabicAccentId)}
                   aria-label={isAr ? "اللهجة الصوتية" : "Voice accent"}
-                  className="max-w-[106px] truncate px-1.5 py-1 text-[10px] font-medium bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-md"
+                  className="max-w-[106px] truncate px-1.5 py-1 text-[10px] font-medium bg-slate-950 text-slate-100 border border-amber-500/30 rounded-md"
                 >
                   {ACCENT_ORDER.map((id) => (
-                    <option key={id} value={id}>{isAr ? ACCENT_PROFILES[id].shortAr : ACCENT_PROFILES[id].shortEn}</option>
+                    <option key={id} value={id} className="bg-slate-950 text-slate-100">{isAr ? ACCENT_PROFILES[id].shortAr : ACCENT_PROFILES[id].shortEn}</option>
                   ))}
                 </select>
-                <button type="button" onClick={() => setUiLang((l) => (l === "ar" ? "en" : "ar"))} className="px-2 py-1 text-[10px] font-semibold rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800">
+                <button type="button" onClick={() => setUiLang((l) => (l === "ar" ? "en" : "ar"))} className="px-2 py-1 text-[10px] font-semibold rounded-md border border-amber-500/30 bg-slate-900 text-amber-300">
                   {isAr ? "EN" : "عربي"}
                 </button>
                 <button type="button" onClick={() => { stopSpeech(); setOpen(false); }} aria-label={isAr ? "إغلاق" : "Close"} className="p-1 rounded-md text-slate-500">
@@ -730,7 +730,7 @@ export function TruckerAiConciergeWidget() {
                                 );
                                 if (orig) setInput(orig);
                               }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 text-[10px] font-bold"
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-500/30 text-slate-200 hover:bg-amber-500/15 text-[10px] font-bold"
                             >
                               <Edit3 className="w-3 h-3" />
                               <span>{isAr ? "تعديل" : "Edit"}</span>
@@ -764,7 +764,7 @@ export function TruckerAiConciergeWidget() {
                           <span>{isAr ? "تتبع الاستدلال والتنفيذ" : "Reasoning / Execution Trace"}</span>
                         </button>
                         {expandedTraces[msg.id] && (
-                          <div className="mt-1.5 p-2 rounded-lg bg-white/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-700 text-[10px] font-mono space-y-0.5 text-slate-600 dark:text-slate-300">
+                          <div className="mt-1.5 p-2 rounded-lg bg-slate-900/95 border border-slate-700 text-[10px] font-mono space-y-0.5 text-slate-300">
                             <div>Intent: {msg.executionTrace.intent}</div>
                             <div>Subagent: {isAr ? msg.executionTrace.subagentLabelAr : msg.executionTrace.subagentLabelEn}</div>
                             <div>Target: {msg.executionTrace.targetRouteOrModal}</div>
@@ -821,10 +821,10 @@ export function TruckerAiConciergeWidget() {
           )}
 
           {attachments.length > 0 && (
-            <div className="px-3 py-1.5 border-t border-slate-200 flex flex-wrap gap-1.5 bg-slate-50 dark:bg-slate-900">
+            <div className="px-3 py-1.5 border-t border-slate-800 flex flex-wrap gap-1.5 bg-slate-900">
               {attachments.map((att) => (
-                <span key={att.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white dark:bg-slate-800 border text-[10px]">
-                  <FileText className="w-3 h-3 text-amber-600" />
+                <span key={att.id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950 border border-amber-500/30 text-[10px] text-slate-200">
+                  <FileText className="w-3 h-3 text-amber-500" />
                   <span className="truncate max-w-[110px]">{att.name}</span>
                   <button type="button" onClick={() => setAttachments((p) => p.filter((x) => x.id !== att.id))}><X className="w-3 h-3" /></button>
                 </span>
@@ -832,7 +832,7 @@ export function TruckerAiConciergeWidget() {
             </div>
           )}
 
-          <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5 shrink-0">
+          <div className="p-2.5 border-t border-slate-800 bg-slate-900 space-y-1.5 shrink-0">
             <input ref={fileInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple className="hidden" onChange={(e) => { handleAttach(e.target.files); e.target.value = ""; }} />
             <div className="flex items-center gap-1.5">
               <button type="button" onClick={() => fileInputRef.current?.click()} aria-label={isAr ? "إرفاق ملف" : "Attach file"} className="p-2 rounded-lg border border-slate-200 dark:border-slate-700">

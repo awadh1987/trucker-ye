@@ -28,16 +28,23 @@ import {
 } from 'lucide-react';
 import {
   TRUCK_PRICING_MODE_LABELS,
+  VIEWER_PERSONA_PROFILES,
   calculateShipmentTotalQuote,
+  deriveLegacyMetricsFromQuantitySlots,
   formatShipmentPrimaryPrice,
   formatTruckPrimaryPrice,
+  getDefaultQuantitySlotsForTenant,
+  getTenantCapabilityProfile,
   matchTrucksToShipment,
   normalizeCanonicalTenantType,
+  resolveViewerPersona,
+  resolveWorkspaceActionCapabilities,
   type BookingMode,
   type CargoManifestLine,
   type DirectTruckRentalRecord,
   type EquipmentUnitAllocation,
   type PricingRateLine,
+  type QuantitySlotEntry,
   type ShipmentBidRecord,
   type ShipmentPricingProfile,
   type ShipmentSkuItem,
@@ -50,9 +57,10 @@ import { useTrucker } from '../context/TruckerContext';
 import { canAccessShipperPortal, getPrimaryPortalForUser } from '../lib/portalVisibility';
 import { OnboardingChecklistBanner } from './OnboardingChecklistBanner';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
-import { HubSearchCombobox } from './HubSearchCombobox';
 import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
+import { ObsidianSelect } from './ObsidianSelect';
+import { DynamicQuantitySlotsField } from './DynamicQuantitySlotsField';
 import { EquipmentSelect } from './EquipmentSelect';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { estimateCorridorRoadKm, findClientHub } from '../lib/hubsCatalog';
@@ -91,8 +99,19 @@ export function ShipperOperationsConsole() {
     authLoading,
     switchActiveRole,
   } = useTrucker();
-  const isUnNgoTenant =
-    normalizeCanonicalTenantType(user?.tenant_type, user?.role) === 'UN_NGO_HUMANITARIAN';
+  const canonicalTenantType = normalizeCanonicalTenantType(user?.tenant_type, user?.role);
+  const tenantCapability = getTenantCapabilityProfile(canonicalTenantType, user?.role);
+  const viewerPersona = resolveViewerPersona(canonicalTenantType, user?.role);
+  const userAccess = resolveWorkspaceActionCapabilities(
+    canonicalTenantType,
+    user?.role,
+    user?.active_role
+  );
+  const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
+  const isUnNgoTenant = viewerPersona === 'ISSUER_NGO';
+  const [pubIncoterm, setPubIncoterm] = useState<'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP'>(
+    isUnNgoTenant ? 'DPU' : 'CIF'
+  );
   const router = useRouter();
 
   const [activeTab, setActiveTab] = useState<ShipperTab>('SHIPMENTS');
@@ -130,11 +149,18 @@ export function ShipperOperationsConsole() {
   const [bookingMode, setBookingMode] = useState<BookingMode>('PUBLIC_BID');
   const [equipmentType, setEquipmentType] = useState('FLATBED_12M');
   const [urgency, setUrgency] = useState<UrgencyLevel>('URGENT');
-  const [cargoWeightKg, setCargoWeightKg] = useState('24000');
+  const [pubQuantitySlots, setPubQuantitySlots] = useState<QuantitySlotEntry[]>(() =>
+    getDefaultQuantitySlotsForTenant(canonicalTenantType)
+  );
+  const pubDerivedMetrics = useMemo(
+    () => deriveLegacyMetricsFromQuantitySlots(pubQuantitySlots),
+    [pubQuantitySlots]
+  );
+  const cargoWeightKg = String(pubDerivedMetrics.weight_kg || 24000);
   const [pubPricingMode, setPubPricingMode] = useState<TruckPricingMode>('PER_PALLET');
   const [pubUnitRate, setPubUnitRate] = useState('32');
-  const [pubPalletCount, setPubPalletCount] = useState('24');
-  const [pubVolumeCbm, setPubVolumeCbm] = useState('48');
+  const pubPalletCount = String(pubDerivedMetrics.pallet_count || 1);
+  const pubVolumeCbm = String(pubDerivedMetrics.volume_cbm || 48);
   const [pubPartialLoad, setPubPartialLoad] = useState(false);
   const [targetRateDisplay, setTargetRateDisplay] = useState('1450');
   const [requiresTemp, setRequiresTemp] = useState(false);
@@ -473,9 +499,11 @@ export function ShipperOperationsConsole() {
           required_truck_type: equipmentType,
           urgency,
           cargo_weight_kg: weightKgNum,
-          weight_mt: Math.round((weightKgNum / 1000) * 1000) / 1000,
-          pallet_count: Math.max(1, Math.round(Number(pubPalletCount) || 24)),
-          volume_cbm: Math.max(1, Number(pubVolumeCbm) || 48),
+          weight_mt: pubDerivedMetrics.weight_mt || Math.round((weightKgNum / 1000) * 1000) / 1000,
+          pallet_count: pubDerivedMetrics.pallet_count || Math.max(1, Math.round(Number(pubPalletCount) || 24)),
+          volume_cbm: pubDerivedMetrics.volume_cbm || Math.max(1, Number(pubVolumeCbm) || 48),
+          volume_m3: pubDerivedMetrics.volume_m3 || Math.max(1, Number(pubVolumeCbm) || 48),
+          quantity_slots: pubQuantitySlots,
           pricing_mode: pubPricingMode,
           unit_rate: liveShipmentPricing.unit_rate,
           quantity: liveShipmentPricing.quantity,
@@ -749,22 +777,26 @@ export function ShipperOperationsConsole() {
             <Gavel className="w-3.5 h-3.5 shrink-0" />
             <span>{t('Tenant Tendering', 'المناقصات والعطاءات')}</span>
           </Link>
-          <button
-            type="button"
-            onClick={() => setImportModalOpen(true)}
-            className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('Import Excel', 'استيراد إكسل')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('PUBLISH')}
-            className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{t('Publish Shipment', 'نشر شحنة')}</span>
-          </button>
+          {userAccess.canSubmitOperationsForms && (
+            <>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="px-3 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 font-bold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Import Excel', 'استيراد إكسل')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('PUBLISH')}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>{t('Publish Shipment', 'نشر شحنة')}</span>
+              </button>
+            </>
+          )}
           <button
             type="button"
             onClick={() => void loadWorkspace()}
@@ -1159,10 +1191,7 @@ export function ShipperOperationsConsole() {
                   value={originPortCode}
                   onChange={(code, port) => {
                     setOriginPortCode(code);
-                    if (port?.unlocode && port.country_iso2) {
-                      const mapped = port.code.startsWith('YE') ? port.code : originHubCode;
-                      setOriginHubCode(mapped);
-                    }
+                    setOriginHubCode(port?.code || code);
                   }}
                   locale={locale}
                   label={t('Global Origin Port / Airport / Border (UN/LOCODE · IATA)', 'ميناء / مطار / منفذ الانطلاق العالمي (UN/LOCODE · IATA)')}
@@ -1174,35 +1203,10 @@ export function ShipperOperationsConsole() {
                   value={destPortCode}
                   onChange={(code, port) => {
                     setDestPortCode(code);
-                    if (port?.unlocode && port.country_iso2) {
-                      const mapped = port.code.startsWith('YE') ? port.code : destHubCode;
-                      setDestHubCode(mapped);
-                    }
+                    setDestHubCode(port?.code || code);
                   }}
                   locale={locale}
                   label={t('Global Destination Port / Airport / Checkpoint', 'ميناء / مطار / نقطة التسليم العالمية')}
-                />
-              </div>
-
-              <div>
-                <HubSearchCombobox
-                  value={originHubCode}
-                  onChange={(code) => {
-                    if (code) setOriginHubCode(code);
-                  }}
-                  locale={locale}
-                  label={t('Origin Hub & Pickup Geofence (104 Yemen & GCC Hubs)', 'مركز التحميل والسياج الجغرافي (104 محور)')}
-                />
-              </div>
-
-              <div>
-                <HubSearchCombobox
-                  value={destHubCode}
-                  onChange={(code) => {
-                    if (code) setDestHubCode(code);
-                  }}
-                  locale={locale}
-                  label={t('Destination Hub & Delivery Geofence (104 Yemen & GCC Hubs)', 'مركز التسليم والسياج الجغرافي (104 محور)')}
                 />
               </div>
             </div>
@@ -1210,7 +1214,7 @@ export function ShipperOperationsConsole() {
             {/* Phase 12 Multi-Unit Cargo Manifest (FM-Sheet) & Multi-Line Rate Card Builder */}
             <ManifestAndRateCardBuilder
               locale={locale}
-              tenantType={normalizeCanonicalTenantType(user?.tenant_type, user?.role)}
+              tenantType={canonicalTenantType}
               isUnNgoZeroFee={isUnNgoTenant}
               equipmentUnits={manifestEquipmentUnits}
               onEquipmentUnitsChange={setManifestEquipmentUnits}
@@ -1221,25 +1225,49 @@ export function ShipperOperationsConsole() {
               showStickyCalculator
             />
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-              <label className="space-y-1.5">
-                <span className="font-semibold block">{t('Booking Mode', 'نمط الحجز')}</span>
-                <select
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 text-xs">
+              <div className="min-w-0">
+                <ObsidianSelect
+                  locale={locale}
+                  label={t('Booking Mode', 'نمط الحجز')}
                   value={bookingMode}
-                  onChange={(e) => setBookingMode(e.target.value as BookingMode)}
-                  className="theme-input w-full rounded-xl px-3 py-2.5"
-                >
-                  <option value="PUBLIC_BID">
-                    {t('Public Marketplace Bidding', 'مزايدة في السوق المفتوح')}
-                  </option>
-                  <option value="MANAGED_RATE">
-                    {t('Managed Rate (Instant Book)', 'سعر ثابت (حجز فوري للناقل)')}
-                  </option>
-                  <option value="DIRECT_RENTAL">
-                    {t('Direct Truck Charter', 'تأجير شاحنة مباشرة')}
-                  </option>
-                </select>
-              </label>
+                  onChange={(val) => setBookingMode(val as BookingMode)}
+                  allowOther
+                  customPlaceholder={t('Specify custom booking mode...', 'أدخل نمط حجز مخصص...')}
+                  options={[
+                    {
+                      value: 'PUBLIC_BID',
+                      label: t('Public Marketplace Bidding', 'مزايدة في السوق المفتوح'),
+                    },
+                    {
+                      value: 'MANAGED_RATE',
+                      label: t('Managed Rate (Instant Book)', 'سعر ثابت (حجز فوري للناقل)'),
+                    },
+                    {
+                      value: 'DIRECT_RENTAL',
+                      label: t('Direct Charter', 'تأجير مباشر'),
+                    },
+                  ]}
+                />
+              </div>
+
+              <div className="min-w-0">
+                <ObsidianSelect
+                  locale={locale}
+                  label={t('Incoterms 2020', 'شروط التجارة (Incoterms 2020)')}
+                  value={pubIncoterm}
+                  onChange={(val) => setPubIncoterm(val as 'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP')}
+                  allowOther
+                  customPlaceholder={t('Specify custom Incoterm (e.g. EXW, FCA)...', 'أدخل شرط Incoterm مخصص (مثل EXW، FCA)...')}
+                  options={[
+                    { value: 'DPU', label: 'DPU (Delivered at Place Unloaded)' },
+                    { value: 'CIF', label: 'CIF (Cost, Insurance & Freight)' },
+                    { value: 'FOB', label: 'FOB (Free On Board)' },
+                    { value: 'DAP', label: 'DAP (Delivered at Place)' },
+                    { value: 'DDP', label: 'DDP (Delivered Duty Paid)' },
+                  ]}
+                />
+              </div>
 
               <div className="min-w-0">
                 <EquipmentSelect
@@ -1251,50 +1279,17 @@ export function ShipperOperationsConsole() {
                 />
               </div>
 
-              <label className="space-y-1.5">
-                <span className="font-semibold block">{t('Total Weight (kg)', 'الوزن الإجمالي (كجم)')}</span>
-                <input
-                  type="number"
-                  min={100}
-                  value={cargoWeightKg}
-                  onChange={(e) => setCargoWeightKg(e.target.value)}
-                  className="theme-input w-full rounded-xl px-3 py-2.5 font-mono"
-                  dir="ltr"
+              <div className="sm:col-span-2 lg:col-span-2">
+                <DynamicQuantitySlotsField
+                  locale={locale === 'ar' ? 'ar' : 'en'}
+                  tenantType={canonicalTenantType}
+                  slots={pubQuantitySlots}
+                  onChange={setPubQuantitySlots}
+                  readOnly={userAccess.isReadOnlyViewer}
+                  showEscrow1010Badge
+                  compact
                 />
-                <span className="text-[10px] theme-muted font-mono block" dir="ltr">
-                  {((Number(cargoWeightKg) || 0) / 1000).toFixed(2)} MT
-                </span>
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold block">{t('Pallets & Volume (CBM)', 'الطبالي والحجم (م³)')}</span>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="number"
-                    min={1}
-                    value={pubPalletCount}
-                    onChange={(e) => setPubPalletCount(e.target.value)}
-                    placeholder="24"
-                    aria-label={t('Pallet Count', 'عدد الطبالي')}
-                    className="theme-input w-full rounded-xl px-2.5 py-2.5 font-mono"
-                    dir="ltr"
-                  />
-                  <input
-                    type="number"
-                    min={1}
-                    step="0.5"
-                    value={pubVolumeCbm}
-                    onChange={(e) => setPubVolumeCbm(e.target.value)}
-                    placeholder="48"
-                    aria-label={t('Volume CBM', 'الحجم بالمتر المكعب')}
-                    className="theme-input w-full rounded-xl px-2.5 py-2.5 font-mono"
-                    dir="ltr"
-                  />
-                </div>
-                <span className="text-[10px] theme-muted block">
-                  {t('Left: Pallets · Right: CBM (m³)', 'يسار: طبالي · يمين: م³')}
-                </span>
-              </label>
+              </div>
             </div>
 
             {/* Shipper Freight Pricing Model & Live Total Quote */}
@@ -1694,12 +1689,14 @@ export function ShipperOperationsConsole() {
               </div>
               <button
                 type="submit"
-                disabled={busyId === 'publish'}
+                disabled={busyId === 'publish' || !userAccess.canSubmitOperationsForms}
                 className="px-6 py-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-extrabold text-xs whitespace-nowrap cursor-pointer"
               >
-                {busyId === 'publish'
-                  ? t('Publishing Shipment...', 'جاري نشر الشحنة...')
-                  : t('Publish Shipment to Marketplace', 'نشر الشحنة الآن')}
+                {!userAccess.canSubmitOperationsForms
+                  ? t('Read-Only Viewer Role', 'للقراءة فقط')
+                  : busyId === 'publish'
+                    ? t('Publishing Shipment...', 'جاري نشر الشحنة...')
+                    : t('Publish Shipment to Marketplace', 'نشر الشحنة الآن')}
               </button>
             </div>
           </form>
@@ -1842,25 +1839,25 @@ export function ShipperOperationsConsole() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                   <div>
-                    <HubSearchCombobox
+                    <GlobalPortCombobox
                       value={rentOrigin}
                       onChange={(code) => {
                         if (code) setRentOrigin(code);
                       }}
                       locale={locale}
                       compact
-                      label={t('Origin Hub', 'نقطة الانطلاق')}
+                      label={t('Origin Port / Border / Hub', 'ميناء / منفذ الانطلاق')}
                     />
                   </div>
                   <div>
-                    <HubSearchCombobox
+                    <GlobalPortCombobox
                       value={rentDest}
                       onChange={(code) => {
                         if (code) setRentDest(code);
                       }}
                       locale={locale}
                       compact
-                      label={t('Destination Hub', 'الوجهة')}
+                      label={t('Destination Port / Checkpoint', 'ميناء / نقطة الوصول')}
                     />
                   </div>
                   <label className="space-y-1">

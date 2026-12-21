@@ -131,8 +131,8 @@ export function OperationCommunicationHub({
   operationType = 'SHIPMENT',
   operationRef,
   routeLabel,
-  partnerPhone = '+967771234567',
-  partnerEmail = 'dispatch@al-saeed-overland.ye',
+  partnerPhone = '',
+  partnerEmail = '',
   trackingToken,
   compact = false,
 }: OperationCommunicationHubProps) {

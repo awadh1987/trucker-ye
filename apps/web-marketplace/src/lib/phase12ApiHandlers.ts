@@ -479,7 +479,7 @@ export async function handlePhase12Get(req: NextRequest, path: string[]): Promis
     return NextResponse.json({ documents: docs, count: docs.length });
   }
 
-  return NextResponse.json({ detail: 'Phase 12 endpoint not found.' }, { status: 404 });
+  return NextResponse.json({ detail: 'Endpoint not found.' }, { status: 404 });
 }
 
 export async function handlePhase12MultipartPost(
@@ -662,5 +662,5 @@ export async function handlePhase12JsonPost(
     });
   }
 
-  return NextResponse.json({ detail: 'Phase 12 mutation route not found.' }, { status: 404 });
+  return NextResponse.json({ detail: 'Mutation route not found.' }, { status: 404 });
 }

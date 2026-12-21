@@ -17,7 +17,9 @@ import {
 import {
   DEFAULT_HYBRID_GUARDRAILS,
   calculateSubscriptionTotalCents,
+  isSubscriptionCategoryAllowedForTenant,
   resolveEffectiveFeeSchedule,
+  resolveTenantBillingFinanceProfile,
   type GlobalFeeGuardrailsInput,
   type PromoDiscountCode,
   type SubscriptionBillingCycle,
@@ -142,9 +144,42 @@ export function SubscriptionPricingShowcase({
     void loadPlans();
   }, [loadPlans]);
 
+  const billingProfile = useMemo(
+    () =>
+      user
+        ? resolveTenantBillingFinanceProfile(user.tenant_type, user.role, user.active_role)
+        : null,
+    [user]
+  );
+
+  const visibleCategoryTabs = useMemo(() => {
+    if (mode !== 'tenant-billing' || !billingProfile) {
+      return CATEGORY_TABS;
+    }
+    return CATEGORY_TABS.filter(
+      (tab) =>
+        tab.id === 'ALL'
+          ? billingProfile.allowedSubscriptionCategories.length > 1
+          : billingProfile.allowedSubscriptionCategories.includes(tab.id)
+    );
+  }, [mode, billingProfile]);
+
   const filteredTiers = useMemo(() => {
-    return tiers.filter((tier) => category === 'ALL' || tier.category === category);
-  }, [tiers, category]);
+    return tiers.filter((tier) => {
+      if (mode === 'tenant-billing' && billingProfile) {
+        if (
+          !isSubscriptionCategoryAllowedForTenant(
+            tier.category,
+            user?.tenant_type,
+            user?.role
+          )
+        ) {
+          return false;
+        }
+      }
+      return category === 'ALL' || tier.category === category;
+    });
+  }, [tiers, category, mode, billingProfile, user?.tenant_type, user?.role]);
 
   const handleApplyPromo = () => {
     const clean = promoInput.trim().toUpperCase();
@@ -355,9 +390,9 @@ export function SubscriptionPricingShowcase({
       )}
 
       {/* Category Filter Tabs */}
-      {mode !== 'register-picker' && (
+      {mode !== 'register-picker' && visibleCategoryTabs.length > 1 && (
         <div className="flex flex-wrap gap-1.5">
-          {CATEGORY_TABS.map((cat) => {
+          {visibleCategoryTabs.map((cat) => {
             const active = category === cat.id;
             return (
               <button
@@ -853,7 +888,11 @@ export function SubscriptionPricingShowcase({
                 ) : user ? (
                   <button
                     type="button"
-                    disabled={safeCheckout.busy || isCurrent}
+                    disabled={
+                      safeCheckout.busy ||
+                      isCurrent ||
+                      Boolean(billingProfile && !billingProfile.canManageBillingSubscription)
+                    }
                     onClick={() => void safeCheckout.run(tier)}
                     className={`w-full py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-60 ${
                       isCurrent
@@ -865,13 +904,15 @@ export function SubscriptionPricingShowcase({
                     <span>
                       {isCurrent
                         ? t('Current Active Plan', 'باقتك الحالية النشطة')
-                        : tier.code === 'SHIPPER_ENTERPRISE'
-                          ? t('Upgrade to Enterprise', 'الترقية للباقة المؤسسية')
-                          : tier.code === 'NGO_ENTERPRISE_UPGRADE'
-                            ? t('Upgrade UN / NGO Workspace', 'ترقية مساحة المنظمة')
-                            : isFreeTier
-                              ? t('Activate Free Plan ($0)', 'تفعيل الباقة المجانية ($0)')
-                              : t('Activate / Upgrade Now', 'تفعيل أو ترقية الآن')}
+                        : billingProfile && !billingProfile.canManageBillingSubscription
+                          ? t('Admin Role Required for Billing', 'إدارة الفوترة للمدير فقط')
+                          : tier.code === 'SHIPPER_ENTERPRISE'
+                            ? t('Upgrade to Enterprise', 'الترقية للباقة المؤسسية')
+                            : tier.code === 'NGO_ENTERPRISE_UPGRADE'
+                              ? t('Upgrade UN / NGO Workspace', 'ترقية مساحة المنظمة')
+                              : isFreeTier
+                                ? t('Activate Free Plan ($0)', 'تفعيل الباقة المجانية ($0)')
+                                : t('Activate / Upgrade Now', 'تفعيل أو ترقية الآن')}
                     </span>
                   </button>
                 ) : (

@@ -26,12 +26,15 @@ import {
   HUMANITARIAN_CLUSTER_LABELS,
   TRUCK_PRICING_MODE_LABELS,
   calculateShipmentTotalQuote,
+  deriveLegacyMetricsFromQuantitySlots,
   formatShipmentPrimaryPrice,
   formatTruckPrimaryPrice,
+  getDefaultQuantitySlotsForTenant,
   matchTrucksToShipment,
   type HumanitarianClearanceStatus,
   type HumanitarianCluster,
   type HumanitarianLogisticsMeta,
+  type QuantitySlotEntry,
   type ShipmentPricingProfile,
   type ShipmentSummary,
   type TruckPricingMode,
@@ -41,7 +44,8 @@ import {
 import { useTrucker } from '../context/TruckerContext';
 import { canAccessNgoPortal, getPrimaryPortalForUser } from '../lib/portalVisibility';
 import { PortalSidebarShell } from './PortalSidebarShell';
-import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
+import { DynamicQuantitySlotsField } from './DynamicQuantitySlotsField';
 import { EquipmentSelect } from './EquipmentSelect';
 import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
 import { estimateCorridorRoadKm, findClientHub } from '../lib/hubsCatalog';
@@ -130,9 +134,16 @@ export function NgoHumanitarianConsole({ tenantSlug }: NgoHumanitarianConsolePro
   const [destHubCode, setDestHubCode] = useState('YE-SAH');
   const [equipmentType, setEquipmentType] = useState('REEFER_CHILLED');
   const [urgency, setUrgency] = useState<UrgencyLevel>('CRITICAL');
-  const [weightMt, setWeightMt] = useState('18');
-  const [palletCount, setPalletCount] = useState('22');
-  const [volumeCbm, setVolumeCbm] = useState('44');
+  const [ngoQuantitySlots, setNgoQuantitySlots] = useState<QuantitySlotEntry[]>(() =>
+    getDefaultQuantitySlotsForTenant('UN_NGO_HUMANITARIAN')
+  );
+  const ngoDerivedMetrics = useMemo(
+    () => deriveLegacyMetricsFromQuantitySlots(ngoQuantitySlots),
+    [ngoQuantitySlots]
+  );
+  const weightMt = String(ngoDerivedMetrics.weight_mt || 18);
+  const palletCount = String(ngoDerivedMetrics.pallet_count || 22);
+  const volumeCbm = String(ngoDerivedMetrics.volume_cbm || 44);
   const [pricingMode, setPricingMode] = useState<TruckPricingMode>('PER_MT');
   const [unitRateDisplay, setUnitRateDisplay] = useState('32');
   const [flatRateDisplay, setFlatRateDisplay] = useState('1250');
@@ -405,7 +416,9 @@ export function NgoHumanitarianConsole({ tenantSlug }: NgoHumanitarianConsolePro
           cargo_weight_kg: livePricingProfile.weight_kg,
           weight_mt: livePricingProfile.weight_mt,
           volume_cbm: livePricingProfile.volume_cbm,
+          volume_m3: livePricingProfile.volume_cbm,
           pallet_count: livePricingProfile.pallet_count,
+          quantity_slots: ngoQuantitySlots,
           target_rate_cents: perTruckQuote.totalUsdCents,
           pricing_mode: pricingMode,
           currency,
@@ -974,12 +987,20 @@ export function NgoHumanitarianConsole({ tenantSlug }: NgoHumanitarianConsolePro
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div className="space-y-1 text-xs">
-                    <span className="font-semibold block">{t('Origin Hub / Port', 'محور الانطلاق / الميناء')}</span>
-                    <HubSearchCombobox value={originHubCode} onChange={setOriginHubCode} locale={locale} />
+                    <GlobalPortCombobox
+                      value={originHubCode}
+                      onChange={(code) => setOriginHubCode(code)}
+                      locale={locale}
+                      label={t('Origin Port / Airport / Border (UN/LOCODE · IATA)', 'ميناء / مطار / منفذ الانطلاق العالمي')}
+                    />
                   </div>
                   <div className="space-y-1 text-xs">
-                    <span className="font-semibold block">{t('Destination Hub / Governorate', 'وجهة التسليم / المحافظة')}</span>
-                    <HubSearchCombobox value={destHubCode} onChange={setDestHubCode} locale={locale} />
+                    <GlobalPortCombobox
+                      value={destHubCode}
+                      onChange={(code) => setDestHubCode(code)}
+                      locale={locale}
+                      label={t('Destination Port / Checkpoint / Hub', 'ميناء / نقطة التسليم العالمية')}
+                    />
                   </div>
                 </div>
               </div>
@@ -1182,40 +1203,16 @@ export function NgoHumanitarianConsole({ tenantSlug }: NgoHumanitarianConsolePro
                     <span className="font-semibold block">{t('Required Truck Type', 'نوع الشاحنة المطلوب')}</span>
                     <EquipmentSelect value={equipmentType} onChange={setEquipmentType} locale={locale} />
                   </div>
-                  <label className="space-y-1">
-                    <span className="font-semibold block">{t('Weight / Truck (MT)', 'الوزن / شاحنة (طن)')}</span>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0.5"
-                      value={weightMt}
-                      onChange={(e) => setWeightMt(e.target.value)}
-                      dir="ltr"
-                      className="theme-input w-full rounded-xl px-3 py-2 font-mono"
+                  <div className="sm:col-span-2 lg:col-span-4">
+                    <DynamicQuantitySlotsField
+                      locale={isAr ? 'ar' : 'en'}
+                      tenantType="UN_NGO_HUMANITARIAN"
+                      slots={ngoQuantitySlots}
+                      onChange={setNgoQuantitySlots}
+                      showEscrow1010Badge
+                      compact
                     />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold block">{t('Pallets / Truck', 'عدد الطبالي / شاحنة')}</span>
-                    <input
-                      type="number"
-                      min="1"
-                      value={palletCount}
-                      onChange={(e) => setPalletCount(e.target.value)}
-                      dir="ltr"
-                      className="theme-input w-full rounded-xl px-3 py-2 font-mono"
-                    />
-                  </label>
-                  <label className="space-y-1">
-                    <span className="font-semibold block">{t('Volume (CBM)', 'الحجم (متر مكعب)')}</span>
-                    <input
-                      type="number"
-                      min="1"
-                      value={volumeCbm}
-                      onChange={(e) => setVolumeCbm(e.target.value)}
-                      dir="ltr"
-                      className="theme-input w-full rounded-xl px-3 py-2 font-mono"
-                    />
-                  </label>
+                  </div>
                   <label className="space-y-1 sm:col-span-2">
                     <span className="font-semibold block">{t('Freight Pricing Model', 'نموذج التسعير (9 نماذج)')}</span>
                     <select

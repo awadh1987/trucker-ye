@@ -28,11 +28,14 @@ export interface GlobalPortComboboxProps {
   onChange: (value: string, port?: GlobalPortEntry) => void;
   locale: LocaleCode;
   label?: string;
+  placeholder?: string;
   placeholderEn?: string;
   placeholderAr?: string;
   initialMode?: GlobalPortMode | 'ALL';
+  modeFilter?: GlobalPortMode | 'ALL';
   valueMode?: 'code' | 'name';
   compact?: boolean;
+  allowCustomFallback?: boolean;
   id?: string;
 }
 
@@ -56,19 +59,32 @@ export function GlobalPortCombobox({
   onChange,
   locale,
   label,
+  placeholder,
   placeholderEn = 'Search world ports, IATA airports, UN/LOCODE, Shahen, Afar...',
   placeholderAr = 'ابحث عن الموانئ العالمية، مطارات IATA، منفذ شحن، عفار، عدن، صلالة...',
   initialMode = 'ALL',
+  modeFilter: externalModeFilter,
   valueMode = 'code',
   compact = false,
+  allowCustomFallback = true,
   id,
 }: GlobalPortComboboxProps) {
   const isAr = locale === 'ar';
+  const resolvedPlaceholderEn = placeholder || placeholderEn;
+  const resolvedPlaceholderAr = placeholder || placeholderAr;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
-  const [modeFilter, setModeFilter] = useState<GlobalPortMode | 'ALL'>(initialMode);
+  const [customEntryMode, setCustomEntryMode] = useState(false);
+  const [customPortText, setCustomPortText] = useState('');
+  const [modeFilter, setModeFilter] = useState<GlobalPortMode | 'ALL'>(externalModeFilter ?? initialMode);
   const [remotePorts, setRemotePorts] = useState<GlobalPortEntry[] | null>(null);
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (externalModeFilter) {
+      setModeFilter(externalModeFilter);
+    }
+  }, [externalModeFilter]);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -138,6 +154,37 @@ export function GlobalPortCombobox({
   const handleSelect = (port: GlobalPortEntry) => {
     const nextVal = valueMode === 'name' ? (isAr ? port.name_ar : port.name_en) : port.code;
     onChange(nextVal, port);
+    setCustomEntryMode(false);
+    setOpen(false);
+    setQuery('');
+  };
+
+  const handleApplyCustomPort = (rawInput?: string) => {
+    const clean = (rawInput ?? customPortText).trim();
+    if (!clean) return;
+    const slug = clean
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, '_')
+      .replace(/^_|_$/g, '')
+      .slice(0, 18);
+    const customCode = `CUSTOM-${slug || 'LOC'}`;
+    const customMode: GlobalPortMode =
+      modeFilter === 'ALL' ? 'INLAND_CHECKPOINT' : modeFilter;
+    const synthetic: GlobalPortEntry = {
+      code: customCode,
+      name_en: clean,
+      name_ar: clean,
+      country_iso2: 'XX',
+      city: clean,
+      mode: customMode,
+      lat: 0,
+      lng: 0,
+      is_active: true,
+    };
+    const nextVal = valueMode === 'name' ? clean : clean;
+    onChange(nextVal, synthetic);
+    setCustomPortText(clean);
+    setCustomEntryMode(false);
     setOpen(false);
     setQuery('');
   };
@@ -197,7 +244,7 @@ export function GlobalPortCombobox({
             <span className="truncate font-semibold text-slate-200">{value}</span>
           ) : (
             <span className="truncate text-slate-400">
-              {isAr ? placeholderAr : placeholderEn}
+              {isAr ? resolvedPlaceholderAr : resolvedPlaceholderEn}
             </span>
           )}
         </span>
@@ -219,7 +266,7 @@ export function GlobalPortCombobox({
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={isAr ? placeholderAr : placeholderEn}
+                placeholder={isAr ? resolvedPlaceholderAr : resolvedPlaceholderEn}
                 className="w-full rounded-lg border border-slate-700 bg-slate-900 py-1.5 pe-8 ps-8 text-xs text-slate-100 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
               />
               {query && (
@@ -269,10 +316,23 @@ export function GlobalPortCombobox({
 
           <div className="max-h-72 overflow-y-auto p-1.5 space-y-1 bg-slate-950">
             {displayedPorts.length === 0 ? (
-              <div className="p-4 text-center text-xs text-slate-400">
-                {isAr
-                  ? 'لا توجد موانئ مطابقة. جرّب البحث باسم المدينة أو رمز UN/LOCODE أو IATA.'
-                  : 'No matching global port found. Try city, country, UN/LOCODE, IATA, or Arabic name.'}
+              <div className="p-4 text-center text-xs text-slate-400 space-y-2.5">
+                <div>
+                  {isAr
+                    ? 'لا توجد موانئ مطابقة في الفهرس. يمكنك إدخال ميناء أو منفذ مخصص أدناه.'
+                    : 'No matching port in catalog. You can enter a custom port or checkpoint below.'}
+                </div>
+                {allowCustomFallback && query.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyCustomPort(query)}
+                    className="rounded-xl border border-amber-500/50 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                  >
+                    {isAr
+                      ? `استخدام "${query.trim()}" كموقع مخصص (أخرى)`
+                      : `Use "${query.trim()}" as Custom Location (Other)`}
+                  </button>
+                )}
               </div>
             ) : (
               displayedPorts.map((port) => {
@@ -320,6 +380,56 @@ export function GlobalPortCombobox({
               })
             )}
           </div>
+
+          {/* Universal OTHER / أخرى Custom Port / Checkpoint Fallback */}
+          {allowCustomFallback && (
+            <div className="border-t border-slate-800 bg-slate-950 p-2 space-y-2">
+              {!customEntryMode ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustomPortText(query.trim() || (!selectedPort ? value : ''));
+                    setCustomEntryMode(true);
+                  }}
+                  className="w-full rounded-xl border border-amber-500/30 bg-slate-900 px-3 py-1.5 text-start text-xs font-bold text-amber-300 hover:bg-amber-500/15 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                >
+                  <span>
+                    {isAr
+                      ? 'أخرى — إدخال ميناء / مطار / منفذ مخصص'
+                      : 'Other — Enter custom port / airport / checkpoint'}
+                  </span>
+                  <span className="font-mono text-[10px] text-amber-400">OTHER</span>
+                </button>
+              ) : (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customPortText}
+                    onChange={(e) => setCustomPortText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyCustomPort();
+                      }
+                    }}
+                    placeholder={
+                      isAr
+                        ? 'اكتب اسم الميناء أو النقطة المخصصة...'
+                        : 'Type custom port, warehouse, or checkpoint...'
+                    }
+                    className="flex-1 rounded-lg border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-100 placeholder:text-slate-400 focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleApplyCustomPort()}
+                    className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 cursor-pointer shrink-0"
+                  >
+                    {isAr ? 'تأكيد' : 'Apply'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>

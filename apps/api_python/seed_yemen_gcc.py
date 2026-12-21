@@ -18,6 +18,11 @@ from apps.api_python.models import (
 )
 
 async def seed():
+    if os.getenv("TRUCKER_ALLOW_DEMO_SEED", "").strip() != "1":
+        raise RuntimeError(
+            "Demo Yemen/GCC seeding is disabled in production. "
+            "Set TRUCKER_ALLOW_DEMO_SEED=1 explicitly in a non-production environment to run this script."
+        )
     engine = create_async_engine(os.getenv("DATABASE_URL", "sqlite+aiosqlite:///./trucker_local.db"))
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

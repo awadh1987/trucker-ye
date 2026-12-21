@@ -4,11 +4,18 @@ import React, { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { AlertCircle, ArrowRight, KeyRound, MessageSquare } from 'lucide-react';
+import { resolveFieldPlaceholders } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
 import { BrandLogo } from './BrandLogo';
 
-export function ForgotPasswordFlow() {
-  const { t, locale, authFetch } = useTrucker();
+export function ForgotPasswordFlow({ tenantType, tenantSlug }: { tenantType?: string; tenantSlug?: string } = {}) {
+  const { t, locale, authFetch, user } = useTrucker();
+  const fieldPlaceholders = resolveFieldPlaceholders(
+    tenantType || user?.tenant_type || 'SHIPPER_COMMERCIAL',
+    undefined,
+    locale === 'ar',
+    tenantSlug || user?.tenant_slug
+  );
   const router = useRouter();
   const [identifier, setIdentifier] = useState('');
   const [loading, setLoading] = useState(false);
@@ -91,7 +98,7 @@ export function ForgotPasswordFlow() {
               required
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="+967771223344 / ops@alsaeed-freight.ye"
+              placeholder={`${fieldPlaceholders.phone} / ${fieldPlaceholders.email}`}
               dir="ltr"
               className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
             />

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
+import { resolveWorkspaceActionCapabilities } from '@trucker-os/shared-contracts';
 
 interface FleetUpgradeGateModalProps {
   open: boolean;
@@ -21,6 +22,8 @@ interface FleetUpgradeGateModalProps {
   tierNameEn?: string;
   tierNameAr?: string;
   upgradeUrl?: string;
+  tenantType?: string | null;
+  userRole?: string | null;
 }
 
 export function FleetUpgradeGateModal({
@@ -31,10 +34,20 @@ export function FleetUpgradeGateModal({
   tierNameEn = 'Starter / Free Marketplace',
   tierNameAr = 'الباقة الأساسية المجانية',
   upgradeUrl = 'https://trucker-ye.online/account?tab=billing&upgrade=fleet',
+  tenantType,
+  userRole,
 }: FleetUpgradeGateModalProps) {
-  const { t } = useTrucker();
+  const { t, user } = useTrucker();
 
-  if (!open) return null;
+  // Hard capability & role guard: NEVER render Fleet Pro / truck #2 upgrade modal
+  // for UN_NGO_HUMANITARIAN, non-fleet/non-bidder tenants, or read-only/non-admin users.
+  const actionAccess = resolveWorkspaceActionCapabilities(
+    tenantType ?? user?.tenant_type,
+    userRole ?? user?.role,
+    user?.active_role
+  );
+
+  if (!open || !actionAccess.canSeeFleetUpgradeModal) return null;
 
   return (
     <div

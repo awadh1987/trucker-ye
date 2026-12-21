@@ -21,6 +21,7 @@ import {
   findHubByCode,
   formatCurrencyFromUsdCents,
   normalizeSlug,
+  resolveTenantBillingFinanceProfile,
   type AutoReplyRule,
   type BrandedDocumentKind,
   type BrandedEmailTemplateId,
@@ -349,6 +350,20 @@ export async function handleGovernancePost(
   // 2. PAYMENT LIFECYCLE: FULL & PARTIAL PAYMENT (US GAAP Balanced)
   // --------------------------------------------------------------------------
   if (sub === 'payments/record') {
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    if (!billingProfile.canRecordOrRefundPayments) {
+      return NextResponse.json(
+        {
+          code: 'PAYMENT_ROLE_FORBIDDEN',
+          detail: `Forbidden: Role '${user.role}' (${billingProfile.roleClass}) cannot record payment settlements.`,
+        },
+        { status: 403 }
+      );
+    }
     const operationId = String(body.operationId || '').trim();
     const shipment = findShipmentByAnyIdentifier(operationId);
     if (!shipment) {
@@ -368,6 +383,18 @@ export async function handleGovernancePost(
 
     const paymentMode = String(body.mode || 'PARTIAL').toUpperCase();
     const paymentMethod = parsePaymentMethod(body.paymentMethod);
+    if (
+      paymentMethod === 'QUICKPAY_48H' &&
+      !billingProfile.allowedPaymentMethods.includes('QUICKPAY_48H')
+    ) {
+      return NextResponse.json(
+        {
+          code: 'PAYMENT_METHOD_TENANT_FORBIDDEN',
+          detail: `Forbidden: Payment method '${paymentMethod}' is not enabled for tenant type '${billingProfile.canonicalType}'.`,
+        },
+        { status: 403 }
+      );
+    }
     const displayCurrency = parseCurrency(body.displayCurrency || user.currency);
     const requestedCents =
       paymentMode === 'FULL'
@@ -492,6 +519,20 @@ export async function handleGovernancePost(
   // 3. PAYMENT HOLD / RELEASE (US GAAP Reserve 2150)
   // --------------------------------------------------------------------------
   if (sub === 'payments/hold') {
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    if (!billingProfile.canRecordOrRefundPayments) {
+      return NextResponse.json(
+        {
+          code: 'PAYMENT_ROLE_FORBIDDEN',
+          detail: `Forbidden: Role '${user.role}' (${billingProfile.roleClass}) cannot place or release payment holds.`,
+        },
+        { status: 403 }
+      );
+    }
     const operationId = String(body.operationId || '').trim();
     const shipment = findShipmentByAnyIdentifier(operationId);
     if (!shipment) {
@@ -651,6 +692,20 @@ export async function handleGovernancePost(
   // 4. FULL / PARTIAL REFUND ("Payment Back" / Counter-Balancing Reversal Journal)
   // --------------------------------------------------------------------------
   if (sub === 'payments/refund') {
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    if (!billingProfile.canRecordOrRefundPayments) {
+      return NextResponse.json(
+        {
+          code: 'PAYMENT_ROLE_FORBIDDEN',
+          detail: `Forbidden: Role '${user.role}' (${billingProfile.roleClass}) cannot issue refunds.`,
+        },
+        { status: 403 }
+      );
+    }
     const operationId = String(body.operationId || '').trim();
     const shipment = findShipmentByAnyIdentifier(operationId);
     if (!shipment) {
@@ -914,11 +969,12 @@ export async function handleGovernancePost(
       return NextResponse.json({ detail: 'Valid recipient email is required.' }, { status: 400 });
     }
     const templateId = String(body.templateId || 'INVOICE_RECEIPT').toUpperCase() as BrandedEmailTemplateId;
+    const opRef = typeof body.operationRef === 'string' && body.operationRef.trim() ? body.operationRef.trim() : 'TRK-REF-001';
     const preview = renderBrandedEmailTemplate({
       templateId,
       tenantSlug: typeof body.tenantSlug === 'string' ? body.tenantSlug : user.tenant_slug,
       recipientName: user.full_name_en,
-      operationRef: typeof body.operationRef === 'string' ? body.operationRef : 'TRK-YE-2026-1001',
+      operationRef: opRef,
     });
 
     const dispatch = await sendOperationalEmail({
@@ -928,7 +984,7 @@ export async function handleGovernancePost(
       subjectAr: preview.subjectAr,
       bodyEn: preview.textEn,
       bodyAr: preview.textAr,
-      operationId: typeof body.operationRef === 'string' ? body.operationRef : 'TRK-YE-2026-1001',
+      operationId: opRef,
     });
 
     return NextResponse.json({ ok: true, dispatch, preview }, { status: 201 });

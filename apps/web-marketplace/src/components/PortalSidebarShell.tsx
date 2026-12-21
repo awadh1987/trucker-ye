@@ -577,7 +577,7 @@ export function PortalSidebarShell({
               >
                 <Compass className="w-3.5 h-3.5 shrink-0" />
                 {!isCompact && (
-                  <span className="truncate">{t('110-Hub Corridor Map', 'خريطة 110 محور')}</span>
+                  <span className="truncate">{t('Global Ports & Corridors Map', 'خريطة الموانئ والممرات')}</span>
                 )}
               </Link>
             </div>

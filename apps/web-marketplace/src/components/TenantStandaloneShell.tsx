@@ -129,7 +129,7 @@ export function TenantStandaloneShell({
 
   return (
     <div
-      className="min-h-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)]"
+      className="min-h-screen flex flex-col bg-[var(--bg-app)] text-[var(--text-primary)] overflow-x-hidden"
       data-tenant-standalone="true"
       data-tenant-slug={tenant.slug}
       style={
@@ -220,16 +220,17 @@ export function TenantStandaloneShell({
           </nav>
 
           {/* Compact Utility Controls */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {waDigits && (
               <a
                 href={`https://wa.me/${waDigits}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 transition-colors"
+                title={t('WhatsApp', 'واتساب')}
+                className="hidden lg:inline-flex items-center gap-1.5 px-2.5 xl:px-3 py-1.5 rounded-xl text-xs font-bold border border-emerald-500/40 bg-emerald-500/10 text-emerald-500 hover:bg-emerald-500/20 transition-colors"
               >
                 <Phone className="w-3.5 h-3.5 shrink-0" />
-                <span>{t('WhatsApp', 'واتساب')}</span>
+                <span className="hidden xl:inline">{t('WhatsApp', 'واتساب')}</span>
               </a>
             )}
 
@@ -309,8 +310,8 @@ export function TenantStandaloneShell({
                 title={t('Sign Out', 'تسجيل الخروج')}
                 className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-[var(--border-subtle)] theme-muted hover:text-rose-400 hover:border-rose-500/40 cursor-pointer transition-colors"
               >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>{t('Sign Out', 'خروج')}</span>
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden xl:inline">{t('Sign Out', 'خروج')}</span>
               </button>
             )}
 

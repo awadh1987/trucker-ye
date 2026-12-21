@@ -15,7 +15,10 @@ import {
   UserPlus,
 } from 'lucide-react';
 import {
+  normalizeCanonicalTenantType,
   normalizeSlug,
+  resolveFieldPlaceholders,
+  resolveViewerPersona,
   type TenantPublicProfile,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
@@ -60,8 +63,15 @@ export function PortalLoginView({
   const { t, locale, authFetch, setSession } = useTrucker();
   const router = useRouter();
 
+  const canonicalTenantType = tenant
+    ? normalizeCanonicalTenantType(tenant.tenant_type)
+    : null;
   const defaultTab: PortalTab =
-    tenant?.tenant_type === 'CARRIER' || tenant?.tenant_type === 'HYBRID'
+    canonicalTenantType === 'CARRIER_FLEET' ||
+    canonicalTenantType === 'OWNER_OPERATOR' ||
+    canonicalTenantType === 'SEA_CARRIER_LINE' ||
+    canonicalTenantType === 'AIR_CARRIER_CARGO' ||
+    canonicalTenantType === 'FREIGHT_FORWARDER_3PL'
       ? 'TRUCKER'
       : 'SHIPPER';
 
@@ -72,6 +82,18 @@ export function PortalLoginView({
   const [errorMsg, setErrorMsg] = useState('');
   const [sessionExpired, setSessionExpired] = useState(false);
   const [nextPath, setNextPath] = useState<string | null>(null);
+
+  const effectiveLoginTenantType =
+    canonicalTenantType ||
+    (portalTab === 'TRUCKER' ? 'CARRIER_FLEET' : 'SHIPPER_COMMERCIAL');
+  const effectiveLoginPersona = resolveViewerPersona(effectiveLoginTenantType);
+  const fieldPlaceholders = resolveFieldPlaceholders(
+    effectiveLoginTenantType,
+    effectiveLoginPersona,
+    locale === 'ar',
+    tenant?.slug
+  );
+  const showDualRoleTabs = !tenant || fieldPlaceholders.showDualLoginTabs;
 
   React.useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -93,12 +115,8 @@ export function PortalLoginView({
   const brandPrimary = tenant?.branding?.primary_color || '#F59E0B';
   const brandAccent = tenant?.branding?.accent_color || '#10B981';
   const brandSurface = tenant?.branding?.surface_color || 'var(--bg-surface)';
-  const quickTrackExamples = tenant
-    ? sampleTrackingRefs.filter(Boolean).slice(0, 3)
-    : ['TRK-YE-2026-1001', 'TRK-GCC-2026-1002'];
-  const quickTrackPlaceholder = tenant
-    ? quickTrackExamples[0] || `REQ-${tenant.slug.slice(0, 4).toUpperCase()}-...`
-    : 'TRK-YE-2026-1001';
+  const quickTrackExamples = sampleTrackingRefs.filter(Boolean).slice(0, 3);
+  const quickTrackPlaceholder = quickTrackExamples[0] || fieldPlaceholders.trackingRef;
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -245,31 +263,43 @@ export function PortalLoginView({
             </div>
           )}
 
-          {/* Role-Aware Portal Tabs */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border theme-surface">
-            {PORTAL_TABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = portalTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => {
-                    setPortalTab(tab.id);
-                    setErrorMsg('');
-                  }}
-                  className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-                    active
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'theme-muted hover:text-[var(--text-primary)]'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{t(tab.en, tab.ar)}</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Tenant- & Persona-Aware Portal Tabs (Single-type portals NEVER show contradictory Shipper vs Carrier tabs) */}
+          {showDualRoleTabs ? (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl border theme-surface">
+              {PORTAL_TABS.map((tab) => {
+                const Icon = tab.icon;
+                const active = portalTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setPortalTab(tab.id);
+                      setErrorMsg('');
+                    }}
+                    className={`py-2.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'theme-muted hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{t(tab.en, tab.ar)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-slate-950/85 px-3.5 py-2.5 text-xs">
+              <div className="flex items-center gap-2 font-extrabold text-amber-300">
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>{fieldPlaceholders.loginScopeLabel}</span>
+              </div>
+              <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                {effectiveLoginPersona}
+              </span>
+            </div>
+          )}
 
           {errorMsg && (
             <div className="p-3.5 rounded-xl bg-rose-500/15 text-rose-500 text-xs font-bold flex items-center gap-2">
@@ -287,10 +317,11 @@ export function PortalLoginView({
                 required
                 value={identifier}
                 onChange={(e) => setIdentifier(e.target.value)}
-                placeholder="name@company.ye"
+                placeholder={fieldPlaceholders.authIdentifier}
                 dir="ltr"
                 className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
               />
+              <p className="text-[11px] theme-muted">{fieldPlaceholders.loginHelperText}</p>
             </div>
 
             <div className="space-y-1.5">
@@ -357,15 +388,7 @@ export function PortalLoginView({
                 {t('Track by Shipment Token or Slug', 'تتبع الشحنة برقم المرجع أو الرابط')}
               </h2>
               <p className="text-xs theme-muted">
-                {tenant
-                  ? t(
-                      `Enter a shipment reference, client request ID, or fleet plate (e.g. ${quickTrackPlaceholder}) to track status with ${tenant.name_en}.`,
-                      `أدخل رقم مرجع الشحنة أو رقم الطلب أو رقم لوحة الشاحنة (مثل ${quickTrackPlaceholder}) لمتابعة الحالة مع ${tenant.name_ar}.`
-                    )
-                  : t(
-                      'Enter a shipment reference (e.g. TRK-YE-2026-1001) or truck plate to view live corridor status and milestone escrow.',
-                      'أدخل رقم الشحنة (مثل TRK-YE-2026-1001) أو رقم لوحة الشاحنة لمتابعة حالة الممر والضمان.'
-                    )}
+                {fieldPlaceholders.trackingHelperText}
               </p>
             </div>
 
@@ -389,7 +412,7 @@ export function PortalLoginView({
 
             {quickTrackExamples.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 text-[11px] theme-muted">
-                <span>{tenant ? t('Fleet / Tracking examples:', 'أمثلة من المؤسسة:') : t('Live examples:', 'أمثلة حية:')}</span>
+                <span>{tenant ? t('Organization tracking examples:', 'أمثلة تتبع من المؤسسة:') : t('Live examples:', 'أمثلة حية:')}</span>
                 {quickTrackExamples.map((ref) => (
                   <button
                     key={ref}
@@ -405,36 +428,26 @@ export function PortalLoginView({
             )}
           </div>
 
-          {/* White-Label Tenant Directory (only on global platform login; never leak other tenants on isolated subdomain) */}
+          {/* White-Label Tenant Portal Info (only on global platform login; never leak other tenants on isolated subdomain) */}
           {!tenant && (
-            <div className="lightable-card rounded-3xl p-6 space-y-3">
+            <div className="lightable-card rounded-3xl p-6 space-y-3 border border-amber-500/25 bg-slate-950/90">
               <div className="text-xs font-semibold text-amber-500 flex items-center gap-1.5">
                 <Building2 className="w-4 h-4 shrink-0" />
                 <span>{t('WHITE-LABEL TENANT PORTALS', 'بوابات الدخول الخاصة بالمؤسسات')}</span>
               </div>
-              <p className="text-xs theme-muted">
+              <p className="text-xs theme-muted leading-relaxed">
                 {t(
-                  'Each registered Fleet, Shipper, or Hybrid 3PL receives its own branded login route at /[slug]/login.',
-                  'تحصل كل شركة مسجلة على بوابة دخول خاصة بعلامتها التجارية عبر الرابط /[slug]/login.'
+                  'Each verified organization receives a sovereign isolated portal at https://{slug}.trucker-ye.online/login with strict tenant-type access controls.',
+                  'تحصل كل مؤسسة موثقة على بوابة دخول سيادية معزولة عبر الرابط https://{slug}.trucker-ye.online/login بضوابط وصول صارمة حسب نوع المؤسسة.'
                 )}
               </p>
-              <div className="divide-y divide-[var(--border-subtle)] text-xs">
-                {[
-                  { slug: 'al-saeed-overland', en: 'Al-Saeed Overland (HYBRID)', ar: 'شركة السعيد للنقل (HYBRID)' },
-                  { slug: 'yemen-grain-traders', en: 'Yemen Grain Traders (SHIPPER)', ar: 'المجموعة اليمنية للحبوب (شاحن)' },
-                  { slug: 'hadramout-exports', en: 'Hadramout Cold-Chain (HYBRID)', ar: 'حضرموت للتبريد (HYBRID)' },
-                ].map((item) => (
-                  <Link
-                    key={item.slug}
-                    href={`/${item.slug}/login`}
-                    className="py-2.5 flex items-center justify-between hover:text-amber-500 transition-colors"
-                  >
-                    <span className="font-semibold">{t(item.en, item.ar)}</span>
-                    <span className="font-mono text-[11px] theme-muted" dir="ltr">
-                      /{item.slug}/login
-                    </span>
-                  </Link>
-                ))}
+              <div className="pt-1 flex flex-wrap gap-2">
+                <Link
+                  href="/register"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs transition-colors"
+                >
+                  {t('Register Your Organization Portal', 'تسجيل بوابة مؤسستك الجديدة')}
+                </Link>
               </div>
             </div>
           )}

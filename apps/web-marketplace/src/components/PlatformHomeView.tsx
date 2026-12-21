@@ -97,10 +97,10 @@ const WORKFLOW_STEPS = [
 
 const COMPLIANCE_PROOFS = [
   {
-    metric: '110 Hubs',
-    metricAr: '110 محوراً',
-    labelEn: 'All 22 Yemen governorates, seaports & 6 GCC nations',
-    labelAr: 'جميع محافظات اليمن الـ22 والموانئ ودول الخليج الـ6',
+    metric: 'Global Ports',
+    metricAr: 'موانئ ومحاور عالمية',
+    labelEn: 'UN/LOCODE seaports, IATA cargo airports, Yemen & GCC borders',
+    labelAr: 'موانئ بحرية UN/LOCODE ومطارات شحن IATA ومنافذ اليمن والخليج',
   },
   {
     metric: '40% Cap',
@@ -320,7 +320,7 @@ export function PlatformHomeView() {
                   ].map((lane) => (
                     <span
                       key={lane.en}
-                      className="px-2.5 py-1 rounded-lg bg-white/10 border border-white/15 text-slate-100 backdrop-blur-xs"
+                      className="px-2.5 py-1 rounded-lg bg-slate-900/80 border border-amber-500/25 text-slate-100 backdrop-blur-xs"
                     >
                       {t(lane.en, lane.ar)}
                     </span>

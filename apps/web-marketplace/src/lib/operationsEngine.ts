@@ -79,13 +79,9 @@ export function resolveActorMeta(user: StoredUser | null, fallbackRole: ActivePo
   return {
     name: fallbackRole === 'CARRIER' ? 'Fleet Dispatch Operator' : 'Shipper Dispatch Operator',
     role: fallbackRole,
-    tenantSlug: fallbackRole === 'CARRIER' ? 'al-saeed-overland' : 'yemen-grain-traders',
-    tenantNameEn:
-      fallbackRole === 'CARRIER' ? 'Al-Saeed Overland Freight' : 'Yemen Grain & Food Traders',
-    tenantNameAr:
-      fallbackRole === 'CARRIER'
-        ? 'شركة السعيد للنقل البري واللوجستيات'
-        : 'المجموعة اليمنية لتجارة الحبوب والغذاء',
+    tenantSlug: '',
+    tenantNameEn: fallbackRole === 'CARRIER' ? 'Verified Carrier' : 'Verified Organization',
+    tenantNameAr: fallbackRole === 'CARRIER' ? 'ناقل موثق' : 'مؤسسة موثقة',
   };
 }
 

@@ -451,6 +451,11 @@ TRUCKS_SEED: list[dict[str, Any]] = [
 
 
 async def seed_entities() -> dict[str, int]:
+    if os.getenv("TRUCKER_ALLOW_DEMO_SEED", "").strip() != "1":
+        raise RuntimeError(
+            "Demo entity seeding is disabled in production. "
+            "Set TRUCKER_ALLOW_DEMO_SEED=1 explicitly in a non-production environment to run this script."
+        )
     db_url = os.getenv("DATABASE_URL", "sqlite+aiosqlite:////srv/trucker-ye/data/trucker_prod.db")
     engine = create_async_engine(db_url, echo=False)
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

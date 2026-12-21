@@ -278,22 +278,22 @@ export function LiveOperationControlView({ identifier, mode }: LiveOperationCont
           <p className="text-sm theme-muted">
             {errorMsg ||
               t(
-                'Check your shipment ID or shareable tracking token (e.g. TRK-GCC-2026-1002).',
-                'تحقق من رقم الشحنة أو رمز التتبع المشارك (مثل TRK-GCC-2026-1002).'
+                'Check your shipment reference ID or shareable tracking token and try again.',
+                'تحقق من رقم الشحنة أو رمز التتبع المشارك ثم أعد المحاولة.'
               )}
           </p>
           <div className="flex flex-wrap gap-3 pt-2">
             <Link
-              href="/track/TRK-GCC-2026-1002"
+              href="/market"
               className="px-4 py-2 rounded-xl bg-amber-500 text-slate-950 font-extrabold text-xs"
             >
-              {t('Open Live Sample Tracking', 'عرض نموذج تتبع حي')}
+              {t('Open Live Marketplace', 'الانتقال إلى سوق الشحن الحي')}
             </Link>
             <Link
-              href="/shipper-portal"
+              href="/login"
               className="px-4 py-2 rounded-xl border theme-surface text-xs font-semibold"
             >
-              {t('Go to Shipper Portal', 'الانتقال لبوابة الشاحن')}
+              {t('Sign In to Organization Portal', 'تسجيل الدخول لبوابة المؤسسة')}
             </Link>
           </div>
         </div>

@@ -1530,6 +1530,26 @@ async def pg_write_tenant_entity(
         return {"ok": True, "kind": "user", "id": str(user.id)}
 
     if body.kind == "truck":
+        tenant_type_key = str(getattr(tenant.tenant_type, "value", tenant.tenant_type) or "").upper()
+        fleet_allowed_types = {
+            "CARRIER",
+            "CARRIER_FLEET",
+            "OWNER_OPERATOR",
+            "TRUCKER",
+            "HYBRID",
+            "BROKER",
+            "FREIGHT_FORWARDER_3PL",
+            "PLATFORM_SUPER_ADMIN",
+        }
+        if tenant_type_key not in fleet_allowed_types:
+            raise HTTPException(
+                status_code=403,
+                detail={
+                    "code": "TENANT_TYPE_FLEET_FORBIDDEN",
+                    "message_en": f"Fleet truck registration is not permitted for tenant type {tenant_type_key}.",
+                    "message_ar": f"تسجيل الشاحنات غير متاح لفئة المؤسسة {tenant_type_key}.",
+                },
+            )
         plate = str(p.get("plate", "")).strip().upper()
         if not plate:
             raise HTTPException(status_code=400, detail="plate is required.")

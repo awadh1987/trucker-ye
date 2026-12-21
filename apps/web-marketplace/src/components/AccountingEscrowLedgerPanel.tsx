@@ -13,8 +13,13 @@ import {
   ShieldCheck,
   Zap,
 } from 'lucide-react';
-import type { PostedJournalEntry } from '@trucker-os/shared-contracts';
+import {
+  resolveTenantBillingFinanceProfile,
+  type CanonicalAccountingActionCode,
+  type PostedJournalEntry,
+} from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { ObsidianSelect } from './ObsidianSelect';
 import {
   exportMultiSheetExcel,
   exportRowsToPrintablePdf,
@@ -54,18 +59,27 @@ interface AccountingEscrowLedgerPanelProps {
 }
 
 export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPanelProps) {
-  const { t, locale, formatMoney, authFetch } = useTrucker();
+  const { t, locale, formatMoney, authFetch, user } = useTrucker();
   const isAr = locale === 'ar';
+  const billingProfile = resolveTenantBillingFinanceProfile(
+    user?.tenant_type,
+    user?.role,
+    user?.active_role
+  );
+  const allowedActions: readonly CanonicalAccountingActionCode[] =
+    billingProfile.allowedAccountingActions;
 
   const [overview, setOverview] = useState<AccountingOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
-  const [actionType, setActionType] = useState<EscrowActionType>(
-    mode === 'CARRIER' ? 'FUEL_ADVANCE' : 'ESCROW_HOLD'
-  );
-  const [shipmentRef, setShipmentRef] = useState('TRK-GCC-2026-1002');
+  const defaultAction: EscrowActionType =
+    mode === 'CARRIER' && allowedActions.includes('FUEL_ADVANCE')
+      ? 'FUEL_ADVANCE'
+      : (allowedActions[0] || 'ESCROW_HOLD');
+  const [actionType, setActionType] = useState<EscrowActionType>(defaultAction);
+  const [shipmentRef, setShipmentRef] = useState('');
   const [grossUsd, setGrossUsd] = useState('4320');
   const [carrierCostUsd, setCarrierCostUsd] = useState('3672');
   const [fuelPct, setFuelPct] = useState('40');
@@ -96,7 +110,7 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action_type: actionType,
-          shipment_ref: shipmentRef.trim() || 'TRK-GCC-2026-1002',
+          shipment_ref: shipmentRef.trim(),
           gross_amount_cents: grossCents,
           carrier_cost_cents: carrierCents > 0 ? carrierCents : undefined,
           fuel_advance_pct: Number(fuelPct || 40),
@@ -268,25 +282,57 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
       )}
 
       {/* Action Posting Desk */}
-      <div className="theme-card rounded-2xl p-4 sm:p-5 space-y-4">
-        <h3 className="text-sm font-extrabold flex items-center gap-2 text-[#F59E0B]">
-          <Coins className="w-4 h-4" />
-          {t('Execute Balanced Escrow / Settlement Action', 'تنفيذ حركة ضمان أو تسوية متوازنة')}
-        </h3>
+      <div className="theme-card rounded-2xl p-4 sm:p-5 space-y-4 border border-amber-500/25 bg-slate-950/80">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-extrabold flex items-center gap-2 text-[#F59E0B]">
+            <Coins className="w-4 h-4 shrink-0" />
+            {t('Execute Balanced Escrow / Settlement Action', 'تنفيذ حركة ضمان أو تسوية متوازنة')}
+          </h3>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+            <span className="rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-2.5 py-1 text-emerald-300">
+              {t(billingProfile.billingBadgeEn, billingProfile.billingBadgeAr)}
+            </span>
+            {billingProfile.humanitarianZeroFeeLocked && (
+              <span className="rounded-lg border border-sky-500/40 bg-sky-950/40 px-2.5 py-1 text-sky-300 font-mono">
+                {t('0% Humanitarian Fee Lock', 'قفل عمولة إنسانية 0%')}
+              </span>
+            )}
+          </div>
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div>
             <label className="block text-[11px] theme-muted mb-1">{t('Accounting Action', 'نوع العملية')}</label>
-            <select
-              value={actionType}
-              onChange={(e) => setActionType(e.target.value as EscrowActionType)}
-              className="w-full rounded-xl border border-white/15 bg-slate-900 px-3 py-2 text-xs font-semibold"
-            >
-              <option value="ESCROW_HOLD">{t('Escrow Hold (DR 1010 / CR 2100)', 'حجز ضمان (مدين 1010 / دائن 2100)')}</option>
-              <option value="ESCROW_RELEASE">{t('Escrow Release (DR 2100 -> 4020 / 2000)', 'تحرير ضمان (مدين 2100 -> 4020 / 2000)')}</option>
-              <option value="BROKERAGE_ACCRUAL">{t('Brokerage Accrual (1100/4010 & 5010/2000)', 'استحقاق وساطة (1100/4010 و 5010/2000)')}</option>
-              <option value="FUEL_ADVANCE">{t('Fuel Card Advance (<=40% -> 1150 / 1010)', 'سلفة وقود (<=40% -> 1150 / 1010)')}</option>
-              <option value="QUICKPAY_PAYOUT">{t('48h QuickPay Payout (DR 2000 -> 4030 / 1010)', 'سداد QuickPay 48س (مدين 2000 -> 4030 / 1010)')}</option>
-            </select>
+            <ObsidianSelect
+              value={allowedActions.includes(actionType) ? actionType : defaultAction}
+              onChange={(val) => setActionType(val as EscrowActionType)}
+              locale={locale}
+              options={(
+                [
+                  {
+                    value: 'ESCROW_HOLD' as const,
+                    label: t('Escrow Hold (DR 1010 / CR 2100)', 'حجز ضمان (مدين 1010 / دائن 2100)'),
+                  },
+                  {
+                    value: 'ESCROW_RELEASE' as const,
+                    label: billingProfile.humanitarianZeroFeeLocked
+                      ? t('Escrow Release (0% Fee · DR 2100 -> 2000)', 'تحرير ضمان (عمولة 0% · مدين 2100 -> 2000)')
+                      : t('Escrow Release (DR 2100 -> 4020 / 2000)', 'تحرير ضمان (مدين 2100 -> 4020 / 2000)'),
+                  },
+                  {
+                    value: 'BROKERAGE_ACCRUAL' as const,
+                    label: t('Brokerage Accrual (1100/4010 & 5010/2000)', 'استحقاق وساطة (1100/4010 و 5010/2000)'),
+                  },
+                  {
+                    value: 'FUEL_ADVANCE' as const,
+                    label: t('Fuel Card Advance (<=40% -> 1150 / 1010)', 'سلفة وقود (<=40% -> 1150 / 1010)'),
+                  },
+                  {
+                    value: 'QUICKPAY_PAYOUT' as const,
+                    label: t('48h QuickPay Payout (DR 2000 -> 4030 / 1010)', 'سداد QuickPay 48س (مدين 2000 -> 4030 / 1010)'),
+                  },
+                ]
+              ).filter((opt) => allowedActions.includes(opt.value))}
+            />
           </div>
           <div>
             <label className="block text-[11px] theme-muted mb-1">{t('Shipment Ref', 'مرجع الشحنة')}</label>
@@ -329,7 +375,7 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
           <div className="flex items-end">
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !billingProfile.canPostAccountingActions}
               onClick={() => void handlePostAction()}
               className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#10B981] px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
             >
@@ -342,7 +388,9 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
               ) : (
                 <Send className="w-3.5 h-3.5" />
               )}
-              {t('Post Balanced Entry', 'ترحيل قيد متوازن')}
+              {!billingProfile.canPostAccountingActions
+                ? t('Checker / Admin Required', 'يتطلب صلاحية مدقق/مدير')
+                : t('Post Balanced Entry', 'ترحيل قيد متوازن')}
             </button>
           </div>
         </div>

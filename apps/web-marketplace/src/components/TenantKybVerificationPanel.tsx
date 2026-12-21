@@ -15,11 +15,14 @@ import {
 } from 'lucide-react';
 import {
   getKybDocumentChecklist,
+  resolveFieldPlaceholders,
+  resolveWorkspaceActionCapabilities,
   type TenantKybDossier,
   type TenantKybStatus,
   type TenantPublicProfile,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { ObsidianSelect } from './ObsidianSelect';
 
 interface TenantKybVerificationPanelProps {
   tenant: TenantPublicProfile;
@@ -63,7 +66,26 @@ export function TenantKybVerificationPanel({
   initialDossier,
   onDossierUpdated,
 }: TenantKybVerificationPanelProps) {
-  const { t, authFetch } = useTrucker();
+  const { t, locale, authFetch, user } = useTrucker();
+  const fieldPlaceholders = useMemo(
+    () =>
+      resolveFieldPlaceholders(
+        tenant.tenant_type || user?.tenant_type,
+        undefined,
+        locale === 'ar',
+        tenant.slug
+      ),
+    [tenant.tenant_type, user?.tenant_type, locale, tenant.slug]
+  );
+  const userAccess = useMemo(
+    () =>
+      resolveWorkspaceActionCapabilities(
+        tenant.tenant_type || user?.tenant_type,
+        user?.role,
+        user?.active_role
+      ),
+    [tenant.tenant_type, user?.tenant_type, user?.role, user?.active_role]
+  );
   const checklist = useMemo(
     () => getKybDocumentChecklist(tenant.tenant_type),
     [tenant.tenant_type]
@@ -71,13 +93,14 @@ export function TenantKybVerificationPanel({
 
   const [dossier, setDossier] = useState<TenantKybDossier>(
     initialDossier ||
-      tenant.kyb_dossier || {
-        kyb_status: tenant.kyb_status || (tenant.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT'),
-        documents: [],
-      }
+    tenant.kyb_dossier || {
+      kyb_status: tenant.kyb_status || (tenant.kyc_verified ? 'APPROVED' : 'UNVERIFIED_DRAFT'),
+      documents: [],
+    }
   );
 
   const [docType, setDocType] = useState<string>(checklist[0]?.doc_type || 'COMMERCIAL_REGISTRATION');
+  const [customDocTypeLabel, setCustomDocTypeLabel] = useState('');
   const [docNumber, setDocNumber] = useState('');
   const [issuingAuthority, setIssuingAuthority] = useState('');
   const [issueDate, setIssueDate] = useState('');
@@ -99,13 +122,20 @@ export function TenantKybVerificationPanel({
 
   const handleUploadDoc = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!userAccess.canManageKyb) {
+      setFeedback({
+        kind: 'err',
+        text: t('Read-only role cannot upload KYB documents.', 'الدور الحالي للقراءة فقط ولا يسمح برفع وثائق التوثيق.'),
+      });
+      return;
+    }
     if (!docNumber.trim()) return;
     setUploading(true);
     setFeedback(null);
     try {
       const fd = new FormData();
       fd.append('tenant_slug', tenant.slug);
-      fd.append('doc_type', docType);
+      fd.append('doc_type', docType === 'OTHER' && customDocTypeLabel.trim() ? `OTHER:${customDocTypeLabel.trim()}` : docType);
       fd.append('document_number', docNumber.trim());
       fd.append('issuing_authority', issuingAuthority.trim() || 'Official Authority');
       if (issueDate) fd.append('issue_date', issueDate);
@@ -225,11 +255,10 @@ export function TenantKybVerificationPanel({
 
         {feedback && (
           <div
-            className={`p-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
-              feedback.kind === 'ok'
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
-            }`}
+            className={`p-3.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${feedback.kind === 'ok'
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+              : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+              }`}
           >
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{feedback.text}</span>
@@ -249,13 +278,12 @@ export function TenantKybVerificationPanel({
                   <div className="font-bold">{t(item.label_en, item.label_ar)}</div>
                   {uploaded ? (
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                        uploaded.status === 'APPROVED'
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                          : uploaded.status === 'CHANGES_REQUESTED' || uploaded.status === 'REJECTED'
-                            ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                            : 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
-                      }`}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${uploaded.status === 'APPROVED'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                        : uploaded.status === 'CHANGES_REQUESTED' || uploaded.status === 'REJECTED'
+                          ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                          : 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                        }`}
                     >
                       {uploaded.status}
                     </span>
@@ -278,27 +306,34 @@ export function TenantKybVerificationPanel({
       </div>
 
       {/* Upload Form & Submitted Documents */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <form onSubmit={handleUploadDoc} className="lg:col-span-5 lightable-card rounded-3xl p-6 space-y-4 text-xs">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-w-0">
+        <form onSubmit={handleUploadDoc} className="lg:col-span-5 min-w-0 lightable-card rounded-3xl p-5 sm:p-6 space-y-4 text-xs">
           <h3 className="text-base font-extrabold flex items-center gap-2">
-            <Upload className="w-4 h-4" style={{ color: primaryColor }} />
+            <Upload className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
             <span>{t('Upload Official Certificate / License', 'رفع شهادة أو ترخيص رسمي')}</span>
           </h3>
 
           <div className="space-y-3">
             <div>
               <label className="font-semibold block mb-1">{t('Document Type *', 'نوع الوثيقة *')}</label>
-              <select
+              <ObsidianSelect
                 value={docType}
-                onChange={(e) => setDocType(e.target.value)}
-                className="theme-input w-full rounded-xl px-3 py-2.5 text-xs font-bold"
-              >
-                {checklist.map((item) => (
-                  <option key={item.doc_type} value={item.doc_type}>
-                    {t(item.label_en, item.label_ar)}
-                  </option>
-                ))}
-              </select>
+                onChange={(val) => setDocType(val)}
+                locale={locale}
+                allowOther
+                customValue={customDocTypeLabel}
+                onCustomValueChange={setCustomDocTypeLabel}
+                otherLabelEn="Other (Custom Certificate / Permit)"
+                otherLabelAr="أخرى (شهادة أو تصريح مخصص)"
+                customPlaceholder={t(
+                  'Enter custom legal document type...',
+                  'أدخل نوع الوثيقة القانونية المخصصة...'
+                )}
+                options={checklist.map((item) => ({
+                  value: item.doc_type,
+                  label: t(item.label_en, item.label_ar),
+                }))}
+              />
             </div>
             <div>
               <label className="font-semibold block mb-1">{t('License / Certificate Number *', 'رقم السجل / الترخيص *')}</label>
@@ -306,7 +341,7 @@ export function TenantKybVerificationPanel({
                 required
                 value={docNumber}
                 onChange={(e) => setDocNumber(e.target.value)}
-                placeholder="CR-YE-2026-..."
+                placeholder={fieldPlaceholders.kybDocNumber}
                 dir="ltr"
                 className="theme-input w-full rounded-xl px-3 py-2 font-mono text-sm"
               />
@@ -317,11 +352,11 @@ export function TenantKybVerificationPanel({
                 required
                 value={issuingAuthority}
                 onChange={(e) => setIssuingAuthority(e.target.value)}
-                placeholder={t('e.g. Ministry of Industry & Trade / Transport Authority', 'مثال: وزارة الصناعة والتجارة / هيئة النقل البري')}
+                placeholder={fieldPlaceholders.kybAuthority}
                 className="theme-input w-full rounded-xl px-3 py-2 text-sm"
               />
             </div>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="font-semibold block mb-1">{t('Issue Date', 'تاريخ الإصدار')}</label>
                 <input
@@ -356,16 +391,20 @@ export function TenantKybVerificationPanel({
 
           <button
             type="submit"
-            disabled={uploading}
-            className="w-full py-2.5 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-60"
+            disabled={uploading || !userAccess.canManageKyb}
+            className="w-full py-2.5 rounded-xl text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-50"
             style={{ backgroundColor: primaryColor }}
           >
-            {uploading ? t('Uploading...', 'جاري الرفع...') : t('Save Document to Dossier', 'حفظ الوثيقة في الملف')}
+            {!userAccess.canManageKyb
+              ? t('Read-Only Role — Upload Disabled', 'للقراءة فقط — الرفع معطل')
+              : uploading
+                ? t('Uploading...', 'جاري الرفع...')
+                : t('Save Document to Dossier', 'حفظ الوثيقة في الملف')}
           </button>
         </form>
 
         {/* Uploaded Documents & Submit CTA */}
-        <div className="lg:col-span-7 lightable-card rounded-3xl p-6 space-y-4 flex flex-col justify-between">
+        <div className="lg:col-span-7 min-w-0 lightable-card rounded-3xl p-5 sm:p-6 space-y-4 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-extrabold flex items-center gap-2">
@@ -407,13 +446,12 @@ export function TenantKybVerificationPanel({
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
                         <span
-                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${
-                            doc.status === 'APPROVED'
-                              ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                              : doc.status === 'CHANGES_REQUESTED' || doc.status === 'REJECTED'
-                                ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                                : 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
-                          }`}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${doc.status === 'APPROVED'
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                            : doc.status === 'CHANGES_REQUESTED' || doc.status === 'REJECTED'
+                              ? 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                              : 'bg-sky-500/15 text-sky-700 dark:text-sky-400'
+                            }`}
                         >
                           {doc.status}
                         </span>
@@ -441,21 +479,23 @@ export function TenantKybVerificationPanel({
               {dossier.kyb_status === 'APPROVED'
                 ? t('Your dossier is officially approved.', 'ملفك القانوني معتمد رسمياً.')
                 : t(
-                    'Ready for Platform Admin compliance review?',
-                    'هل الوثائق جاهزة لمراجعة إدارة المنصة والاعتماد؟'
-                  )}
+                  'Ready for Platform Admin compliance review?',
+                  'هل الوثائق جاهزة لمراجعة إدارة المنصة والاعتماد؟'
+                )}
             </span>
             <button
               type="button"
-              disabled={submitting || (dossier.documents || []).length === 0}
+              disabled={submitting || !userAccess.canManageKyb || (dossier.documents || []).length === 0}
               onClick={handleSubmitDossier}
               className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               <Send className="w-3.5 h-3.5" />
               <span>
-                {submitting
-                  ? t('Submitting...', 'جاري الإرسال...')
-                  : t('Submit Dossier for Platform Approval', 'إرسال ملف التوثيق للاعتماد')}
+                {!userAccess.canManageKyb
+                  ? t('Read-Only Role', 'للقراءة فقط')
+                  : submitting
+                    ? t('Submitting...', 'جاري الإرسال...')
+                    : t('Submit Dossier for Platform Approval', 'إرسال ملف التوثيق للاعتماد')}
               </span>
             </button>
           </div>

@@ -4,10 +4,13 @@ import {
   CURRENCY_CODES,
   SUPPLY_CHAIN_STAGE_ORDER,
   canonicalizePricingMode,
+  deriveLegacyMetricsFromQuantitySlots,
   evaluateProofBundle,
   normalizeShipmentPricingProfile,
   normalizeSlug,
+  resolveWorkspaceActionCapabilities,
   type CurrencyCode,
+  type QuantitySlotEntry,
   type CustomsClearanceRecord,
   type ProcurementApprovalStage,
   type ProcurementCategory,
@@ -106,10 +109,11 @@ function isVendorOnlyProcurementUser(user: StoredUser): boolean {
 }
 
 function canApproveForTenant(user: StoredUser, targetTenantSlug: string): boolean {
+  const access = resolveWorkspaceActionCapabilities(user.tenant_type, user.role, user.active_role);
+  if (access.isReadOnlyViewer) return false;
   if (isPlatformAdminUser(user)) return true;
   if ((user.tenant_slug || '').toLowerCase() !== targetTenantSlug.toLowerCase()) return false;
-  const role = String(user.role || '').toUpperCase();
-  return role !== 'DRIVER';
+  return access.canApproveProcurementPr;
 }
 
 function resolveCurrency(raw: unknown): CurrencyCode {
@@ -136,20 +140,20 @@ function enrichOrderWithLiveShipment(order: ProcurementOrder) {
     linked_vouchers_count: vouchers.length,
     linked_shipment: linkedSh
       ? {
-          id: linkedSh.id,
-          slug: linkedSh.slug,
-          ref: linkedSh.ref,
-          titleEn: linkedSh.titleEn,
-          titleAr: linkedSh.titleAr,
-          route: linkedSh.route,
-          routeAr: linkedSh.routeAr,
-          bids: linkedSh.bids,
-          status: linkedSh.status,
-          rate: linkedSh.rate,
-          shipperSlug: linkedSh.shipperSlug,
-          officialVouchers: linkedSh.officialVouchers || [],
-          proofBundle: proof,
-        }
+        id: linkedSh.id,
+        slug: linkedSh.slug,
+        ref: linkedSh.ref,
+        titleEn: linkedSh.titleEn,
+        titleAr: linkedSh.titleAr,
+        route: linkedSh.route,
+        routeAr: linkedSh.routeAr,
+        bids: linkedSh.bids,
+        status: linkedSh.status,
+        rate: linkedSh.rate,
+        shipperSlug: linkedSh.shipperSlug,
+        officialVouchers: linkedSh.officialVouchers || [],
+        proofBundle: proof,
+      }
       : null,
   };
 }
@@ -198,17 +202,17 @@ export async function handleProcurementGet(
       const prIds = new Set(requisitions.map((r) => r.id));
       quotes = requestedSlug
         ? store.procurementQuotes.filter(
-            (q) =>
-              prIds.has(q.pr_id) ||
-              (q.vendor_tenant_slug || '').toLowerCase() === requestedSlug
-          )
+          (q) =>
+            prIds.has(q.pr_id) ||
+            (q.vendor_tenant_slug || '').toLowerCase() === requestedSlug
+        )
         : [...store.procurementQuotes];
       orders = requestedSlug
         ? store.procurementOrders.filter(
-            (o) =>
-              (o.tenant_slug || '').toLowerCase() === requestedSlug ||
-              (o.vendor_tenant_slug || '').toLowerCase() === requestedSlug
-          )
+          (o) =>
+            (o.tenant_slug || '').toLowerCase() === requestedSlug ||
+            (o.vendor_tenant_slug || '').toLowerCase() === requestedSlug
+        )
         : [...store.procurementOrders];
     } else if (isVendorOnly) {
       // Carriers & Customs Brokers see approved RFQs open for quoting, their own quotes, and POs awarded to them
@@ -303,17 +307,28 @@ export async function handleProcurementPost(
 
   const store = getStore();
   const isAdmin = isPlatformAdminUser(authUser);
+  const callerAccess = resolveWorkspaceActionCapabilities(
+    authUser.tenant_type,
+    authUser.role,
+    authUser.active_role
+  );
+  if (callerAccess.isReadOnlyViewer) {
+    return NextResponse.json(
+      { detail: 'Forbidden: Read-only VIEWER role cannot create, approve, or mutate procurement records.' },
+      { status: 403 }
+    );
+  }
   const isVendorOnly = isVendorOnlyProcurementUser(authUser);
   const mySlug = authUser.tenant_slug || 'trucker-ye';
   const actor = resolveActorMeta(authUser, isVendorOnly ? 'CARRIER' : 'SHIPPER');
 
   // POST /api/v2/procurement/requisitions
   if (path[1] === 'requisitions' && path.length === 2) {
-    if (isVendorOnly && !isAdmin) {
+    if ((isVendorOnly || !callerAccess.canCreateProcurementPr) && !isAdmin) {
       return NextResponse.json(
         {
           detail:
-            'Forbidden: Carrier and customs broker accounts cannot create buyer Procurement Requisitions (PR). Use a Shipper, Warehouse, or UN/NGO account.',
+            'Forbidden: Only authorized Maker/Admin buyer roles (Shipper, Warehouse, or UN/NGO) may create Procurement Requisitions (PR).',
         },
         { status: 403 }
       );
@@ -335,9 +350,30 @@ export async function handleProcurementPost(
 
     const pricingMode: TruckPricingMode = canonicalizePricingMode(body.pricing_mode) || 'PER_LOAD';
     const currency = resolveCurrency(body.currency);
-    const palletCount = Math.max(0, Math.round(Number(body.pallet_count || 0)));
-    const weightMt = Math.max(0, Number(body.weight_mt || 0));
-    const volumeCbm = Math.max(0, Number(body.volume_cbm || 0));
+    const rawSlots = Array.isArray(body.quantity_slots) ? (body.quantity_slots as Record<string, unknown>[]) : [];
+    const quantitySlots: QuantitySlotEntry[] = rawSlots
+      .map((s) => ({
+        unit_code: String(s?.unit_code || 'CBM').trim().toUpperCase(),
+        custom_unit_label: s?.custom_unit_label ? String(s.custom_unit_label).trim().slice(0, 80) : undefined,
+        quantity: Math.max(0, Number(s?.quantity || 0)),
+      }))
+      .filter((s) => s.unit_code.length > 0);
+    const derivedFromSlots =
+      quantitySlots.length > 0 ? deriveLegacyMetricsFromQuantitySlots(quantitySlots) : null;
+    const palletCount =
+      body.pallet_count !== undefined && Number(body.pallet_count) > 0
+        ? Math.max(0, Math.round(Number(body.pallet_count)))
+        : derivedFromSlots?.pallet_count ?? Math.max(0, Math.round(Number(body.pallet_count || 0)));
+    const weightMt =
+      body.weight_mt !== undefined && Number(body.weight_mt) > 0
+        ? Math.max(0, Number(body.weight_mt))
+        : derivedFromSlots?.weight_mt ?? Math.max(0, Number(body.weight_mt || 0));
+    const volumeCbm =
+      body.volume_cbm !== undefined && Number(body.volume_cbm) > 0
+        ? Math.max(0, Number(body.volume_cbm))
+        : body.volume_m3 !== undefined && Number(body.volume_m3) > 0
+          ? Math.max(0, Number(body.volume_m3))
+          : derivedFromSlots?.volume_cbm ?? Math.max(0, Number(body.volume_cbm || 0));
     const estimatedBudgetCents =
       body.estimated_budget_cents !== undefined
         ? Math.max(0, Math.round(Number(body.estimated_budget_cents)))
@@ -370,6 +406,7 @@ export async function handleProcurementPost(
       pallet_count: palletCount,
       weight_mt: weightMt,
       volume_cbm: volumeCbm,
+      quantity_slots: quantitySlots.length > 0 ? quantitySlots : undefined,
       pricing_mode: pricingMode,
       estimated_budget_cents: estimatedBudgetCents,
       currency,
@@ -495,13 +532,13 @@ export async function handleProcurementPost(
       authUser.full_name_en;
     const roleRaw = String(
       body.vendor_role ||
-        (authUser.role === 'CUSTOMS_BROKER'
-          ? 'CUSTOMS_BROKER'
-          : authUser.tenant_type === 'WAREHOUSE_3PL'
-            ? 'WAREHOUSE_3PL'
-            : authUser.tenant_type === 'BROKER' || authUser.tenant_type === 'HYBRID'
-              ? 'FREIGHT_BROKER'
-              : 'CARRIER')
+      (authUser.role === 'CUSTOMS_BROKER'
+        ? 'CUSTOMS_BROKER'
+        : authUser.tenant_type === 'WAREHOUSE_3PL'
+          ? 'WAREHOUSE_3PL'
+          : authUser.tenant_type === 'BROKER' || authUser.tenant_type === 'HYBRID'
+            ? 'FREIGHT_BROKER'
+            : 'CARRIER')
     ).toUpperCase() as ProcurementVendorRole;
     const vendorRole: ProcurementVendorRole = VALID_VENDOR_ROLES.includes(roleRaw)
       ? roleRaw
@@ -658,35 +695,35 @@ export async function handleProcurementPost(
 
       const initialCustoms: CustomsClearanceRecord | undefined = autoInitCustoms
         ? {
-            corridor_regime:
-              pr.category === 'HUMANITARIAN_RELIEF' ? 'UN_NGO_EXEMPT' : 'YEMEN_PORT_BORDER',
-            port_or_crossing: pr.origin || 'Aden Port',
-            clearance_mode:
-              pr.category === 'HUMANITARIAN_RELIEF' ? 'EXEMPTION_RELIEF' : 'DOOR_TO_DOOR_DDP',
-            authorization_status: 'PENDING_AUTHORIZATION',
-            clearance_stage: 'DOCS_PENDING',
-            lane_status: pr.category === 'HUMANITARIAN_RELIEF' ? 'EXEMPT' : 'YELLOW',
-            readiness: {
-              invoice_ready: false,
-              packing_list_ready: false,
-              bol_waybill_ready: false,
-              origin_cert_ready: false,
-              exemption_or_permit_ready: false,
+          corridor_regime:
+            pr.category === 'HUMANITARIAN_RELIEF' ? 'UN_NGO_EXEMPT' : 'YEMEN_PORT_BORDER',
+          port_or_crossing: pr.origin || 'Aden Port',
+          clearance_mode:
+            pr.category === 'HUMANITARIAN_RELIEF' ? 'EXEMPTION_RELIEF' : 'DOOR_TO_DOOR_DDP',
+          authorization_status: 'PENDING_AUTHORIZATION',
+          clearance_stage: 'DOCS_PENDING',
+          lane_status: pr.category === 'HUMANITARIAN_RELIEF' ? 'EXEMPT' : 'YELLOW',
+          readiness: {
+            invoice_ready: false,
+            packing_list_ready: false,
+            bol_waybill_ready: false,
+            origin_cert_ready: false,
+            exemption_or_permit_ready: false,
+          },
+          events: [
+            {
+              id: `cevt-${crypto.randomUUID().slice(0, 8)}`,
+              timestamp: nowIso,
+              actor_name: actor.name,
+              actor_role: authUser.role,
+              action: 'CUSTOMS_FILE_CREATED',
+              stage: 'DOCS_PENDING',
+              note: `Auto-linked from Procurement PO (${pr.pr_number})`,
             },
-            events: [
-              {
-                id: `cevt-${crypto.randomUUID().slice(0, 8)}`,
-                timestamp: nowIso,
-                actor_name: actor.name,
-                actor_role: authUser.role,
-                action: 'CUSTOMS_FILE_CREATED',
-                stage: 'DOCS_PENDING',
-                note: `Auto-linked from Procurement PO (${pr.pr_number})`,
-              },
-            ],
-            created_at: nowIso,
-            updated_at: nowIso,
-          }
+          ],
+          created_at: nowIso,
+          updated_at: nowIso,
+        }
         : undefined;
 
       createdShipment = {

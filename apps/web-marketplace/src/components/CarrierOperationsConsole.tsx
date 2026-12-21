@@ -33,6 +33,7 @@ import {
   calculateEscrowSplit,
   formatTruckPrimaryPrice,
   normalizeTruckPricingProfile,
+  resolveWorkspaceActionCapabilities,
   type DirectTruckRentalRecord,
   type PostedJournalEntry,
   type ShipmentSummary,
@@ -51,7 +52,7 @@ import {
 import { OnboardingChecklistBanner } from './OnboardingChecklistBanner';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { WhatsApp2FAModal } from './WhatsApp2FAModal';
-import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { EquipmentSelect } from './EquipmentSelect';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { BrandedDocumentStudioModal } from './BrandedDocumentStudioModal';
@@ -127,6 +128,10 @@ export function CarrierOperationsConsole() {
     upgradeUrl: string;
   } | null>(null);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const userAccess = useMemo(
+    () => resolveWorkspaceActionCapabilities(user?.tenant_type, user?.role, user?.active_role),
+    [user?.tenant_type, user?.role, user?.active_role]
+  );
 
   // Fleet registration drawer toggle & form
   const [showRegisterForm, setShowRegisterForm] = useState(false);
@@ -363,7 +368,7 @@ export function CarrierOperationsConsole() {
       });
       let data = await res.json();
       if (!res.ok) {
-        if (data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) {
+        if ((data?.code === 'FREE_PLAN_TRUCK_LIMIT_REACHED' || res.status === 402) && userAccess.canSeeFleetUpgradeModal) {
           setShowRegisterForm(false);
           setShowUpgradeModal(true);
           setFeedback({
@@ -815,11 +820,12 @@ export function CarrierOperationsConsole() {
             <Upload className="w-3.5 h-3.5 shrink-0" />
             <span>{t('Import Fleet', 'استيراد أسطول')}</span>
           </button>
+          {userAccess.canMutateFleet && (
           <button
             type="button"
             onClick={() => {
               if (isTruckQuotaReached) {
-                setShowUpgradeModal(true);
+                if (userAccess.canSeeFleetUpgradeModal) setShowUpgradeModal(true);
                 return;
               }
               setActiveTab('FLEET');
@@ -838,6 +844,7 @@ export function CarrierOperationsConsole() {
                 : t('Add Truck', 'إضافة شاحنة')}
             </span>
           </button>
+          )}
           <button
             type="button"
             onClick={() => void loadWorkspace()}
@@ -909,7 +916,7 @@ export function CarrierOperationsConsole() {
               <Gavel className="w-3.5 h-3.5" />
               <span>{t('View Open Tenders', 'عرض المناقصات المفتوحة')}</span>
             </Link>
-            {isFreeCarrierTier && (
+            {isFreeCarrierTier && userAccess.canSeeFleetUpgradeModal && (
               <button
                 type="button"
                 onClick={() => setShowUpgradeModal(true)}
@@ -973,11 +980,12 @@ export function CarrierOperationsConsole() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {userAccess.canMutateFleet && (
             <button
               type="button"
               onClick={() => {
                 if (isTruckQuotaReached) {
-                  setShowUpgradeModal(true);
+                  if (userAccess.canSeeFleetUpgradeModal) setShowUpgradeModal(true);
                   return;
                 }
                 setActiveTab('FLEET');
@@ -996,6 +1004,7 @@ export function CarrierOperationsConsole() {
                   : t('Register Driver & Truck', 'تسجيل سائق وشاحنة')}
               </span>
             </button>
+            )}
             <button
               type="button"
               onClick={() => void loadWorkspace()}
@@ -1411,7 +1420,7 @@ export function CarrierOperationsConsole() {
                       </select>
 
                       <div className="min-w-[210px]">
-                        <HubSearchCombobox
+                        <GlobalPortCombobox
                           value=""
                           onChange={(code) => {
                             if (code && busyId !== tr.id) {
@@ -1419,9 +1428,9 @@ export function CarrierOperationsConsole() {
                             }
                           }}
                           locale={locale}
+                          allowCustomFallback
                           compact
-                          placeholderEn="Broadcast Hub GPS (104 hubs)..."
-                          placeholderAr="تحديث موقع GPS (104 محور)..."
+                          placeholder={t('Broadcast Port / Hub GPS...', 'تحديث موقع الميناء / المحور GPS...')}
                         />
                       </div>
                     </div>
@@ -2024,7 +2033,7 @@ export function CarrierOperationsConsole() {
                             `${feeSchedule.tierNameAr}: توفر ${formatMoney(tierSavingsOnLoadCents)} في هذه التسوية`
                           )}
                         </div>
-                      ) : (
+                      ) : userAccess.canSeeCarrierCommissionUpsells ? (
                         <Link
                           href="/truck-admin?tab=billing"
                           className="block rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-[11px] font-semibold text-amber-400 hover:bg-amber-500/15"
@@ -2034,7 +2043,7 @@ export function CarrierOperationsConsole() {
                             `ترقَّ لباقة الأساطيل لتوفير ${formatMoney(potentialProSavingsOnLoadCents)} في هذه التسوية (2.50% / 1.75%) ←`
                           )}
                         </Link>
-                      )}
+                      ) : null}
                       <div className="flex justify-end">
                         <button
                           type="button"
@@ -2251,15 +2260,19 @@ export function CarrierOperationsConsole() {
         onCommitted={() => void loadWorkspace()}
       />
 
-      <FleetUpgradeGateModal
-        open={showUpgradeModal}
-        onClose={() => setShowUpgradeModal(false)}
-        activeTrucksCount={activeFleetCount}
-        maxActiveTrucks={maxActiveTrucksAllowed > 0 ? maxActiveTrucksAllowed : 1}
-        tierNameEn={truckQuota?.tierNameEn || feeSchedule.tierNameEn}
-        tierNameAr={truckQuota?.tierNameAr || feeSchedule.tierNameAr}
-        upgradeUrl={truckQuota?.upgradeUrl}
-      />
+      {userAccess.canSeeFleetUpgradeModal && showUpgradeModal && (
+        <FleetUpgradeGateModal
+          open={showUpgradeModal}
+          onClose={() => setShowUpgradeModal(false)}
+          activeTrucksCount={activeFleetCount}
+          maxActiveTrucks={maxActiveTrucksAllowed > 0 ? maxActiveTrucksAllowed : 1}
+          tierNameEn={truckQuota?.tierNameEn || feeSchedule.tierNameEn}
+          tierNameAr={truckQuota?.tierNameAr || feeSchedule.tierNameAr}
+          upgradeUrl={truckQuota?.upgradeUrl}
+          tenantType={user?.tenant_type}
+          userRole={user?.role}
+        />
+      )}
       </div>
     </PortalSidebarShell>
   );

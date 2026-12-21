@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
+import { resolveWorkspaceActionCapabilities } from '@trucker-os/shared-contracts';
 
 export interface TreasuryVaultItem {
   id: string;
@@ -104,8 +105,13 @@ export function TreasuryVaultAndGatewayDrawer({
 }: TreasuryVaultAndGatewayDrawerProps) {
   const { t, isAr, authFetch, user } = useTrucker();
   const role = (user?.role || '').toUpperCase();
+  const userAccess = resolveWorkspaceActionCapabilities(
+    user?.tenant_type,
+    user?.role,
+    user?.active_role
+  );
   const isSuperAdmin = role === 'SUPER_ADMIN';
-  const isTreasuryAdmin = isSuperAdmin || role === 'FINANCE_CONTROLLER';
+  const isTreasuryAdmin = isSuperAdmin || role === 'FINANCE_CONTROLLER' || userAccess.canDispatchTreasuryPayouts;
 
   const [tab, setTab] = useState<'VAULT' | 'GATEWAY'>(initialTab);
   const [busy, setBusy] = useState(false);
@@ -179,6 +185,16 @@ export function TreasuryVaultAndGatewayDrawer({
   if (!open) return null;
 
   const handleSaveVault = async () => {
+    if (!userAccess.canDispatchTreasuryPayouts) {
+      setFeedback({
+        kind: 'err',
+        text: t(
+          'Treasury vault mutations require Admin or Finance Checker role.',
+          'تعديل خزائن وحسابات الخزينة يتطلب صلاحية مدير أو مدقق مالي.'
+        ),
+      });
+      return;
+    }
     if (!bankName.trim() || !accountName.trim() || !ibanMasked.trim()) {
       setFeedback({ kind: 'err', text: t('Bank/Provider name, Account name, and IBAN/Wallet number are required.', 'يرجى تعبئة اسم البنك/المحفظة واسم الحساب ورقم الحساب.') });
       return;
@@ -534,12 +550,14 @@ export function TreasuryVaultAndGatewayDrawer({
               <div className="flex justify-end pt-2 border-t border-white/10">
                 <button
                   type="button"
-                  disabled={busy}
+                  disabled={busy || !userAccess.canDispatchTreasuryPayouts}
                   onClick={() => void handleSaveGateway()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-2 text-xs font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
                 >
                   {busy ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
-                  {t('Encrypt & Save Gateway', 'تشفير وحفظ البوابة')}
+                  {userAccess.canDispatchTreasuryPayouts
+                    ? t('Encrypt & Save Gateway', 'تشفير وحفظ البوابة')
+                    : t('Admin / Checker Required', 'يتطلب مدير / مدقق')}
                 </button>
               </div>
             </div>

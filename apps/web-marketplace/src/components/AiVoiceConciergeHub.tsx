@@ -1071,8 +1071,8 @@ export function AiVoiceConciergeHub({
                     </div>
                     <p className="text-sm leading-relaxed">
                       {t(
-                        'Hello! I can search 110 Yemen & GCC hubs, estimate rates across USD, SAR, YER (Aden) & YER (Sana’a), track shipments, run Atlas hands-free driver check-calls, audit eBOL/ePOD seals, or connect you to 24/7 human support.',
-                        'أهلاً بك! يمكنني البحث في 110 مركزاً باليمن والخليج، وتقدير الأسعار بـ 16 عملة (الدولار، الريال السعودي، ريال عدن، ريال صنعاء، الدرهم الإماراتي، القطري، الكويتي، العماني، اليورو، الإسترليني وغيرها)، وتتبع الشحنات، وإجراء متابعة أطلس الصوتية للسائقين، وتدقيق بوالص eBOL/ePOD، أو ربطك فوراً بفريق الدعم البشري 24/7.'
+                        'Hello! I can search global Air, Sea & Land ports and Yemen/GCC corridors, estimate rates across 16 currencies (USD, SAR, YER Aden & Sana’a), track shipments, run Atlas hands-free driver check-calls, audit eBOL/ePOD seals, or connect you to 24/7 human support.',
+                        'أهلاً بك! يمكنني البحث في الموانئ والمطارات والمنافذ العالمية وممرات اليمن والخليج، وتقدير الأسعار بـ 16 عملة (الدولار، الريال السعودي، ريال عدن، ريال صنعاء، الدرهم الإماراتي، القطري، الكويتي، العماني، اليورو، الإسترليني وغيرها)، وتتبع الشحنات، وإجراء متابعة أطلس الصوتية للسائقين، وتدقيق بوالص eBOL/ePOD، أو ربطك فوراً بفريق الدعم البشري 24/7.'
                       )}
                     </p>
                     <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] theme-muted">

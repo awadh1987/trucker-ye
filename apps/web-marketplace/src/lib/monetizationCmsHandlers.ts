@@ -11,6 +11,8 @@ import {
   buildSubscriptionBillingJournal,
   calculateSubscriptionTotalCents,
   isSafeCmsUrl,
+  isSubscriptionCategoryAllowedForTenant,
+  resolveTenantBillingFinanceProfile,
   type HomeCmsConfig,
   type PromoDiscountCode,
   type SubscriptionBillingCycle,
@@ -113,15 +115,36 @@ export async function handlePlatformGet(
     if (!user) {
       return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
     }
-    const slug = user.tenant_slug || 'al-saeed-overland';
+    const slug = user.tenant_slug || '';
     const sub = store.tenantSubscriptions[slug] || null;
-    const feeSchedule = resolveTenantFeeSchedule(slug);
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    const rawFeeSchedule = resolveTenantFeeSchedule(slug);
+    const feeSchedule = billingProfile.humanitarianZeroFeeLocked
+      ? {
+          ...rawFeeSchedule,
+          marketplaceCommissionBps: 0,
+          quickpayFeeBps: 0,
+          managedBrokerageTargetBps: 0,
+        }
+      : rawFeeSchedule;
+    const scopedTiers = store.tiers
+      .filter(
+        (t) =>
+          t.status === 'ACTIVE' &&
+          isSubscriptionCategoryAllowedForTenant(t.category, user.tenant_type, user.role)
+      )
+      .sort((a, b) => a.sortOrder - b.sortOrder);
     return NextResponse.json({
       tenantSlug: slug,
       subscription: sub,
       feeSchedule,
+      billingProfile,
       pricingConfig: getAdminStore().pricingConfig,
-      tiers: store.tiers.filter((t) => t.status === 'ACTIVE').sort((a, b) => a.sortOrder - b.sortOrder),
+      tiers: scopedTiers,
     });
   }
 
@@ -547,10 +570,33 @@ export async function handlePlatformJsonPost(
     if (!user) {
       return NextResponse.json({ detail: 'Please sign in to activate a subscription plan.' }, { status: 401 });
     }
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    if (!billingProfile.canManageBillingSubscription) {
+      return NextResponse.json(
+        {
+          code: 'BILLING_ROLE_FORBIDDEN',
+          detail: `Forbidden: Role '${user.role}' (${billingProfile.roleClass}) is not authorized to modify billing subscriptions.`,
+        },
+        { status: 403 }
+      );
+    }
     const tierId = sanitizeText(body.tierId, 60);
     const tier = store.tiers.find((t) => (t.id === tierId || t.code === tierId) && t.status === 'ACTIVE');
     if (!tier) {
       return NextResponse.json({ detail: 'Selected subscription tier is not available.' }, { status: 404 });
+    }
+    if (!isSubscriptionCategoryAllowedForTenant(tier.category, user.tenant_type, user.role)) {
+      return NextResponse.json(
+        {
+          code: 'BILLING_TIER_TENANT_MISMATCH',
+          detail: `Forbidden: Subscription category '${tier.category}' is not permitted for tenant type '${billingProfile.canonicalType}'.`,
+        },
+        { status: 403 }
+      );
     }
     const billingCycle: SubscriptionBillingCycle =
       String(body.billingCycle || 'MONTHLY').toUpperCase() === 'ANNUAL' ? 'ANNUAL' : 'MONTHLY';
@@ -568,7 +614,7 @@ export async function handlePlatformJsonPost(
     }
 
     const quote = calculateSubscriptionTotalCents(tier, billingCycle, matchedPromo);
-    const tenantSlug = user.tenant_slug || 'al-saeed-overland';
+    const tenantSlug = user.tenant_slug || '';
     const invoiceNumber = `SUB-${new Date().getFullYear()}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
 
     let journalEntryId: string | undefined;

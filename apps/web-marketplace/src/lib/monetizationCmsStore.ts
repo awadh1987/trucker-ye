@@ -17,6 +17,7 @@ import {
   type TenantSubscriptionState,
 } from '@trucker-os/shared-contracts';
 import { getAdminStore } from './adminStore';
+import { isDemoMockDataEnabled } from './mockStore';
 
 export interface CachedIdempotencyResult {
   status: number;
@@ -544,53 +545,55 @@ function seedMonetizationCmsStore(): MonetizationCmsStoreState {
     },
   ];
 
-  const tenantSubscriptions: Record<string, TenantSubscriptionState> = {
-    'al-saeed-overland': {
-      tenantId: 'ten-alsaeed',
-      tenantSlug: 'al-saeed-overland',
-      tierId: 'tier-carrier-pro',
-      tierCode: 'FLEET_PRO_3PL',
-      tierNameEn: 'Fleet Pro & Hybrid 3PL',
-      tierNameAr: 'باقة الأساطيل المتقدمة و3PL المزدوج',
-      billingCycle: 'ANNUAL',
-      status: 'ACTIVE',
-      pricePaidCents: 143_040,
-      currentPeriodStart: nowIso,
-      currentPeriodEnd: in180DaysIso,
-      autoRenew: true,
-      lastInvoiceNumber: 'SUB-2026-1001',
-    },
-    'yemen-grain-traders': {
-      tenantId: 'ten-yemengrain',
-      tenantSlug: 'yemen-grain-traders',
-      tierId: 'tier-shipper-enterprise',
-      tierCode: 'SHIPPER_ENTERPRISE',
-      tierNameEn: 'Shipper & Enterprise Supply Chain',
-      tierNameAr: 'باقة الشاحنين والمؤسسات الكبرى',
-      billingCycle: 'MONTHLY',
-      status: 'ACTIVE',
-      pricePaidCents: 24_900,
-      currentPeriodStart: nowIso,
-      currentPeriodEnd: in30DaysIso,
-      autoRenew: true,
-      lastInvoiceNumber: 'SUB-2026-1002',
-    },
-    'hadramout-exports': {
-      tenantId: 'ten-hadramout',
-      tenantSlug: 'hadramout-exports',
-      tierId: 'tier-whitelabel-sovereign',
-      tierCode: 'WHITE_LABEL_SOVEREIGN',
-      tierNameEn: 'White-Label Sovereign Subdomain',
-      tierNameAr: 'باقة الهوية الخاصة والنطاق الفرعي السيادي',
-      billingCycle: 'ANNUAL',
-      status: 'ACTIVE',
-      pricePaidCents: 449_100,
-      currentPeriodStart: nowIso,
-      currentPeriodEnd: in180DaysIso,
-      autoRenew: true,
-      lastInvoiceNumber: 'SUB-2026-1003',
-    },
-  };
+  const tenantSubscriptions: Record<string, TenantSubscriptionState> = isDemoMockDataEnabled()
+    ? {
+        'al-saeed-overland': {
+          tenantId: 'ten-alsaeed',
+          tenantSlug: 'al-saeed-overland',
+          tierId: 'tier-carrier-pro',
+          tierCode: 'FLEET_PRO_3PL',
+          tierNameEn: 'Fleet Pro & Hybrid 3PL',
+          tierNameAr: 'باقة الأساطيل المتقدمة و3PL المزدوج',
+          billingCycle: 'ANNUAL',
+          status: 'ACTIVE',
+          pricePaidCents: 143_040,
+          currentPeriodStart: nowIso,
+          currentPeriodEnd: in180DaysIso,
+          autoRenew: true,
+          lastInvoiceNumber: 'SUB-2026-1001',
+        },
+        'yemen-grain-traders': {
+          tenantId: 'ten-yemengrain',
+          tenantSlug: 'yemen-grain-traders',
+          tierId: 'tier-shipper-enterprise',
+          tierCode: 'SHIPPER_ENTERPRISE',
+          tierNameEn: 'Shipper & Enterprise Supply Chain',
+          tierNameAr: 'باقة الشاحنين والمؤسسات الكبرى',
+          billingCycle: 'MONTHLY',
+          status: 'ACTIVE',
+          pricePaidCents: 24_900,
+          currentPeriodStart: nowIso,
+          currentPeriodEnd: in30DaysIso,
+          autoRenew: true,
+          lastInvoiceNumber: 'SUB-2026-1002',
+        },
+        'hadramout-exports': {
+          tenantId: 'ten-hadramout',
+          tenantSlug: 'hadramout-exports',
+          tierId: 'tier-whitelabel-sovereign',
+          tierCode: 'WHITE_LABEL_SOVEREIGN',
+          tierNameEn: 'White-Label Sovereign Subdomain',
+          tierNameAr: 'باقة الهوية الخاصة والنطاق الفرعي السيادي',
+          billingCycle: 'ANNUAL',
+          status: 'ACTIVE',
+          pricePaidCents: 449_100,
+          currentPeriodStart: nowIso,
+          currentPeriodEnd: in180DaysIso,
+          autoRenew: true,
+          lastInvoiceNumber: 'SUB-2026-1003',
+        },
+      }
+    : {};
 
   const mediaLibrary: CmsMediaAsset[] = [
     {

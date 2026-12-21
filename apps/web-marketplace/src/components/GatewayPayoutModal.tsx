@@ -9,7 +9,9 @@
 
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Send, X } from 'lucide-react';
+import { resolveWorkspaceActionCapabilities } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { ObsidianSelect } from './ObsidianSelect';
 import type { TreasuryVaultItem } from './TreasuryVaultAndGatewayDrawer';
 
 interface GatewayPayoutModalProps {
@@ -25,7 +27,12 @@ export function GatewayPayoutModal({
   onClose,
   onDispatched,
 }: GatewayPayoutModalProps) {
-  const { t, formatMoney, authFetch } = useTrucker();
+  const { t, isAr, formatMoney, authFetch, user } = useTrucker();
+  const userAccess = resolveWorkspaceActionCapabilities(
+    user?.tenant_type,
+    user?.role,
+    user?.active_role
+  );
   const [sourceType, setSourceType] = useState<'ESCROW_SETTLEMENT' | 'FUEL_ADVANCE' | 'QUICKPAY' | 'AP_BILL'>('AP_BILL');
   const [sourceId, setSourceId] = useState('SHP-2026-001');
   const [beneficiaryName, setBeneficiaryName] = useState('');
@@ -44,6 +51,16 @@ export function GatewayPayoutModal({
   const estFeeCents = Math.floor((amountCents * (bankAccount.transfer_fee_bps || 0)) / 10000);
 
   const handleDispatch = async () => {
+    if (!userAccess.canDispatchTreasuryPayouts) {
+      setResult({
+        kind: 'err',
+        text: t(
+          'Maker-Checker governance: Payout dispatch requires Checker or Admin role.',
+          'حوكمة صانع-مدقق: تنفيذ أوامر الصرف يتطلب صلاحية مدقق أو مدير.'
+        ),
+      });
+      return;
+    }
     if (!beneficiaryName.trim() || !beneficiaryAccount.trim() || amountCents <= 0 || fuelCapExceeded) return;
     setBusy(true);
     setResult(null);
@@ -101,16 +118,21 @@ export function GatewayPayoutModal({
         <div className="grid gap-2.5 sm:grid-cols-2">
           <div>
             <label className="block text-[11px] theme-muted mb-1">{t('Payout Purpose', 'نوع الصرف')}</label>
-            <select
+            <ObsidianSelect
               value={sourceType}
-              onChange={(e) => setSourceType(e.target.value as typeof sourceType)}
-              className="theme-input rounded-xl px-3 py-2 text-xs w-full"
-            >
-              <option value="AP_BILL">AP_BILL (Carrier/Vendor Bill)</option>
-              <option value="ESCROW_SETTLEMENT">ESCROW_SETTLEMENT</option>
-              <option value="QUICKPAY">QUICKPAY (2.5% Accelerated)</option>
-              <option value="FUEL_ADVANCE">FUEL_ADVANCE (40% Cap Enforced)</option>
-            </select>
+              onChange={(val) => setSourceType(val as typeof sourceType)}
+              locale={isAr ? 'ar' : 'en'}
+              options={[
+                { value: 'AP_BILL', label: t('AP_BILL (Carrier/Vendor Bill)', 'فاتورة مورد / ناقل (AP_BILL)') },
+                { value: 'ESCROW_SETTLEMENT', label: t('ESCROW_SETTLEMENT (GL 1010)', 'تسوية ضمان مالي (GL 1010)') },
+                ...(userAccess.canUseFuelAdvancePayouts
+                  ? [
+                      { value: 'QUICKPAY', label: t('QUICKPAY (Carrier Accelerated)', 'سداد سريع للناقل (QUICKPAY)') },
+                      { value: 'FUEL_ADVANCE', label: t('FUEL_ADVANCE (40% Cap Enforced)', 'سلفة وقود (بحد أقصى 40%)') },
+                    ]
+                  : []),
+              ]}
+            />
           </div>
           <div>
             <label className="block text-[11px] theme-muted mb-1">{t('Reference ID', 'المرجع')}</label>
@@ -166,12 +188,21 @@ export function GatewayPayoutModal({
           </button>
           <button
             type="button"
-            disabled={busy || fuelCapExceeded || amountCents <= 0 || !beneficiaryName.trim() || !beneficiaryAccount.trim()}
+            disabled={
+              !userAccess.canDispatchTreasuryPayouts ||
+              busy ||
+              fuelCapExceeded ||
+              amountCents <= 0 ||
+              !beneficiaryName.trim() ||
+              !beneficiaryAccount.trim()
+            }
             onClick={() => void handleDispatch()}
             className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-4 py-1.5 font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
           >
             <Send className="w-3.5 h-3.5" />
-            {t('Execute Payout', 'تنفيذ الصرف')}
+            {userAccess.canDispatchTreasuryPayouts
+              ? t('Execute Payout', 'تنفيذ الصرف')
+              : t('Checker / Admin Required', 'يتطلب مدقق / مدير')}
           </button>
         </div>
       </div>

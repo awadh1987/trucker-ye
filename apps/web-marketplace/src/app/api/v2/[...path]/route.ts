@@ -15,6 +15,7 @@ import {
   calculateTierAwareOperationFees,
   canonicalizePricingMode,
   convertFromUsdCents,
+  deriveLegacyMetricsFromQuantitySlots,
   estimateCorridorFreight,
   evaluateProofBundle,
   findHubByCode,
@@ -28,6 +29,7 @@ import {
   normalizeShipmentPricingProfile,
   normalizeSlug,
   normalizeTruckPricingProfile,
+  resolveWorkspaceActionCapabilities,
   searchGeoHubs,
   type ActivePortalRole,
   type BackhaulMatchSummary,
@@ -370,7 +372,30 @@ function countTenantActiveTrucks(
   ).length;
 }
 
-function buildTruckQuotaLimitResponse(tenantSlug: string, activeCount: number): NextResponse | null {
+function buildTruckQuotaLimitResponse(
+  tenantSlug: string,
+  activeCount: number,
+  tenantType?: string | null,
+  userRole?: string | null,
+  activeRole?: string | null
+): NextResponse | null {
+  if (tenantType || userRole) {
+    const access = resolveWorkspaceActionCapabilities(tenantType, userRole, activeRole);
+    if (!access.canMutateFleet) {
+      return NextResponse.json(
+        {
+          code: 'TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN',
+          error: 'TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN',
+          detail: `Forbidden: Tenant type ${access.canonicalType} with role ${access.roleClass} cannot register or manage commercial road trucks.`,
+          detail_ar: `غير مصرح: فئة المؤسسة ${access.canonicalType} بالدور ${access.roleClass} لا تدعم تسجيل أو إدارة الشاحنات.`,
+        },
+        { status: 403 }
+      );
+    }
+    if (!access.canSeeFleetQuotaMeters) {
+      return null;
+    }
+  }
   const quota = resolveTenantTruckQuota(tenantSlug);
   if (quota.maxActiveTrucks !== -1 && activeCount >= quota.maxActiveTrucks) {
     return NextResponse.json(
@@ -4587,9 +4612,30 @@ export async function POST(req: NextRequest, context: RouteContext) {
         { status: 401 }
       );
     }
+    const fleetAccess = resolveWorkspaceActionCapabilities(
+      authUser.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!fleetAccess.canMutateFleet) {
+      return NextResponse.json(
+        {
+          code: 'TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN',
+          detail: `Forbidden: Tenant type ${fleetAccess.canonicalType} (${fleetAccess.roleClass}) is not permitted to register commercial fleet trucks.`,
+          detail_ar: `غير مصرح: فئة المؤسسة ${fleetAccess.canonicalType} (${fleetAccess.roleClass}) لا تملك صلاحية تسجيل الشاحنات.`,
+        },
+        { status: 403 }
+      );
+    }
     const actor = resolveActorMeta(authUser, 'CARRIER');
     const activeTrucksForTenant = countTenantActiveTrucks(store, actor.tenantSlug);
-    const quotaBlocked = buildTruckQuotaLimitResponse(actor.tenantSlug, activeTrucksForTenant);
+    const quotaBlocked = buildTruckQuotaLimitResponse(
+      actor.tenantSlug,
+      activeTrucksForTenant,
+      authUser.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
     if (quotaBlocked) {
       return quotaBlocked;
     }
@@ -4974,7 +5020,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
         const tenantSlugForQuota = truck.carrier_slug || authUser.tenant_slug || '';
         if (tenantSlugForQuota) {
           const activeOther = countTenantActiveTrucks(store, tenantSlugForQuota, truck.id);
-          const restoreBlocked = buildTruckQuotaLimitResponse(tenantSlugForQuota, activeOther);
+          const restoreBlocked = buildTruckQuotaLimitResponse(
+            tenantSlugForQuota,
+            activeOther,
+            authUser.tenant_type,
+            authUser.role,
+            authUser.active_role
+          );
           if (restoreBlocked) {
             return restoreBlocked;
           }
@@ -5000,7 +5052,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     truck.lastPingAt = new Date().toISOString();
-    const targetCarrierSlug = truck.carrier_slug || authUser.tenant_slug || 'al-saeed-overland';
+    const targetCarrierSlug = truck.carrier_slug || authUser.tenant_slug || '';
     const pgUpdated = await pgWriteTenantEntity(targetCarrierSlug, 'truck', {
       id: truck.id,
       plate: truck.plate,
@@ -5543,7 +5595,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
       truckId: truck.id,
       truckPlate: truck.plate,
       truckModel: truck.model,
-      carrierSlug: truck.carrier_slug || 'al-saeed-overland',
+      carrierSlug: truck.carrier_slug || '',
       carrierNameEn: truck.carrier_name_en || 'Verified Carrier',
       carrierNameAr: truck.carrier_name_ar || 'ناقل موثق',
       shipperSlug: actor.tenantSlug,
@@ -5721,6 +5773,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!authUser) {
       return NextResponse.json({ detail: 'Authentication required to publish shipments.' }, { status: 401 });
     }
+    const shipAccess = resolveWorkspaceActionCapabilities(
+      authUser.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!shipAccess.canSubmitOperationsForms) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Read-only VIEWER role cannot publish shipments.' },
+        { status: 403 }
+      );
+    }
     const actor = resolveActorMeta(authUser, 'SHIPPER');
     const titleAr = String(body.title_ar || '').trim();
     const titleEn = String(body.title_en || '').trim() || titleAr;
@@ -5739,17 +5802,51 @@ export async function POST(req: NextRequest, context: RouteContext) {
       70,
       Math.round(haversineKm(originHub.latitude, originHub.longitude, destHub.latitude, destHub.longitude) * 1.26)
     );
-    const cargoWeightKg = Math.max(100, Math.round(Number(body.cargo_weight_kg || (Number(body.weight_mt || 0) > 0 ? Number(body.weight_mt) * 1000 : 24000))));
+    const rawQtySlots = Array.isArray(body.quantity_slots)
+      ? (body.quantity_slots as Record<string, unknown>[])
+      : [];
+    const normalizedQtySlots = rawQtySlots
+      .map((s) => ({
+        unit_code: String(s?.unit_code || 'CBM').trim().toUpperCase(),
+        custom_unit_label: s?.custom_unit_label
+          ? String(s.custom_unit_label).trim().slice(0, 80)
+          : undefined,
+        quantity: Math.max(0, Number(s?.quantity || 0)),
+      }))
+      .filter((s) => s.unit_code.length > 0);
+    const derivedFromQtySlots =
+      normalizedQtySlots.length > 0
+        ? deriveLegacyMetricsFromQuantitySlots(normalizedQtySlots)
+        : null;
+    const cargoWeightKg = Math.max(
+      100,
+      Math.round(
+        Number(
+          body.cargo_weight_kg ||
+            (Number(body.weight_mt || 0) > 0
+              ? Number(body.weight_mt) * 1000
+              : derivedFromQtySlots?.weight_kg || 24000)
+        )
+      )
+    );
     const weightMt =
       Number(body.weight_mt || 0) > 0
         ? Math.round(Number(body.weight_mt) * 1000) / 1000
-        : Math.round((cargoWeightKg / 1000) * 1000) / 1000;
-    const volumeCbm = Number(body.volume_cbm || body.cargo_volume_cbm || 0) > 0
-      ? Number(body.volume_cbm || body.cargo_volume_cbm)
-      : undefined;
-    const palletCount = Number(body.pallet_count || 0) > 0
-      ? Math.round(Number(body.pallet_count))
-      : undefined;
+        : derivedFromQtySlots && derivedFromQtySlots.weight_mt > 0
+          ? derivedFromQtySlots.weight_mt
+          : Math.round((cargoWeightKg / 1000) * 1000) / 1000;
+    const volumeCbm =
+      Number(body.volume_cbm || body.volume_m3 || body.cargo_volume_cbm || 0) > 0
+        ? Number(body.volume_cbm || body.volume_m3 || body.cargo_volume_cbm)
+        : derivedFromQtySlots && derivedFromQtySlots.volume_cbm > 0
+          ? derivedFromQtySlots.volume_cbm
+          : undefined;
+    const palletCount =
+      Number(body.pallet_count || 0) > 0
+        ? Math.round(Number(body.pallet_count))
+        : derivedFromQtySlots && derivedFromQtySlots.pallet_count > 0
+          ? derivedFromQtySlots.pallet_count
+          : undefined;
 
     const rawPricingObj: Record<string, unknown> =
       body.pricing_profile && typeof body.pricing_profile === 'object'

@@ -1,6 +1,11 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import type { JournalLineSpec, PostedJournalEntry } from '@trucker-os/shared-contracts';
+import {
+  isAccountingActionAllowedForTenant,
+  resolveTenantBillingFinanceProfile,
+  type JournalLineSpec,
+  type PostedJournalEntry,
+} from '@trucker-os/shared-contracts';
 import { getRequestUser } from './adminRbac';
 import { dispatchPlatformNotification } from './commsEngine';
 import { findShipmentByAnyIdentifier } from './operationsEngine';
@@ -673,21 +678,54 @@ export async function handleAccountingPost(
   }
 
   if (sub === 'actions') {
+    const billingProfile = resolveTenantBillingFinanceProfile(
+      user.tenant_type,
+      user.role,
+      user.active_role
+    );
+    if (!billingProfile.canPostAccountingActions) {
+      return NextResponse.json(
+        {
+          code: 'ACCOUNTING_ACTION_ROLE_FORBIDDEN',
+          detail: `Forbidden: Role '${user.role}' (${billingProfile.roleClass}) cannot post escrow or settlement actions.`,
+        },
+        { status: 403 }
+      );
+    }
     const actionType = String(body.action_type ?? body.actionType ?? 'ESCROW_HOLD').toUpperCase();
-    const shipmentRef = String(body.shipment_ref ?? body.shipmentRef ?? 'TRK-GCC-2026-1002').trim();
+    if (!isAccountingActionAllowedForTenant(actionType, user.tenant_type, user.role)) {
+      return NextResponse.json(
+        {
+          code: 'ACCOUNTING_ACTION_TENANT_FORBIDDEN',
+          detail: `Forbidden: Accounting action '${actionType}' is not permitted for tenant type '${billingProfile.canonicalType}'.`,
+        },
+        { status: 403 }
+      );
+    }
+    const shipmentRef = String(body.shipment_ref ?? body.shipmentRef ?? '').trim();
+    if (!shipmentRef) {
+      return NextResponse.json({ detail: 'Valid shipment_ref is required.' }, { status: 400 });
+    }
     const grossCents = Math.round(Number(body.gross_amount_cents ?? body.grossAmountCents ?? 0));
     if (!Number.isSafeInteger(grossCents) || grossCents <= 0) {
       return NextResponse.json({ detail: 'Positive integer gross_amount_cents is required.' }, { status: 400 });
     }
 
+    // Enforce strict 0% humanitarian fee lock for UN_NGO_HUMANITARIAN
+    const effectiveCommissionBps = billingProfile.humanitarianZeroFeeLocked
+      ? 0
+      : Math.max(0, Math.min(3500, Math.round(Number(body.commission_bps ?? billingProfile.platformFeeBps))));
+
     const built = buildCanonicalActionLines({
       actionType,
       shipmentRef,
       grossCents,
-      commissionBps: Math.max(0, Math.min(3500, Math.round(Number(body.commission_bps ?? 350)))),
+      commissionBps: effectiveCommissionBps,
       fuelPct: Number(body.fuel_advance_pct ?? 40),
       fuelDeduction: Math.max(0, Math.round(Number(body.fuel_advance_deduction_cents ?? 0))),
-      quickpayFeeBps: Math.max(0, Math.min(1000, Math.round(Number(body.quickpay_fee_bps ?? 250)))),
+      quickpayFeeBps: billingProfile.humanitarianZeroFeeLocked
+        ? 0
+        : Math.max(0, Math.min(1000, Math.round(Number(body.quickpay_fee_bps ?? 250)))),
       carrierCostCents:
         body.carrier_cost_cents !== undefined ? Number(body.carrier_cost_cents) : undefined,
     });
@@ -816,6 +854,28 @@ export async function handleAccountingPost(
         { detail: `Forbidden: Role '${user.role}' requires SUPER_ADMIN or FINANCE_CONTROLLER.` },
         { status: 403 }
       );
+    }
+    if (sub === 'payment-gateways/dispatches') {
+      const dispatchBilling = resolveTenantBillingFinanceProfile(
+        user.tenant_type,
+        user.role,
+        user.active_role
+      );
+      const srcType = String(body.source_type ?? body.sourceType ?? '').toUpperCase();
+      if (
+        (srcType === 'FUEL_ADVANCE' || srcType === 'QUICKPAY') &&
+        !dispatchBilling.allowedAccountingActions.includes(
+          srcType === 'FUEL_ADVANCE' ? 'FUEL_ADVANCE' : 'QUICKPAY_PAYOUT'
+        )
+      ) {
+        return NextResponse.json(
+          {
+            code: 'PAYOUT_SOURCE_TENANT_FORBIDDEN',
+            detail: `Forbidden: Payout source '${srcType}' is not permitted for tenant type '${dispatchBilling.canonicalType}'.`,
+          },
+          { status: 403 }
+        );
+      }
     }
     return proxyPhase2AccountingToFastApi(req, sub, 'POST', user, body);
   }

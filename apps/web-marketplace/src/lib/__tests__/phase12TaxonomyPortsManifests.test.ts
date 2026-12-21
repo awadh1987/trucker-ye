@@ -13,23 +13,42 @@ import { NextRequest } from 'next/server';
 import {
   CANONICAL_TENANT_TYPES,
   GLOBAL_PORTS_STARTER_PACK,
+  PHASE12_QUANTITY_UNIT_CATALOG,
+  PHASE12_RATE_CARD_TEMPLATES,
+  RATE_CARD_TEMPLATE_GROUP_LABELS,
+  TENANT_BILLING_FINANCE_MATRIX,
   TENANT_CAPABILITY_MATRIX,
   VIEWER_PERSONAS,
   VIEWER_PERSONA_PROFILES,
   calculateManifestAndRateCardSummary,
+  deriveLegacyMetricsFromQuantitySlots,
   canTenantIssueTenderType,
+  getDefaultQuantitySlotsForTenant,
+  getQuantityUnitsForTenant,
+  getRateCardTemplatesForTenant,
   getTenantCapabilityProfile,
+  getTenantRoleOptionsForType,
+  isAccountingActionAllowedForTenant,
   isEquipmentGroupAllowedForTenant,
   isModalityAllowedForTenant,
+  isSubscriptionCategoryAllowedForTenant,
   isTabEnabledForTenant,
   normalizeCanonicalTenantType,
+  resolveFieldPlaceholders,
+  resolveTenantBillingFinanceProfile,
+  resolveUserRoleClass,
   resolveViewerPersona,
+  resolveWorkspaceActionCapabilities,
   searchGlobalPortsLocal,
 } from '../../../../../packages/shared-contracts/src/index';
+import { handleAccountingPost } from '../accountingApiHandlers';
 import { createSignedSessionToken } from '../authSecurity';
 import { getStore } from '../mockStore';
+import { handlePlatformJsonPost } from '../monetizationCmsHandlers';
 import { handlePhase12Get, handlePhase12JsonPost } from '../phase12ApiHandlers';
+import { handleProcurementPost } from '../procurementApiHandlers';
 import { handleTendersGet, handleTendersPost } from '../tendersApiHandlers';
+import { POST as apiV2Post } from '../../app/api/v2/[...path]/route';
 
 // 1. Canonical 10-Type Tenant Taxonomy & Capability Matrix
 assert.equal(CANONICAL_TENANT_TYPES.length, 10, 'Must define exactly 10 canonical tenant types');
@@ -599,6 +618,843 @@ async function runCrossTenantTendersApiIsolationAssertions() {
           workspaceSrc.includes('onSwitchToMultimodal'),
         'TendersPortalConsole and TenantOperationsWorkspace must wire resolveViewerPersona, tenant DB context & FM-Sheet link'
       );
+
+      // =========================================================================
+      // 10. Unified Form/Subform Parity Checks (GlobalPortCombobox, ObsidianSelect,
+      //     Incoterms 2020, 49.2 CBM/FEU, Pharma Slots, Modality-Gated Live Matcher)
+      // =========================================================================
+      const procurementSrc = fs.readFileSync(path.join(componentsDir, 'ProcurementSupplyChainConsole.tsx'), 'utf8');
+      const obsidianSelectSrc = fs.readFileSync(path.join(componentsDir, 'ObsidianSelect.tsx'), 'utf8');
+      const ngoSrc = fs.readFileSync(path.join(componentsDir, 'NgoHumanitarianConsole.tsx'), 'utf8');
+
+      // Zero bg-white in ObsidianSelect and ProcurementSupplyChainConsole
+      assert.ok(!obsidianSelectSrc.includes('bg-white'), 'ObsidianSelect must NOT contain bg-white');
+      assert.ok(!procurementSrc.includes('bg-white'), 'ProcurementSupplyChainConsole must NOT contain bg-white');
+      assert.ok(
+        obsidianSelectSrc.includes('bg-slate-950') &&
+          obsidianSelectSrc.includes('border-amber-500/30') &&
+          obsidianSelectSrc.includes('hover:bg-amber-500/15'),
+        'ObsidianSelect must enforce obsidian/amber hover & surface tokens'
+      );
+
+      // Zero legacy HubSearchCombobox in PR, Shipments, NGO, and Registration forms
+      for (const [fname, fsrc] of [
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['ShipperOperationsConsole.tsx', shipperSrc],
+        ['NgoHumanitarianConsole.tsx', ngoSrc],
+        ['RegistrationWizard.tsx', registerSrc],
+      ]) {
+        assert.ok(!fsrc.includes('<HubSearchCombobox'), `${fname} must use GlobalPortCombobox instead of legacy HubSearchCombobox`);
+        assert.ok(fsrc.includes('<GlobalPortCombobox'), `${fname} must wire GlobalPortCombobox`);
+      }
+
+      // Procurement PR subform: Phase 12 Pricing Basis + Incoterms 2020 + Pharma Slots + Inline ManifestBuilder + Modality-Gated Live Matcher
+      for (const token of [
+        'ObsidianSelect',
+        'PER_FEU_INDICATIVE',
+        'CBM/FEU',
+        'DPU',
+        'war_risk_insurance_included',
+        'stevedoring_shunting_included',
+        'COA_COC_BATCH',
+        'PORT_OUTTURN_TALLY',
+        '<ManifestAndRateCardBuilder',
+        "effectivePrModality !== 'ROAD'",
+      ]) {
+        assert.ok(procurementSrc.includes(token), `ProcurementSupplyChainConsole missing Phase 12 parity feature '${token}'`);
+      }
+
+      // All 8 core portal/wizard components consume resolveViewerPersona()
+      for (const [fname, fsrc] of [
+        ['TenantOperationsWorkspace.tsx', workspaceSrc],
+        ['TendersPortalConsole.tsx', tendersSrc],
+        ['ShipperOperationsConsole.tsx', shipperSrc],
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['MultimodalUngmControlPanel.tsx', multimodalSrc],
+        ['ManifestAndRateCardBuilder.tsx', builderSrc],
+        ['PartyWorkspaceNav.tsx', navSrc],
+        ['HoverHierarchySidebar.tsx', hoverSidebarSrc],
+        ['RegistrationWizard.tsx', registerSrc],
+      ]) {
+        assert.ok(fsrc.includes('resolveViewerPersona'), `${fname} must consume resolveViewerPersona()`);
+      }
+
+      // =========================================================================
+      // 11. Grouped Ready Rate-Card Templates (`نموذج جاهز`) & Multi-Mode Filter
+      // =========================================================================
+      assert.ok(
+        builderSrc.includes('نموذج جاهز') &&
+          builderSrc.includes('Ready Template') &&
+          !builderSrc.includes('نموذج صلالة←صنعاء') &&
+          !builderSrc.includes("Salalah→Sana'a Preset"),
+        'ManifestAndRateCardBuilder must replace hardcoded Salalah preset with general Ready Template (نموذج جاهز) ObsidianSelect'
+      );
+      assert.ok(
+        Object.keys(RATE_CARD_TEMPLATE_GROUP_LABELS).length === 6 &&
+          PHASE12_RATE_CARD_TEMPLATES.length >= 6,
+        'phase12Catalog must expose all 6 template groups (SEA, AIR, LAND, MULTIMODAL, COLD_CHAIN, CUSTOMS_WAREHOUSE)'
+      );
+
+      // FREIGHT_FORWARDER_3PL & PLATFORM_SUPER_ADMIN see ALL templates
+      assert.equal(
+        getRateCardTemplatesForTenant({ tenantType: 'FREIGHT_FORWARDER_3PL' }).length,
+        PHASE12_RATE_CARD_TEMPLATES.length
+      );
+      assert.equal(
+        getRateCardTemplatesForTenant({ tenantType: 'PLATFORM_SUPER_ADMIN' }).length,
+        PHASE12_RATE_CARD_TEMPLATES.length
+      );
+
+      // SEA_CARRIER_LINE sees SEA templates and zero AIR/LAND-only templates
+      const seaTpls = getRateCardTemplatesForTenant({ tenantType: 'SEA_CARRIER_LINE' });
+      assert.ok(seaTpls.some((x) => x.group === 'SEA'));
+      assert.ok(seaTpls.every((x) => x.group !== 'AIR' && x.group !== 'LAND'));
+
+      // AIR_CARRIER_CARGO sees AIR templates and zero SEA/LAND-only templates
+      const airTpls = getRateCardTemplatesForTenant({ tenantType: 'AIR_CARRIER_CARGO' });
+      assert.ok(airTpls.some((x) => x.group === 'AIR'));
+      assert.ok(airTpls.every((x) => x.group !== 'SEA' && x.group !== 'LAND'));
+
+      // CARRIER_FLEET sees LAND templates and zero SEA/AIR/exemption templates
+      const landTpls = getRateCardTemplatesForTenant({ tenantType: 'CARRIER_FLEET' });
+      assert.ok(landTpls.some((x) => x.group === 'LAND'));
+      assert.ok(landTpls.every((x) => x.group !== 'SEA' && x.group !== 'AIR' && !x.requiresExemptionCapability));
+
+      // SHIPPER_COMMERCIAL sees zero EXEMPTION_FEE lines inside any returned template
+      const commTpls = getRateCardTemplatesForTenant({ tenantType: 'SHIPPER_COMMERCIAL' });
+      assert.ok(commTpls.every((x) => !x.requiresExemptionCapability));
+      for (const tpl of commTpls) {
+        assert.ok(tpl.pricingLines.every((pl) => pl.category !== 'EXEMPTION_FEE' && pl.category !== 'AUTHORITY_FEE'));
+      }
+
+      // UN_NGO_HUMANITARIAN sees MULTIMODAL_HUMANITARIAN_RELIEF with Humanitarian Volume Discount & 0% fee math
+      const ngoTpls = getRateCardTemplatesForTenant({ tenantType: 'UN_NGO_HUMANITARIAN', isUnNgoZeroFee: true });
+      const reliefTpl = ngoTpls.find((x) => x.id === 'MULTIMODAL_HUMANITARIAN_RELIEF');
+      assert.ok(reliefTpl, 'UN_NGO_HUMANITARIAN must see MULTIMODAL_HUMANITARIAN_RELIEF template');
+      const reliefSummary = calculateManifestAndRateCardSummary({
+        equipmentUnits: [{ equipment_code: '40RF', group: 'SEA_CONTAINER', quantity: 2 }],
+        cargoLines: [
+          {
+            line_no: 1,
+            material_sku: 'S0000240',
+            material_description: 'RUTF',
+            uom: 'CARTON',
+            qty: 1200,
+            pallets: 20,
+            cartons: 1200,
+            cbm: 98.4,
+            gross_weight_kg: 18200,
+            value_usd_cents: 5400000,
+          },
+        ],
+        pricingLines: [...reliefTpl.pricingLines],
+        isUnNgoZeroFee: true,
+      });
+      assert.equal(reliefSummary.platform_fee_bps, 0);
+      assert.equal(reliefSummary.indicative_feus_from_cbm, 2);
+      assert.equal(reliefSummary.escrow_1010_segregated, true);
+
+      // =========================================================================
+      // 12. Zero Internal "(المرحلة 12)" UI Labels & Universal OTHER / أخرى Fallback
+      // =========================================================================
+      for (const [fname, fsrc] of [
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['ShipperOperationsConsole.tsx', shipperSrc],
+        ['TenantOperationsWorkspace.tsx', workspaceSrc],
+        ['TendersPortalConsole.tsx', tendersSrc],
+        ['MultimodalUngmControlPanel.tsx', multimodalSrc],
+        ['ManifestAndRateCardBuilder.tsx', builderSrc],
+        ['ObsidianSelect.tsx', obsidianSelectSrc],
+        ['GlobalPortCombobox.tsx', portBoxSrc],
+      ]) {
+        assert.ok(!fsrc.includes('المرحلة 12'), `${fname} must NOT contain internal Arabic '(المرحلة 12)' UI jargon`);
+        assert.ok(!fsrc.includes('Phase 12 Pricing'), `${fname} must NOT contain internal 'Phase 12 Pricing' UI jargon`);
+      }
+
+      assert.ok(
+        obsidianSelectSrc.includes("OBSIDIAN_OTHER_VALUE = 'OTHER'") &&
+          obsidianSelectSrc.includes('allowOther') &&
+          obsidianSelectSrc.includes('أخرى'),
+        'ObsidianSelect must provide universal OTHER / أخرى option with custom text input'
+      );
+      assert.ok(
+        portBoxSrc.includes('allowCustomFallback') &&
+          portBoxSrc.includes('أخرى') &&
+          portBoxSrc.includes('CUSTOM-'),
+        'GlobalPortCombobox must provide OTHER / أخرى custom port/checkpoint fallback'
+      );
+      for (const [fname, fsrc] of [
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['ManifestAndRateCardBuilder.tsx', builderSrc],
+        ['TendersPortalConsole.tsx', tendersSrc],
+        ['ShipperOperationsConsole.tsx', shipperSrc],
+      ]) {
+        assert.ok(fsrc.includes('allowOther'), `${fname} must enable allowOther custom escape hatch on form dropdowns`);
+      }
+      assert.ok(procurementSrc.includes('other_detail'), 'ProcurementSupplyChainConsole must persist other_detail custom values');
+
+      // =========================================================================
+      // 13. Per-Tenant-Type + Per-User (tenantType + viewerPersona + userRole)
+      //     Vault/Modal Isolation & Maker-Checker / Viewer Role Gating
+      // =========================================================================
+      // 13a. Non-fleet / non-bidder tenants MUST NEVER see Fleet Pro modal, 0/1 quota meter, or carrier 3.50%/2.50% upsells
+      for (const nonFleetType of [
+        'UN_NGO_HUMANITARIAN',
+        'SHIPPER_COMMERCIAL',
+        'SEA_CARRIER_LINE',
+        'AIR_CARRIER_CARGO',
+        'CUSTOMS_BROKER',
+        'WAREHOUSE_OPERATOR',
+      ] as const) {
+        const adminCaps = resolveWorkspaceActionCapabilities(nonFleetType, 'TENANT_ADMIN');
+        assert.equal(adminCaps.canSeeFleetUpgradeModal, false, `${nonFleetType} must never see Fleet Pro upgrade modal`);
+        assert.equal(adminCaps.canSeeFleetQuotaMeters, false, `${nonFleetType} must never see 0/1 truck quota meters`);
+        assert.equal(adminCaps.canSeeCarrierCommissionUpsells, false, `${nonFleetType} must never see carrier 3.50%/2.50% commission upsells`);
+        assert.equal(adminCaps.canMutateFleet, false, `${nonFleetType} must never mutate commercial trucks`);
+        assert.equal(adminCaps.canUseFuelAdvancePayouts, false, `${nonFleetType} must never see carrier fuel-advance/QuickPay payout options`);
+      }
+
+      // Carrier fleet admin CAN see Fleet Pro upgrade modal & fleet quota meters, but Carrier VIEWER cannot
+      const carrierAdminCaps = resolveWorkspaceActionCapabilities('CARRIER_FLEET', 'CARRIER_ADMIN');
+      assert.equal(carrierAdminCaps.canSeeFleetUpgradeModal, true);
+      assert.equal(carrierAdminCaps.canSeeFleetQuotaMeters, true);
+      assert.equal(carrierAdminCaps.canMutateFleet, true);
+      assert.equal(carrierAdminCaps.canPublishTenders, false);
+
+      const carrierViewerCaps = resolveWorkspaceActionCapabilities('CARRIER_FLEET', 'VIEWER');
+      assert.equal(carrierViewerCaps.isReadOnlyViewer, true);
+      assert.equal(carrierViewerCaps.canSeeFleetUpgradeModal, false);
+      assert.equal(carrierViewerCaps.canMutateFleet, false);
+      assert.equal(carrierViewerCaps.canBidOnTenders, false);
+      assert.equal(carrierViewerCaps.canUseOtherCustomEntry, false);
+
+      // 13b. Maker vs Checker vs Admin vs Viewer segregation on UN_NGO_HUMANITARIAN
+      assert.equal(resolveUserRoleClass('VIEWER'), 'VIEWER');
+      assert.equal(resolveUserRoleClass('AUDITOR'), 'VIEWER');
+      assert.equal(resolveUserRoleClass('NGO_LOGISTICS_OFFICER'), 'MAKER');
+      assert.equal(resolveUserRoleClass('FINANCE_CONTROLLER'), 'CHECKER');
+      assert.equal(resolveUserRoleClass('NGO_ADMIN'), 'ADMIN');
+      assert.equal(resolveUserRoleClass('SUPER_ADMIN'), 'SUPER_ADMIN');
+
+      const ngoViewer = resolveWorkspaceActionCapabilities('UN_NGO_HUMANITARIAN', 'VIEWER');
+      assert.equal(ngoViewer.isReadOnlyViewer, true);
+      assert.equal(ngoViewer.canPublishTenders, false);
+      assert.equal(ngoViewer.canApproveOrAward, false);
+      assert.equal(ngoViewer.canCreateProcurementPr, false);
+      assert.equal(ngoViewer.canApproveProcurementPr, false);
+      assert.equal(ngoViewer.canSubmitOperationsForms, false);
+      assert.equal(ngoViewer.canDispatchTreasuryPayouts, false);
+      assert.equal(ngoViewer.canManageUsers, false);
+      assert.equal(ngoViewer.canManageBranding, false);
+      assert.equal(ngoViewer.canManageKyb, false);
+      assert.equal(ngoViewer.canUseOtherCustomEntry, false);
+      assert.equal(ngoViewer.canSeeFleetUpgradeModal, false);
+
+      const ngoMaker = resolveWorkspaceActionCapabilities('UN_NGO_HUMANITARIAN', 'NGO_LOGISTICS_OFFICER');
+      assert.equal(ngoMaker.roleClass, 'MAKER');
+      assert.equal(ngoMaker.canPublishTenders, true);
+      assert.equal(ngoMaker.canCreateProcurementPr, true);
+      assert.equal(ngoMaker.canApproveOrAward, false, 'MAKER must not unilaterally award tenders');
+      assert.equal(ngoMaker.canApproveProcurementPr, false, 'MAKER must not unilaterally approve PRs');
+      assert.equal(ngoMaker.canDispatchTreasuryPayouts, false, 'MAKER must not directly execute payouts');
+      assert.equal(ngoMaker.canUseOtherCustomEntry, true);
+
+      const ngoChecker = resolveWorkspaceActionCapabilities('UN_NGO_HUMANITARIAN', 'FINANCE_CONTROLLER');
+      assert.equal(ngoChecker.roleClass, 'CHECKER');
+      assert.equal(ngoChecker.canPublishTenders, false, 'CHECKER must not draft/publish new tenders');
+      assert.equal(ngoChecker.canCreateProcurementPr, false, 'CHECKER must not draft new PRs');
+      assert.equal(ngoChecker.canApproveOrAward, true, 'CHECKER can approve & award');
+      assert.equal(ngoChecker.canApproveProcurementPr, true, 'CHECKER can approve PRs');
+      assert.equal(ngoChecker.canDispatchTreasuryPayouts, true, 'CHECKER can authorize payouts');
+      assert.equal(ngoChecker.canSeeFleetUpgradeModal, false);
+
+      // NGO role options must exclude DRIVER / CARRIER_ADMIN and include Maker/Checker/Viewer roles
+      const ngoRoleOpts = getTenantRoleOptionsForType('UN_NGO_HUMANITARIAN');
+      assert.ok(ngoRoleOpts.some((o) => o.value === 'NGO_ADMIN'));
+      assert.ok(ngoRoleOpts.some((o) => o.value === 'NGO_LOGISTICS_OFFICER'));
+      assert.ok(ngoRoleOpts.some((o) => o.value === 'FINANCE_CONTROLLER'));
+      assert.ok(ngoRoleOpts.some((o) => o.value === 'VIEWER'));
+      assert.ok(!ngoRoleOpts.some((o) => o.value === 'DRIVER' || o.value === 'CARRIER_ADMIN'));
+
+      // 13c. Static UI guards on FleetUpgradeGateModal, TenantOperationsWorkspace Vault, GatewayPayoutModal, PaymentLifecycleModal
+      const fleetModalSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/FleetUpgradeGateModal.tsx'),
+        'utf-8'
+      );
+      const payoutModalSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/GatewayPayoutModal.tsx'),
+        'utf-8'
+      );
+      const paymentModalSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/PaymentLifecycleModal.tsx'),
+        'utf-8'
+      );
+      const treasuryDrawerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TreasuryVaultAndGatewayDrawer.tsx'),
+        'utf-8'
+      );
+      assert.ok(
+        fleetModalSrc.includes('resolveWorkspaceActionCapabilities') &&
+          fleetModalSrc.includes('actionAccess.canSeeFleetUpgradeModal'),
+        'FleetUpgradeGateModal must self-guard against non-fleet/non-bidder/non-admin callers'
+      );
+      assert.ok(
+        workspaceSrc.includes('userAccess.canSeeFleetQuotaMeters') &&
+          workspaceSrc.includes('userAccess.canSeeFleetUpgradeModal') &&
+          workspaceSrc.includes('Humanitarian 0% Fee & 1010 Escrow Policy'),
+        'TenantOperationsWorkspace Vault must render 0% Humanitarian Escrow Policy instead of Fleet Pro billing gate for NGOs'
+      );
+      assert.ok(
+        payoutModalSrc.includes('userAccess.canUseFuelAdvancePayouts') &&
+          payoutModalSrc.includes('userAccess.canDispatchTreasuryPayouts'),
+        'GatewayPayoutModal must hide carrier Fuel Advance/QuickPay for non-fleet tenants and require Checker/Admin'
+      );
+      assert.ok(
+        paymentModalSrc.includes('userAccess.canDispatchTreasuryPayouts') &&
+          treasuryDrawerSrc.includes('userAccess.canDispatchTreasuryPayouts'),
+        'PaymentLifecycleModal & TreasuryVaultAndGatewayDrawer must enforce Maker-Checker/Viewer guards'
+      );
+      for (const [fname, fsrc] of [
+        ['FleetUpgradeGateModal.tsx', fleetModalSrc],
+        ['GatewayPayoutModal.tsx', payoutModalSrc],
+        ['PaymentLifecycleModal.tsx', paymentModalSrc],
+        ['TreasuryVaultAndGatewayDrawer.tsx', treasuryDrawerSrc],
+      ]) {
+        assert.ok(!fsrc.includes('bg-white'), `${fname} must preserve obsidian/amber surface (zero bg-white)`);
+      }
+
+      // 13d. End-to-End API Role & Non-Fleet Guard Checks (403, NEVER 402 Fleet Pro for NGO)
+      const ngoViewerUser = {
+        ...ngoUser,
+        id: 'usr-phase12-ngo-viewer',
+        email: 'viewer@unicef-phase12.test',
+        role: 'VIEWER',
+      } as unknown as (typeof store.users)[number];
+      const ngoMakerUser = {
+        ...ngoUser,
+        id: 'usr-phase12-ngo-maker',
+        email: 'maker@unicef-phase12.test',
+        role: 'NGO_LOGISTICS_OFFICER',
+      } as unknown as (typeof store.users)[number];
+      store.users.push(ngoViewerUser, ngoMakerUser);
+      try {
+        const viewerTok = createSignedSessionToken(ngoViewerUser);
+        const makerTok = createSignedSessionToken(ngoMakerUser);
+
+        // VIEWER cannot create a tender -> 403
+        const resViewerTender = await handleTendersPost(
+          new NextRequest('https://unicef.trucker-ye.online/api/v2/tenders', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${viewerTok}`,
+            },
+            body: JSON.stringify({
+              title: 'Viewer Unauthorized Tender',
+              issuer_type: 'UN_NGO',
+              sector: 'FSAC',
+              origin: 'Aden',
+              destination: "Sana'a",
+              estimated_budget_usd: 15000,
+            }),
+          }),
+          ['tenders'],
+          {
+            title: 'Viewer Unauthorized Tender',
+            issuer_type: 'UN_NGO',
+            sector: 'FSAC',
+            origin: 'Aden',
+            destination: "Sana'a",
+            estimated_budget_usd: 15000,
+          }
+        );
+        assert.equal(resViewerTender.status, 403, 'VIEWER must receive 403 when attempting to create a tender');
+
+        // VIEWER cannot create a procurement PR -> 403
+        const resViewerPr = await handleProcurementPost(
+          new NextRequest('https://unicef.trucker-ye.online/api/v2/procurement/requisitions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${viewerTok}`,
+            },
+            body: JSON.stringify({
+              title: 'Viewer Unauthorized PR',
+              origin: 'Salalah',
+              destination: 'Aden',
+            }),
+          }),
+          ['procurement', 'requisitions'],
+          { title: 'Viewer Unauthorized PR', origin: 'Salalah', destination: 'Aden' }
+        );
+        assert.equal(resViewerPr.status, 403, 'VIEWER must receive 403 when attempting to create a PR');
+
+        // MAKER can create a PR (201), but CANNOT approve it (403 Maker-Checker SoD)
+        const resMakerPr = await handleProcurementPost(
+          new NextRequest('https://unicef.trucker-ye.online/api/v2/procurement/requisitions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${makerTok}`,
+            },
+            body: JSON.stringify({
+              title: 'Maker Relief PR',
+              category: 'HUMANITARIAN_RELIEF',
+              origin: 'Salalah',
+              destination: 'Aden',
+            }),
+          }),
+          ['procurement', 'requisitions'],
+          {
+            title: 'Maker Relief PR',
+            category: 'HUMANITARIAN_RELIEF',
+            origin: 'Salalah',
+            destination: 'Aden',
+          }
+        );
+        assert.equal(resMakerPr.status, 201, 'MAKER must be able to draft/submit a PR');
+        const createdPrJson = (await resMakerPr.json()) as { requisition: { id: string } };
+        const resMakerApprove = await handleProcurementPost(
+          new NextRequest(
+            `https://unicef.trucker-ye.online/api/v2/procurement/requisitions/${createdPrJson.requisition.id}/approve`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${makerTok}`,
+              },
+              body: JSON.stringify({ approval_stage: 'APPROVED' }),
+            }
+          ),
+          ['procurement', 'requisitions', createdPrJson.requisition.id, 'approve'],
+          { approval_stage: 'APPROVED' }
+        );
+        assert.equal(resMakerApprove.status, 403, 'MAKER must receive 403 when attempting to self-approve a PR');
+        store.procurementRequisitions = store.procurementRequisitions.filter(
+          (r) => r.id !== createdPrJson.requisition.id
+        );
+
+        // UN_NGO_HUMANITARIAN attempting truck registration must be blocked with HTTP 403 BEFORE 402 Fleet Pro quota check
+        const apiV2RouteSrc = fs.readFileSync(
+          path.resolve(__dirname, '../../app/api/v2/[...path]/route.ts'),
+          'utf-8'
+        );
+        assert.ok(
+          apiV2RouteSrc.includes('TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN') &&
+            apiV2RouteSrc.includes('if (!fleetAccess.canMutateFleet)'),
+          'API v2 route must guard fleet truck registration with 403 TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN'
+        );
+        const idx403Guard = apiV2RouteSrc.indexOf('TENANT_TYPE_OR_ROLE_FLEET_FORBIDDEN');
+        const idx402Quota = apiV2RouteSrc.indexOf('FREE_PLAN_TRUCK_LIMIT_REACHED');
+        assert.ok(
+          idx403Guard > 0 && idx402Quota > idx403Guard,
+          'Non-fleet 403 guard must execute before 402 FREE_PLAN_TRUCK_LIMIT_REACHED check in API v2 route'
+        );
+      } finally {
+        store.users = store.users.filter((u) => u.id !== ngoViewerUser.id && u.id !== ngoMakerUser.id);
+      }
+
+
+
+      // =========================================================================
+      // 14. Dynamic Quantity Slots & Extensible Unit Catalog (+ OTHER / أخرى)
+      // =========================================================================
+      const requiredUnitCodes = [
+        '20FT_GP', '40FT_HC', '40FT_REEFER', 'FEU', 'TEU', 'ISO_TANK',
+        'FLATBED', 'REEFER_TRUCK', 'CURTAINSIDER', 'LOWBED', 'BOX_TRUCK', 'TANKER',
+        'ULD', 'AWB_KG',
+        'CBM', 'MT', 'KG', 'PALLETS', 'CARTONS', 'CHARTER_LOT',
+        'OTHER',
+      ];
+      for (const code of requiredUnitCodes) {
+        assert.ok(
+          PHASE12_QUANTITY_UNIT_CATALOG.some((u) => u.code === code),
+          `PHASE12_QUANTITY_UNIT_CATALOG must include unit code ${code}`
+        );
+      }
+
+      // Tenant-type & modality unit filtering (3PL & Super Admin get full access; OTHER always present)
+      const seaUnits = getQuantityUnitsForTenant({ tenantType: 'SEA_CARRIER_LINE' }).map((u) => u.code);
+      assert.ok(seaUnits.includes('FEU') && seaUnits.includes('40FT_REEFER') && seaUnits.includes('CBM') && seaUnits.includes('OTHER'));
+      assert.ok(!seaUnits.includes('FLATBED') && !seaUnits.includes('ULD'));
+
+      const airUnits = getQuantityUnitsForTenant({ tenantType: 'AIR_CARRIER_CARGO' }).map((u) => u.code);
+      assert.ok(airUnits.includes('ULD') && airUnits.includes('AWB_KG') && airUnits.includes('CBM') && airUnits.includes('OTHER'));
+      assert.ok(!airUnits.includes('FEU') && !airUnits.includes('FLATBED'));
+
+      const fleetUnits = getQuantityUnitsForTenant({ tenantType: 'CARRIER_FLEET' }).map((u) => u.code);
+      assert.ok(fleetUnits.includes('FLATBED') && fleetUnits.includes('REEFER_TRUCK') && fleetUnits.includes('OTHER'));
+      assert.ok(!fleetUnits.includes('FEU') && !fleetUnits.includes('ULD'));
+
+      const full3plUnits = getQuantityUnitsForTenant({ tenantType: 'FREIGHT_FORWARDER_3PL' }).map((u) => u.code);
+      assert.equal(full3plUnits.length, PHASE12_QUANTITY_UNIT_CATALOG.length, '3PL must have full unit catalog access');
+      const fullAdminUnits = getQuantityUnitsForTenant({ tenantType: 'PLATFORM_SUPER_ADMIN' }).map((u) => u.code);
+      assert.equal(fullAdminUnits.length, PHASE12_QUANTITY_UNIT_CATALOG.length, 'Super Admin must have full unit catalog access');
+
+      // 49.2 CBM/FEU locked conversion & OTHER custom unit label derivation
+      const derivedContainerSlots = deriveLegacyMetricsFromQuantitySlots([
+        { unit_code: '40FT_REEFER', quantity: 2 },
+        { unit_code: 'MT', quantity: 36.5 },
+        { unit_code: 'OTHER', custom_unit_label: 'Vaccine Cold Box', quantity: 14 },
+      ]);
+      assert.equal(derivedContainerSlots.feu_equivalent, 2);
+      assert.equal(derivedContainerSlots.volume_cbm, 98.4);
+      assert.equal(derivedContainerSlots.volume_m3, 98.4);
+      assert.equal(derivedContainerSlots.weight_mt, 36.5);
+      assert.ok(derivedContainerSlots.summary_en.includes('14 Vaccine Cold Box'));
+
+      const derivedCbmOnly = deriveLegacyMetricsFromQuantitySlots([{ unit_code: 'CBM', quantity: 98.4 }]);
+      assert.equal(derivedCbmOnly.feu_equivalent, 2, '98.4 CBM must convert to 2.00 FEU at 49.2 CBM/FEU');
+
+      const ngoDefaults = getDefaultQuantitySlotsForTenant('UN_NGO_HUMANITARIAN');
+      assert.ok(ngoDefaults.some((s) => s.unit_code === 'FEU') && ngoDefaults.some((s) => s.unit_code === 'CBM'));
+
+      // API persistence: POST /v2/procurement/requisitions persists quantity_slots & derives legacy volume_cbm
+      const resQtyPr = await handleProcurementPost(
+        new NextRequest('https://unicef.trucker-ye.online/api/v2/procurement/requisitions', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${ngoToken}`,
+          },
+          body: JSON.stringify({
+            title: 'Dynamic Unit Slots Charter PR',
+            category: 'HUMANITARIAN_RELIEF',
+            origin: 'Port of Salalah',
+            destination: 'Port of Aden',
+            quantity_slots: [
+              { unit_code: '40FT_REEFER', quantity: 2 },
+              { unit_code: 'MT', quantity: 40 },
+              { unit_code: 'OTHER', custom_unit_label: 'Cold Box', quantity: 12 },
+            ],
+          }),
+        }),
+        ['procurement', 'requisitions'],
+        {
+          title: 'Dynamic Unit Slots Charter PR',
+          category: 'HUMANITARIAN_RELIEF',
+          origin: 'Port of Salalah',
+          destination: 'Port of Aden',
+          quantity_slots: [
+            { unit_code: '40FT_REEFER', quantity: 2 },
+            { unit_code: 'MT', quantity: 40 },
+            { unit_code: 'OTHER', custom_unit_label: 'Cold Box', quantity: 12 },
+          ],
+        }
+      );
+      assert.equal(resQtyPr.status, 201);
+      const qtyPrJson = (await resQtyPr.json()) as {
+        requisition: { id: string; volume_cbm: number; weight_mt: number; quantity_slots?: Array<{ unit_code: string; custom_unit_label?: string; quantity: number }> };
+      };
+      assert.equal(qtyPrJson.requisition.volume_cbm, 98.4);
+      assert.equal(qtyPrJson.requisition.weight_mt, 40);
+      assert.equal(qtyPrJson.requisition.quantity_slots?.length, 3);
+      assert.equal(qtyPrJson.requisition.quantity_slots?.[2]?.custom_unit_label, 'Cold Box');
+      store.procurementRequisitions = store.procurementRequisitions.filter((r) => r.id !== qtyPrJson.requisition.id);
+
+      // Static UI assertions for DynamicQuantitySlotsField & cross-form adoption (zero bg-white, zero fixed 3-box grid)
+      const dynSlotsSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/DynamicQuantitySlotsField.tsx'),
+        'utf-8'
+      );
+      const ngoConsoleSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/NgoHumanitarianConsole.tsx'),
+        'utf-8'
+      );
+      assert.ok(!dynSlotsSrc.includes('bg-white'), 'DynamicQuantitySlotsField must preserve obsidian/amber surface');
+      assert.ok(
+        dynSlotsSrc.includes('ObsidianSelect') &&
+          dynSlotsSrc.includes('custom_unit_label') &&
+          dynSlotsSrc.includes('49.2') || dynSlotsSrc.includes('cbmPerFeuRatio'),
+        'DynamicQuantitySlotsField must use ObsidianSelect, custom_unit_label, and CBM/FEU ratio'
+      );
+      assert.ok(
+        !procurementSrc.includes("t('Pallets', 'طبليات')") &&
+          !procurementSrc.includes("t('Weight (MT)', 'الوزن (طن)')") &&
+          !procurementSrc.includes("t('Volume (CBM)', 'الحجم (م³)')"),
+        'ProcurementSupplyChainConsole must replace fixed 3-box Pallets/Weight/Volume inputs with DynamicQuantitySlotsField'
+      );
+      for (const [fname, fsrc] of [
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['ShipperOperationsConsole.tsx', shipperSrc],
+        ['NgoHumanitarianConsole.tsx', ngoConsoleSrc],
+        ['TendersPortalConsole.tsx', tendersSrc],
+        ['MultimodalUngmControlPanel.tsx', multimodalSrc],
+      ]) {
+        assert.ok(
+          fsrc.includes('DynamicQuantitySlotsField'),
+          `${fname} must render DynamicQuantitySlotsField`
+        );
+      }
+
+      // =========================================================================
+      // 15. Tenant- & Persona-Aware Login, Auth & Cross-Form Placeholders
+      // =========================================================================
+      const ngoLoginAr = resolveFieldPlaceholders('UN_NGO_HUMANITARIAN', 'ISSUER_NGO', true, 'unicef');
+      assert.equal(ngoLoginAr.email, 'logistics@unicef.org');
+      assert.equal(ngoLoginAr.authIdentifier, 'logistics@unicef.org');
+      assert.equal(ngoLoginAr.showDualLoginTabs, false, 'UN_NGO_HUMANITARIAN login must hide dual Shipper vs Carrier tabs');
+      assert.equal(ngoLoginAr.trackingPrefix, 'COTO-');
+      assert.ok(!ngoLoginAr.loginScopeLabel.includes('شاحن / تاجر'));
+      assert.ok(!ngoLoginAr.trackingHelperText.includes('لوحة الشاحنة'));
+
+      const ngoDefaultEn = resolveFieldPlaceholders('UN_NGO_HUMANITARIAN', 'ISSUER_NGO', false);
+      assert.equal(ngoDefaultEn.email, 'logistics@agency.org');
+
+      const shipperLoginEn = resolveFieldPlaceholders('SHIPPER_COMMERCIAL', 'ISSUER_COMMERCIAL', false);
+      assert.equal(shipperLoginEn.email, 'supply@enterprise.com');
+      assert.equal(shipperLoginEn.showDualLoginTabs, false, 'SHIPPER_COMMERCIAL login must hide dual Shipper vs Carrier tabs');
+      assert.equal(shipperLoginEn.trackingPrefix, 'TRK-COMM-');
+      assert.ok(!shipperLoginEn.email.includes('name@company.ye'));
+
+      for (const tt of CANONICAL_TENANT_TYPES) {
+        const phEn = resolveFieldPlaceholders(tt, undefined, false);
+        const phAr = resolveFieldPlaceholders(tt, undefined, true);
+        assert.ok(phEn.email.includes('@') && !phEn.email.includes('name@company.ye'), `${tt} must not use hardcoded name@company.ye`);
+        assert.ok(phEn.trackingPrefix.length >= 3 && phEn.trackingRef.length >= 6, `${tt} must define role-specific tracking prefix/ref`);
+        assert.ok(phAr.loginScopeLabel.length > 0 && phEn.kybDocNumber.length > 0);
+        if (tt === 'FREIGHT_FORWARDER_3PL' || tt === 'PLATFORM_SUPER_ADMIN') {
+          assert.equal(phEn.showDualLoginTabs, true, `${tt} may show dual role tabs`);
+        } else {
+          assert.equal(phEn.showDualLoginTabs, false, `Single-type tenant ${tt} must not show dual Shipper/Carrier tabs`);
+        }
+      }
+
+      const loginViewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/PortalLoginView.tsx'),
+        'utf-8'
+      );
+      const forgotViewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ForgotPasswordFlow.tsx'),
+        'utf-8'
+      );
+      const regWizardSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/RegistrationWizard.tsx'),
+        'utf-8'
+      );
+      const kybPanelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TenantKybVerificationPanel.tsx'),
+        'utf-8'
+      );
+      assert.ok(!loginViewSrc.includes('name@company.ye'), 'PortalLoginView must not hardcode name@company.ye');
+      assert.ok(loginViewSrc.includes('resolveFieldPlaceholders') && loginViewSrc.includes('showDualRoleTabs'));
+      for (const [fname, fsrc] of [
+        ['PortalLoginView.tsx', loginViewSrc],
+        ['ForgotPasswordFlow.tsx', forgotViewSrc],
+        ['RegistrationWizard.tsx', regWizardSrc],
+        ['TenantKybVerificationPanel.tsx', kybPanelSrc],
+        ['ProcurementSupplyChainConsole.tsx', procurementSrc],
+        ['TendersPortalConsole.tsx', tendersSrc],
+        ['ManifestAndRateCardBuilder.tsx', builderSrc],
+        ['TenantOperationsWorkspace.tsx', workspaceSrc],
+      ]) {
+        assert.ok(fsrc.includes('resolveFieldPlaceholders'), `${fname} must use centralized resolveFieldPlaceholders helper`);
+        assert.ok(!fsrc.includes('bg-white'), `${fname} must preserve obsidian/amber surface (zero bg-white)`);
+      }
+
+      // =========================================================================
+      // 16. Public Air/Sea/Land/Multimodal Calculator & Full HubSearchCombobox Sweep
+      // =========================================================================
+      const estimatorSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/CorridorRateEstimator.tsx'),
+        'utf-8'
+      );
+      const platformHomeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/PlatformHomeView.tsx'),
+        'utf-8'
+      );
+      const shipperAdminSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ShipperAdminConsole.tsx'),
+        'utf-8'
+      );
+      const marketBoardSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/MarketplaceBoard.tsx'),
+        'utf-8'
+      );
+      const carrierConsoleSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/CarrierOperationsConsole.tsx'),
+        'utf-8'
+      );
+      const searchPageSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../app/search/page.tsx'),
+        'utf-8'
+      );
+
+      for (const marker of [
+        'بري / شاحنات',
+        'بحري / حاويات وتأجير',
+        'جوي / شحن وULD',
+        'متعدد الوسائط',
+        'GlobalPortCombobox',
+        'DynamicQuantitySlotsField',
+        'ObsidianSelect',
+        'Incoterms',
+        '49.2',
+        '1010',
+        'showFleetProUpsell',
+      ]) {
+        assert.ok(estimatorSrc.includes(marker), `CorridorRateEstimator must include ${marker}`);
+      }
+      assert.ok(!estimatorSrc.includes('<select'), 'CorridorRateEstimator must use ObsidianSelect instead of native <select>');
+      assert.ok(!estimatorSrc.includes('bg-white'), 'CorridorRateEstimator must have zero bg-white');
+      assert.ok(!estimatorSrc.includes('110 محور'), 'CorridorRateEstimator must replace legacy 110 محور copy');
+      assert.ok(!platformHomeSrc.includes('bg-white'), 'PlatformHomeView must have zero bg-white');
+      assert.ok(!platformHomeSrc.includes('110 محوراً'), 'PlatformHomeView must replace legacy 110 محوراً copy');
+
+      for (const [fname, fsrc] of [
+        ['CorridorRateEstimator.tsx', estimatorSrc],
+        ['ShipperAdminConsole.tsx', shipperAdminSrc],
+        ['MarketplaceBoard.tsx', marketBoardSrc],
+        ['CarrierOperationsConsole.tsx', carrierConsoleSrc],
+        ['app/search/page.tsx', searchPageSrc],
+      ]) {
+        assert.ok(!fsrc.includes('<HubSearchCombobox'), `${fname} must use GlobalPortCombobox instead of legacy HubSearchCombobox`);
+      }
+
+      // =========================================================================
+      // 17. Production Scrub Regression Checks (Zero Hardcoded Demo Orgs / Refs)
+      // =========================================================================
+      const scrubLoginViewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/PortalLoginView.tsx'),
+        'utf-8'
+      );
+      const forTruckersSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ForTruckersLanding.tsx'),
+        'utf-8'
+      );
+      const liveOpSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/LiveOperationControlView.tsx'),
+        'utf-8'
+      );
+      const mockStoreSrc = fs.readFileSync(
+        path.resolve(__dirname, '../mockStore.ts'),
+        'utf-8'
+      );
+      for (const [fname, fsrc] of [
+        ['PortalLoginView.tsx', scrubLoginViewSrc],
+        ['ForTruckersLanding.tsx', forTruckersSrc],
+        ['LiveOperationControlView.tsx', liveOpSrc],
+        ['ShipperAdminConsole.tsx', shipperAdminSrc],
+      ]) {
+        for (const banned of [
+          'al-saeed-overland',
+          'yemen-grain-traders',
+          'hadramout-exports',
+          'TRK-YE-2026-1001',
+          'TRK-GCC-2026-1002',
+        ]) {
+          assert.ok(!fsrc.includes(banned), `${fname} must not contain demo token "${banned}"`);
+        }
+      }
+      assert.ok(
+        !scrubLoginViewSrc.includes('bg-white') && !/UNGM|UNMG/i.test(scrubLoginViewSrc),
+        'PortalLoginView must preserve obsidian/amber (zero bg-white) and zero UNGM/UNMG'
+      );
+      assert.ok(
+        mockStoreSrc.includes("if (process.env.NODE_ENV === 'production') {\n    return false;\n  }"),
+        'mockStore.isDemoMockDataEnabled() must default to false in production'
+      );
+
+      // =========================================================================
+      // 18. Responsive Layout, Per-Tenant Billing/Finance Matrix & 403 Guards
+      // =========================================================================
+      assert.equal(
+        Object.keys(TENANT_BILLING_FINANCE_MATRIX).length,
+        10,
+        'TENANT_BILLING_FINANCE_MATRIX must cover all 10 canonical tenant types'
+      );
+      for (const tt of CANONICAL_TENANT_TYPES) {
+        const bf = TENANT_BILLING_FINANCE_MATRIX[tt];
+        assert.equal(bf.escrowTrustGlAccount, '1010', `${tt} must segregate escrow in GL 1010`);
+        assert.equal(bf.operatingCashGlAccount, '1000', `${tt} must keep operating cash in GL 1000`);
+        assert.equal(bf.strictEscrowSegregation, true);
+        assert.ok(bf.allowedSubscriptionCategories.length >= 1, `${tt} must define allowed billing categories`);
+        assert.ok(bf.allowedAccountingActions.length >= 2, `${tt} must define allowed accounting actions`);
+      }
+
+      // UN_NGO_HUMANITARIAN strict 0% humanitarian fee lock & zero Fleet Pro paywall
+      const ngoBilling = resolveTenantBillingFinanceProfile('UN_NGO_HUMANITARIAN', 'NGO_ADMIN', 'NGO');
+      assert.equal(ngoBilling.platformFeeBps, 0);
+      assert.equal(ngoBilling.humanitarianZeroFeeLocked, true);
+      assert.equal(ngoBilling.showsFleetProPaywall, false);
+      assert.equal(isSubscriptionCategoryAllowedForTenant('CARRIER_FLEET', 'UN_NGO_HUMANITARIAN'), false);
+      assert.equal(isSubscriptionCategoryAllowedForTenant('NGO_HUMANITARIAN', 'UN_NGO_HUMANITARIAN'), true);
+      assert.equal(isAccountingActionAllowedForTenant('FUEL_ADVANCE', 'UN_NGO_HUMANITARIAN'), false);
+      assert.equal(isAccountingActionAllowedForTenant('QUICKPAY_PAYOUT', 'UN_NGO_HUMANITARIAN'), false);
+      assert.equal(isAccountingActionAllowedForTenant('ESCROW_HOLD', 'UN_NGO_HUMANITARIAN'), true);
+
+      // Role-class gating: VIEWER cannot manage billing or post accounting/payments
+      const ngoViewerBilling = resolveTenantBillingFinanceProfile('UN_NGO_HUMANITARIAN', 'VIEWER', 'VIEWER');
+      assert.equal(ngoViewerBilling.roleClass, 'VIEWER');
+      assert.equal(ngoViewerBilling.canManageBillingSubscription, false);
+      assert.equal(ngoViewerBilling.canPostAccountingActions, false);
+      assert.equal(ngoViewerBilling.canRecordOrRefundPayments, false);
+
+      // Live API 403 checks: NGO attempting Fleet Pro checkout -> 403 BILLING_TIER_TENANT_MISMATCH
+      const resNgoFleetSub = await handlePlatformJsonPost(
+        new NextRequest('https://unicef.trucker-ye.online/api/v2/platform/subscription/checkout', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${ngoToken}` },
+        }),
+        ['platform', 'subscription', 'checkout'],
+        { tierId: 'tier-carrier-pro', billingCycle: 'MONTHLY' }
+      );
+      assert.strictEqual(resNgoFleetSub.status, 403, 'UN_NGO_HUMANITARIAN must get 403 on CARRIER_FLEET subscription checkout');
+
+      // Live API 403 checks: NGO attempting carrier FUEL_ADVANCE accounting action -> 403
+      const resNgoFuel = await handleAccountingPost(
+        new NextRequest('https://unicef.trucker-ye.online/api/v2/accounting/actions', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${ngoToken}` },
+        }),
+        ['accounting', 'actions'],
+        { action_type: 'FUEL_ADVANCE', shipment_ref: 'TRK-NGO-1', gross_amount_cents: 100000 }
+      );
+      assert.strictEqual(resNgoFuel.status, 403, 'UN_NGO_HUMANITARIAN must get 403 on FUEL_ADVANCE accounting action');
+
+      // Responsive drawer & KYB collision invariants + zero bg-white sweep
+      const auditSidebarSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/HoverHierarchySidebar.tsx'),
+        'utf-8'
+      );
+      const auditKybPanelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TenantKybVerificationPanel.tsx'),
+        'utf-8'
+      );
+      const auditConciergeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TruckerAiConciergeWidget.tsx'),
+        'utf-8'
+      );
+      const auditWebhooksSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/WorkspaceWebhooksDomainsPanel.tsx'),
+        'utf-8'
+      );
+      const auditProfileDrawerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/UserProfileDrawer.tsx'),
+        'utf-8'
+      );
+      assert.ok(
+        auditSidebarSrc.includes('(min-width: 1440px)') && auditSidebarSrc.includes('onPinnedChange'),
+        'HoverHierarchySidebar must overlay/auto-unpin below 1440px and notify parent when pinned'
+      );
+      assert.ok(
+        workspaceSrc.includes('min-[1440px]:ps-[18.5rem]') && workspaceSrc.includes('overflow-x-hidden'),
+        'TenantOperationsWorkspace must shift cleanly on >=1440px pin and prevent horizontal overflow'
+      );
+      assert.ok(
+        auditKybPanelSrc.includes('ObsidianSelect') && auditKybPanelSrc.includes('allowOther'),
+        'TenantKybVerificationPanel must use ObsidianSelect with OTHER custom document type'
+      );
+      for (const [fname, fsrc] of [
+        ['TruckerAiConciergeWidget.tsx', auditConciergeSrc],
+        ['WorkspaceWebhooksDomainsPanel.tsx', auditWebhooksSrc],
+        ['UserProfileDrawer.tsx', auditProfileDrawerSrc],
+        ['HoverHierarchySidebar.tsx', auditSidebarSrc],
+        ['TenantKybVerificationPanel.tsx', auditKybPanelSrc],
+      ]) {
+        assert.ok(!/(?<![\w-])bg-white(?![\w-/])/.test(fsrc), `${fname} must have zero bg-white`);
+      }
+
     } finally {
       store.users = store.users.filter((u) => u.id !== carrierUser.id && u.id !== whUser.id);
     }

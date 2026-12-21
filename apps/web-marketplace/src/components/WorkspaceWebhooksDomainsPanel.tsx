@@ -312,7 +312,7 @@ export function WorkspaceWebhooksDomainsPanel() {
 
   return (
     <div dir={isAr ? 'rtl' : 'ltr'} className="max-w-5xl mx-auto px-4 py-8 space-y-5 text-xs">
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 flex flex-wrap items-center justify-between gap-3">
+      <div className="rounded-2xl border border-amber-500/30 bg-slate-950 text-slate-100 p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <Webhook className="w-5 h-5 text-amber-500" />
@@ -365,7 +365,7 @@ export function WorkspaceWebhooksDomainsPanel() {
                 <button type="button" onClick={() => setOneTimeSecret(null)}><X className="w-4 h-4" /></button>
               </div>
               <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 rounded-xl bg-white dark:bg-slate-900 font-mono text-[11px] break-all">{oneTimeSecret.secret}</code>
+                <code className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-slate-100 font-mono text-[11px] break-all">{oneTimeSecret.secret}</code>
                 <button type="button" onClick={() => copyText('sec', oneTimeSecret.secret)} className="px-3 py-2 rounded-xl bg-emerald-700 text-white font-bold inline-flex items-center gap-1">
                   {copiedKey === 'sec' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   <span>{copiedKey === 'sec' ? t('Copied', 'تم') : t('Copy', 'نسخ')}</span>
@@ -376,7 +376,7 @@ export function WorkspaceWebhooksDomainsPanel() {
 
           {tab === 'webhooks' && (
             <div className="space-y-4">
-              <form onSubmit={handleSaveWebhook} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+              <form onSubmit={handleSaveWebhook} className="grid grid-cols-1 md:grid-cols-12 gap-3 p-4 rounded-2xl border border-amber-500/25 bg-slate-950 text-slate-100">
                 <div className="md:col-span-4">
                   <label className="block font-bold mb-1">{t('Name', 'الاسم')}</label>
                   <input type="text" dir="auto" required value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent" />
@@ -413,7 +413,7 @@ export function WorkspaceWebhooksDomainsPanel() {
 
               <div className="space-y-2.5">
                 {webhooks.map((wh) => (
-                  <div key={wh.id} className="p-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2">
+                  <div key={wh.id} className="p-4 rounded-2xl border border-slate-800 bg-slate-950 text-slate-100 space-y-2">
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div>
                         <div className="font-bold text-sm">{wh.name}</div>
@@ -432,7 +432,7 @@ export function WorkspaceWebhooksDomainsPanel() {
               </div>
 
               {deliveries.length > 0 && (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-2">
+                <div className="rounded-2xl border border-slate-800 bg-slate-950 text-slate-100 p-4 space-y-2">
                   <div className="font-bold flex items-center gap-1.5"><Clock className="w-4 h-4 text-amber-500" /><span>{t('Recent Deliveries', 'آخر التسليمات')}</span></div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-[11px]">
@@ -459,7 +459,7 @@ export function WorkspaceWebhooksDomainsPanel() {
           )}
 
           {tab === 'domains' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4">
+            <div className="rounded-2xl border border-amber-500/25 bg-slate-950 text-slate-100 p-5 space-y-4">
               {subdomain && (
                 <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
                   <span className="text-slate-500">{t('Protected Default Subdomain:', 'النطاق الفرعي المحمي:')}</span>{' '}
@@ -512,7 +512,7 @@ export function WorkspaceWebhooksDomainsPanel() {
           )}
 
           {tab === 'audit' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 overflow-x-auto">
+            <div className="rounded-2xl border border-slate-800 bg-slate-950 text-slate-100 p-4 overflow-x-auto">
               <table className="w-full text-[11px]">
                 <tbody>
                   {auditLogs.map((l) => (
@@ -532,7 +532,7 @@ export function WorkspaceWebhooksDomainsPanel() {
 
       {rotateConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl bg-slate-950 text-slate-100 border border-amber-500/30 p-5 space-y-4 shadow-2xl">
             <div className="flex items-center gap-2 font-bold text-sm"><AlertTriangle className="w-4 h-4 text-amber-500" /><span>{t('Confirm Secret Rotation', 'تأكيد تدوير المفتاح')}</span></div>
             <p>{t(`Rotating secret for "${rotateConfirm.name}" immediately invalidates the old secret.`, `سيتم إلغاء المفتاح السابق لنقطة "${rotateConfirm.name}" فوراً.`)}</p>
             <div className="flex justify-end gap-2">
@@ -545,7 +545,7 @@ export function WorkspaceWebhooksDomainsPanel() {
 
       {unlinkConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border p-5 space-y-4 shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl bg-slate-950 text-slate-100 border border-amber-500/30 p-5 space-y-4 shadow-2xl">
             <div className="flex items-center gap-2 font-bold text-sm"><Unlink className="w-4 h-4 text-rose-500" /><span>{t('Confirm Unlink Domain', 'تأكيد فك ربط النطاق')}</span></div>
             <p>{t(`Detach "${unlinkConfirm.domain}" and fall back to your protected subdomain.`, `فك ربط "${unlinkConfirm.domain}" والعودة إلى النطاق الفرعي المحمي.`)}</p>
             <div className="flex justify-end gap-2">

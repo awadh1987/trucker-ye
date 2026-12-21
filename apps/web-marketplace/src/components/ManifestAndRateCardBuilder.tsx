@@ -20,8 +20,14 @@ import {
   PHASE12_EQUIPMENT_MATRIX,
   PRICING_BASIS_LABELS,
   PRICING_LINE_CATEGORY_LABELS,
+  RATE_CARD_TEMPLATE_GROUP_LABELS,
+  VIEWER_PERSONA_PROFILES,
   calculateManifestAndRateCardSummary,
+  getRateCardTemplatesForTenant,
   getTenantCapabilityProfile,
+  resolveFieldPlaceholders,
+  resolveViewerPersona,
+  resolveWorkspaceActionCapabilities,
   type CargoManifestLine,
   type CharterTermsConfig,
   type EquipmentUnitAllocation,
@@ -31,11 +37,16 @@ import {
   type PricingBasisMode,
   type PricingLineCategory,
   type PricingRateLine,
+  type TransportModalityCode,
 } from '@trucker-os/shared-contracts';
+
+import { ObsidianSelect } from './ObsidianSelect';
+import { useTrucker } from '../context/TruckerContext';
 
 export interface ManifestAndRateCardBuilderProps {
   locale: LocaleCode;
   tenantType?: string;
+  activeMode?: TransportModalityCode;
   isUnNgoZeroFee?: boolean;
   equipmentUnits: EquipmentUnitAllocation[];
   onEquipmentUnitsChange: (units: EquipmentUnitAllocation[]) => void;
@@ -47,6 +58,7 @@ export interface ManifestAndRateCardBuilderProps {
   onCharterTermsChange?: (next: CharterTermsConfig) => void;
   section?: 'ALL' | 'CARGO_MANIFEST' | 'RATE_CARD';
   showStickyCalculator?: boolean;
+  readOnly?: boolean;
 }
 
 const PRICING_CATEGORIES = Object.keys(PRICING_LINE_CATEGORY_LABELS) as PricingLineCategory[];
@@ -67,6 +79,7 @@ const DEFAULT_CHARTER_TERMS: CharterTermsConfig = {
 export function ManifestAndRateCardBuilder({
   locale,
   tenantType,
+  activeMode,
   isUnNgoZeroFee = false,
   equipmentUnits,
   onEquipmentUnitsChange,
@@ -78,13 +91,42 @@ export function ManifestAndRateCardBuilder({
   onCharterTermsChange,
   section = 'ALL',
   showStickyCalculator = true,
+  readOnly = false,
 }: ManifestAndRateCardBuilderProps) {
+  const { user } = useTrucker();
   const isAr = locale === 'ar';
   const t = (en: string, ar: string) => (isAr ? ar : en);
 
   const capability = useMemo(
     () => getTenantCapabilityProfile(tenantType || (isUnNgoZeroFee ? 'UN_NGO_HUMANITARIAN' : 'FREIGHT_FORWARDER_3PL')),
     [tenantType, isUnNgoZeroFee]
+  );
+  const viewerPersona = useMemo(
+    () => resolveViewerPersona(capability.canonicalType),
+    [capability.canonicalType]
+  );
+  const userAccess = useMemo(
+    () => resolveWorkspaceActionCapabilities(capability.canonicalType, user?.role, user?.active_role),
+    [capability.canonicalType, user?.role, user?.active_role]
+  );
+  const isReadOnly = readOnly || userAccess.isReadOnlyViewer;
+  const fieldPlaceholders = useMemo(
+    () => resolveFieldPlaceholders(capability.canonicalType, viewerPersona, isAr),
+    [capability.canonicalType, viewerPersona, isAr]
+  );
+  const _personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
+  const [incoterm2020, setIncoterm2020] = useState<'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP'>(
+    viewerPersona === 'ISSUER_NGO' ? 'DPU' : 'CIF'
+  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string>('');
+  const availableTemplates = useMemo(
+    () =>
+      getRateCardTemplatesForTenant({
+        tenantType: capability.canonicalType,
+        activeMode: activeMode || null,
+        isUnNgoZeroFee,
+      }),
+    [capability.canonicalType, activeMode, isUnNgoZeroFee]
   );
   const allowedEquipmentGroups = capability.allowedEquipmentGroups;
   const showsCharterSeaControls = capability.showsSeaVesselBlControls;
@@ -239,6 +281,7 @@ export function ManifestAndRateCardBuilder({
   };
 
   const addPricingLine = (preset?: Partial<PricingRateLine>) => {
+    if (isReadOnly) return;
     const rate = preset?.rate_usd_cents ?? 120000;
     const qty = preset?.quantity ?? 1;
     onPricingLinesChange([
@@ -256,84 +299,53 @@ export function ManifestAndRateCardBuilder({
     ]);
   };
 
-  const loadCotoTemplateRates = () => {
-    onPricingLinesChange([
-      {
-        line_no: 1,
-        description: "Freight Salalah to Sana'a (40ft Reefer)",
-        category: 'FREIGHT',
-        location: "Salalah → Sana'a",
-        equipment_type: '40ft Reefer',
-        rate_usd_cents: 485000,
-        quantity: 2,
-        total_usd_cents: 970000,
-      },
-      {
-        line_no: 2,
-        description: "Exemption Filing (Aden / Sana'a)",
-        category: 'EXEMPTION_FEE',
-        location: "Aden / Sana'a",
-        rate_usd_cents: 35000,
-        quantity: 1,
-        total_usd_cents: 35000,
-      },
-      {
-        line_no: 3,
-        description: 'Direct Release Order / Provisional Clearance (Aden)',
-        category: 'RELEASE_ORDER',
-        location: 'Aden',
-        rate_usd_cents: 42000,
-        quantity: 1,
-        total_usd_cents: 42000,
-      },
-      {
-        line_no: 4,
-        description: 'Border Checkpoint Clearance (Shahen)',
-        category: 'BORDER_CLEARANCE',
-        location: 'Shahen',
-        rate_usd_cents: 28000,
-        quantity: 2,
-        total_usd_cents: 56000,
-      },
-      {
-        line_no: 5,
-        description: 'Inland Checkpoint Clearance (Afar/Dhamar)',
-        category: 'INLAND_CLEARANCE',
-        location: 'Afar/Dhamar',
-        rate_usd_cents: 19500,
-        quantity: 2,
-        total_usd_cents: 39000,
-      },
-      {
-        line_no: 6,
-        description: 'Authority / Regulatory Fees (SCAMCHA)',
-        category: 'AUTHORITY_FEE',
-        location: "Sana'a",
-        rate_usd_cents: 25000,
-        quantity: 1,
-        total_usd_cents: 25000,
-      },
-      {
-        line_no: 7,
-        description: isUnNgoZeroFee ? 'Humanitarian Volume Discount' : 'Commercial Volume Discount',
-        category: 'DISCOUNT',
-        location: 'Corridor-Wide',
-        rate_usd_cents: -17000,
-        quantity: 1,
-        total_usd_cents: -17000,
-      },
-    ]);
+  const applyReadyTemplate = (templateId: string) => {
+    if (isReadOnly) return;
+    if (templateId === 'OTHER') {
+      setSelectedTemplateId('OTHER');
+      if (pricingLines.length === 0) {
+        addPricingLine({
+          description: t('Custom Rate Line', 'بند تسعير مخصص'),
+          category: 'FREIGHT',
+          location: '',
+        });
+      }
+      return;
+    }
+    const tpl = availableTemplates.find((item) => item.id === templateId);
+    if (!tpl) return;
+    setSelectedTemplateId(tpl.id);
+    onPricingLinesChange(tpl.pricingLines.map((l) => ({ ...l })));
+    if (tpl.recommendedPricingBasis || tpl.recommendedHandoverPoint) {
+      updateCharterTerms({
+        ...(tpl.recommendedPricingBasis &&
+          (showsCharterSeaControls || tpl.recommendedPricingBasis !== 'PER_FEU_INDICATIVE')
+          ? { pricing_basis: tpl.recommendedPricingBasis }
+          : {}),
+        ...(tpl.recommendedHandoverPoint &&
+          (showsCharterSeaControls || tpl.recommendedHandoverPoint !== 'QUAYSIDE_TALLY_SIGNED')
+          ? { handover_point: tpl.recommendedHandoverPoint }
+          : {}),
+        conversion_ratio_locked: charterTerms.conversion_ratio_locked || true,
+      });
+    }
+    setImportFeedback({
+      kind: 'ok',
+      text: t(
+        `Loaded ready template: ${tpl.labelEn} (${tpl.pricingLines.length} lines · 1010 Escrow segregated).`,
+        `تم تحميل النموذج الجاهز: ${tpl.labelAr} (${tpl.pricingLines.length} بنود · عزل الضمان 1010).`
+      ),
+    });
   };
 
   return (
     <div dir={isAr ? 'rtl' : 'ltr'} className="space-y-4">
       {importFeedback && (
         <div
-          className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${
-            importFeedback.kind === 'ok'
-              ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
-              : 'border-rose-500/40 bg-rose-950/50 text-rose-300'
-          }`}
+          className={`rounded-xl border px-3.5 py-2.5 text-xs font-bold flex items-center gap-2 ${importFeedback.kind === 'ok'
+            ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-300'
+            : 'border-rose-500/40 bg-rose-950/50 text-rose-300'
+            }`}
         >
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{importFeedback.text}</span>
@@ -368,9 +380,9 @@ export function ManifestAndRateCardBuilder({
                       : allowedEquipmentGroups.length === 1 && allowedEquipmentGroups[0] === 'TRUCK'
                         ? t('Land Fleet & Truck Unit Mix', 'مصفوفة الشاحنات والمعدات البرية')
                         : t(
-                            'Multi-Unit Equipment & Container Mix (Trucks + Sea Containers + Air ULDs)',
-                            'مصفوفة المعدات والحاويات المتعددة (شاحنات + حاويات بحرية + شحن جوي ULD)'
-                          )}
+                          'Multi-Unit Equipment & Container Mix (Trucks + Sea Containers + Air ULDs)',
+                          'مصفوفة المعدات والحاويات المتعددة (شاحنات + حاويات بحرية + شحن جوي ULD)'
+                        )}
                 </span>
               </div>
               <button
@@ -389,46 +401,53 @@ export function ManifestAndRateCardBuilder({
                   key={idx}
                   className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-xs"
                 >
-                  <select
-                    value={unit.equipment_code}
-                    onChange={(e) => {
-                      const spec = PHASE12_EQUIPMENT_MATRIX.find((o) => o.code === e.target.value);
-                      onEquipmentUnitsChange(
-                        equipmentUnits.map((u, i) =>
-                          i === idx
-                            ? {
-                                ...u,
-                                equipment_code: e.target.value,
-                                group: spec?.group ?? 'TRUCK',
-                              }
-                            : u
+                  <div className="sm:col-span-6">
+                    <ObsidianSelect
+                      locale={isAr ? 'ar' : 'en'}
+                      value={unit.equipment_code}
+                      disabled={isReadOnly}
+                      allowOther
+                      customValue={unit.equipment_code === 'OTHER' ? unit.notes || '' : ''}
+                      onCustomValueChange={(customLbl) =>
+                        onEquipmentUnitsChange(
+                          equipmentUnits.map((u, i) => (i === idx ? { ...u, notes: customLbl } : u))
                         )
-                      );
-                    }}
-                    className="sm:col-span-6 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
-                  >
-                    {allowedEquipmentGroups.map((grp) => (
-                      <optgroup
-                        key={grp}
-                        label={
+                      }
+                      customPlaceholder={t('Specify custom unit / container / trailer...', 'أدخل نوع وحدة أو حاوية مخصصة...')}
+                      onChange={(nextCode) => {
+                        const spec = PHASE12_EQUIPMENT_MATRIX.find((o) => o.code === nextCode);
+                        onEquipmentUnitsChange(
+                          equipmentUnits.map((u, i) =>
+                            i === idx
+                              ? {
+                                ...u,
+                                equipment_code: nextCode,
+                                group: spec?.group ?? (allowedEquipmentGroups[0] || 'TRUCK'),
+                              }
+                              : u
+                          )
+                        );
+                      }}
+                      compact
+                      options={allowedEquipmentGroups.flatMap((grp) => {
+                        const groupLabel =
                           grp === 'TRUCK'
                             ? t('Trucks', 'الشاحنات البرية')
                             : grp === 'SEA_CONTAINER'
                               ? t('Sea Containers', 'الحاويات البحرية')
-                              : t('Air Cargo / ULDs', 'الشحن الجوي / ULD')
-                        }
-                      >
-                        {PHASE12_EQUIPMENT_MATRIX.filter((o) => o.group === grp).map((opt) => (
-                          <option key={opt.code} value={opt.code}>
-                            {isAr ? opt.labelAr : opt.labelEn}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                              : t('Air Cargo / ULDs', 'الشحن الجوي / ULD');
+                        return PHASE12_EQUIPMENT_MATRIX.filter((o) => o.group === grp).map((opt) => ({
+                          value: opt.code,
+                          label: isAr ? opt.labelAr : opt.labelEn,
+                          group: groupLabel,
+                        }));
+                      })}
+                    />
+                  </div>
                   <input
                     type="number"
                     min={1}
+                    disabled={isReadOnly}
                     value={unit.quantity}
                     onChange={(e) =>
                       onEquipmentUnitsChange(
@@ -437,11 +456,12 @@ export function ManifestAndRateCardBuilder({
                         )
                       )
                     }
-                    className="sm:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 font-mono text-xs text-slate-100"
+                    className="sm:col-span-2 rounded-lg border border-amber-500/30 bg-slate-950 px-2.5 py-2 font-mono text-xs text-slate-100"
                     dir="ltr"
                   />
                   <input
                     type="text"
+                    disabled={isReadOnly}
                     value={unit.notes || ''}
                     onChange={(e) =>
                       onEquipmentUnitsChange(
@@ -449,16 +469,18 @@ export function ManifestAndRateCardBuilder({
                       )
                     }
                     placeholder={t('Temp / Seal / Notes...', 'درجة التبريد / ملاحظات...')}
-                    className="sm:col-span-3 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
+                    className="sm:col-span-3 rounded-lg border border-amber-500/30 bg-slate-950 px-2.5 py-2 text-xs text-slate-100"
                   />
                   <div className="sm:col-span-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => onEquipmentUnitsChange(equipmentUnits.filter((_, i) => i !== idx))}
-                      className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => onEquipmentUnitsChange(equipmentUnits.filter((_, i) => i !== idx))}
+                        className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -561,6 +583,7 @@ export function ManifestAndRateCardBuilder({
                         <td className="p-1">
                           <input
                             value={line.material_description}
+                            title={line.material_description || t('Material description', 'وصف المادة')}
                             onChange={(e) =>
                               onCargoLinesChange(
                                 cargoLines.map((c, i) =>
@@ -568,8 +591,8 @@ export function ManifestAndRateCardBuilder({
                                 )
                               )
                             }
-                            placeholder={t('Nutrition RUTF / Medicine...', 'وصف المادة...')}
-                            className="w-40 rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-slate-100"
+                            placeholder={fieldPlaceholders.cargoDescription}
+                            className="w-40 truncate rounded border border-slate-700 bg-slate-900 px-1.5 py-1 text-slate-100"
                           />
                         </td>
                         <td className="p-1 space-y-1">
@@ -735,19 +758,18 @@ export function ManifestAndRateCardBuilder({
                                   cargoLines.map((c, i) =>
                                     i === idx
                                       ? {
-                                          ...c,
-                                          quarantine_flag: !c.quarantine_flag,
-                                          quarantine_reason: !c.quarantine_flag ? 'MANUAL_HOLD' : null,
-                                        }
+                                        ...c,
+                                        quarantine_flag: !c.quarantine_flag,
+                                        quarantine_reason: !c.quarantine_flag ? 'MANUAL_HOLD' : null,
+                                      }
                                       : c
                                   )
                                 )
                               }
-                              className={`rounded-md px-2 py-1 text-[10px] font-bold cursor-pointer border ${
-                                line.quarantine_flag || line.temp_excursion_flag
-                                  ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
-                                  : 'border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
-                              }`}
+                              className={`rounded-md px-2 py-1 text-[10px] font-bold cursor-pointer border ${line.quarantine_flag || line.temp_excursion_flag
+                                ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
+                                : 'border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
+                                }`}
                             >
                               {line.quarantine_flag || line.temp_excursion_flag
                                 ? line.quarantine_reason || 'QUARANTINE'
@@ -779,315 +801,350 @@ export function ManifestAndRateCardBuilder({
         <div className="space-y-4">
           {/* Charter Pricing Basis Lock (49.2 CBM/FEU for Sea/Multimodal; Air ULD/Charter for Air; hidden for Road-Only/Warehouse) */}
           {(showsCharterSeaControls || showsCharterAirControls) && (
-          <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/80 p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
-                <Lock className="h-4 w-4 text-amber-400" />
-                <span>
-                  {showsCharterSeaControls
-                    ? t(
+            <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/80 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                  <Lock className="h-4 w-4 text-amber-400" />
+                  <span>
+                    {showsCharterSeaControls
+                      ? t(
                         'Charter Pricing Basis Lock (49.2 CBM/FEU) & Incoterms 2020 Handover Liability',
                         'قفل أساس تسعير الاستئجار (49.2 م³/FEU) ونقطة تسليم Incoterms 2020'
                       )
-                    : t(
+                      : t(
                         'Air Cargo Charter Pricing Basis (ULD / Multi-Stop) & Incoterms 2020 Handover',
                         'أساس تسعير الاستئجار الجوي (ULD / متعدد المحطات) ونقطة تسليم Incoterms 2020'
                       )}
-                </span>
-              </div>
-              {showsCharterSeaControls && (
-                <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                  {charterTerms.conversion_ratio_locked
-                    ? `LOCKED ${charterTerms.cbm_per_feu_ratio} CBM/FEU`
-                    : `RATIO ${charterTerms.cbm_per_feu_ratio} CBM/FEU`}
-                </span>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-bold text-slate-300">{t('Pricing Basis', 'أساس التسعير')}</span>
-                <select
-                  value={charterTerms.pricing_basis}
-                  onChange={(e) =>
-                    updateCharterTerms({ pricing_basis: e.target.value as PricingBasisMode })
-                  }
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-amber-300 font-bold"
-                >
-                  {PRICING_BASIS_MODES.filter((pb) =>
-                    showsCharterSeaControls ? true : pb !== 'PER_FEU_INDICATIVE'
-                  ).map((pb) => (
-                    <option key={pb} value={pb}>
-                      {isAr ? PRICING_BASIS_LABELS[pb].ar : PRICING_BASIS_LABELS[pb].en}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              {showsCharterSeaControls && (
-                <label className="space-y-1">
-                  <span className="font-bold text-slate-300">
-                    {t('Locked CBM/FEU Ratio', 'معامل التحويل (CBM/FEU)')}
                   </span>
-                  <input
-                    type="number"
-                    step="0.1"
-                    min={10}
-                    max={100}
-                    value={charterTerms.cbm_per_feu_ratio}
-                    disabled={charterTerms.conversion_ratio_locked}
-                    onChange={(e) =>
-                      updateCharterTerms({
-                        cbm_per_feu_ratio: Math.max(10, Number(e.target.value) || DEFAULT_CBM_PER_FEU_RATIO),
-                      })
+                </div>
+                {showsCharterSeaControls && (
+                  <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                    {charterTerms.conversion_ratio_locked
+                      ? `LOCKED ${charterTerms.cbm_per_feu_ratio} CBM/FEU`
+                      : `RATIO ${charterTerms.cbm_per_feu_ratio} CBM/FEU`}
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Pricing Basis', 'أساس التسعير')}
+                    value={charterTerms.pricing_basis}
+                    onChange={(val) =>
+                      updateCharterTerms({ pricing_basis: val as PricingBasisMode })
                     }
-                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-60"
-                    dir="ltr"
+                    allowOther
+                    customPlaceholder={t('Specify custom pricing basis...', 'أدخل أساس تسعير مخصص...')}
+                    options={PRICING_BASIS_MODES.filter((pb) =>
+                      showsCharterSeaControls ? true : pb !== 'PER_FEU_INDICATIVE'
+                    ).map((pb) => ({
+                      value: pb,
+                      label: isAr ? PRICING_BASIS_LABELS[pb].ar : PRICING_BASIS_LABELS[pb].en,
+                    }))}
                   />
-                </label>
-              )}
+                </div>
 
-              <label className="space-y-1">
-                <span className="font-bold text-slate-300">
-                  {t('Incoterms 2020 Handover Point', 'نقطة انتقال المسؤولية (Incoterms 2020)')}
-                </span>
-                <select
-                  value={charterTerms.handover_point}
-                  onChange={(e) =>
-                    updateCharterTerms({ handover_point: e.target.value as HandoverPointType })
-                  }
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100"
-                >
-                  {HANDOVER_POINTS.filter((hp) =>
-                    showsCharterSeaControls ? true : hp !== 'QUAYSIDE_TALLY_SIGNED'
-                  ).map((hp) => (
-                    <option key={hp} value={hp}>
-                      {isAr ? HANDOVER_POINT_LABELS[hp].ar : HANDOVER_POINT_LABELS[hp].en}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Incoterms 2020', 'شروط التجارة (Incoterms 2020)')}
+                    value={incoterm2020}
+                    onChange={(val) => setIncoterm2020(val as 'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP')}
+                    allowOther
+                    customPlaceholder={t('Specify custom Incoterm...', 'أدخل شرط Incoterm مخصص...')}
+                    options={[
+                      { value: 'DPU', label: 'DPU' },
+                      { value: 'CIF', label: 'CIF' },
+                      { value: 'FOB', label: 'FOB' },
+                      { value: 'DAP', label: 'DAP' },
+                      { value: 'DDP', label: 'DDP' },
+                    ]}
+                  />
+                </div>
 
-            <div className="flex flex-wrap gap-4 text-xs text-slate-200 pt-1">
-              {showsCharterSeaControls && (
+                {showsCharterSeaControls && (
+                  <label className="space-y-1">
+                    <span className="font-bold text-slate-300">
+                      {t('Locked CBM/FEU Ratio', 'معامل التحويل (CBM/FEU)')}
+                    </span>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min={10}
+                      max={100}
+                      value={charterTerms.cbm_per_feu_ratio}
+                      disabled={charterTerms.conversion_ratio_locked}
+                      onChange={(e) =>
+                        updateCharterTerms({
+                          cbm_per_feu_ratio: Math.max(10, Number(e.target.value) || DEFAULT_CBM_PER_FEU_RATIO),
+                        })
+                      }
+                      className="w-full rounded-xl border border-amber-500/30 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-60"
+                      dir="ltr"
+                    />
+                  </label>
+                )}
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Incoterms 2020 Handover Point', 'نقطة انتقال المسؤولية (Incoterms 2020)')}
+                    value={charterTerms.handover_point}
+                    onChange={(val) =>
+                      updateCharterTerms({ handover_point: val as HandoverPointType })
+                    }
+                    allowOther
+                    customPlaceholder={t('Specify custom handover point...', 'أدخل نقطة تسليم مخصصة...')}
+                    options={HANDOVER_POINTS.filter((hp) =>
+                      showsCharterSeaControls ? true : hp !== 'QUAYSIDE_TALLY_SIGNED'
+                    ).map((hp) => ({
+                      value: hp,
+                      label: isAr ? HANDOVER_POINT_LABELS[hp].ar : HANDOVER_POINT_LABELS[hp].en,
+                    }))}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 text-xs text-slate-200 pt-1">
+                {showsCharterSeaControls && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={charterTerms.conversion_ratio_locked}
+                      onChange={(e) => updateCharterTerms({ conversion_ratio_locked: e.target.checked })}
+                    />
+                    <span className="font-bold">{t('Lock 49.2 CBM/FEU Ratio', 'قفل معامل 49.2 CBM/FEU')}</span>
+                  </label>
+                )}
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={charterTerms.conversion_ratio_locked}
-                    onChange={(e) => updateCharterTerms({ conversion_ratio_locked: e.target.checked })}
+                    checked={charterTerms.war_risk_insurance_included}
+                    onChange={(e) =>
+                      updateCharterTerms({ war_risk_insurance_included: e.target.checked })
+                    }
                   />
-                  <span className="font-bold">{t('Lock 49.2 CBM/FEU Ratio', 'قفل معامل 49.2 CBM/FEU')}</span>
+                  <span className="font-bold">{t('War-Risk Insurance Included', 'يشمل تأمين مخاطر الحرب')}</span>
                 </label>
-              )}
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={charterTerms.war_risk_insurance_included}
-                  onChange={(e) =>
-                    updateCharterTerms({ war_risk_insurance_included: e.target.checked })
-                  }
-                />
-                <span className="font-bold">{t('War-Risk Insurance Included', 'يشمل تأمين مخاطر الحرب')}</span>
-              </label>
-              {showsCharterSeaControls && (
+                {showsCharterSeaControls && (
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={charterTerms.stevedoring_shunting_included}
+                      onChange={(e) =>
+                        updateCharterTerms({ stevedoring_shunting_included: e.target.checked })
+                      }
+                    />
+                    <span className="font-bold">{t('Stevedoring & Quayside Shunting', 'يشمل التفريغ والمناولة بالرصيف')}</span>
+                  </label>
+                )}
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={charterTerms.stevedoring_shunting_included}
-                    onChange={(e) =>
-                      updateCharterTerms({ stevedoring_shunting_included: e.target.checked })
-                    }
+                    checked={charterTerms.split_award_allowed}
+                    onChange={(e) => updateCharterTerms({ split_award_allowed: e.target.checked })}
                   />
-                  <span className="font-bold">{t('Stevedoring & Quayside Shunting', 'يشمل التفريغ والمناولة بالرصيف')}</span>
+                  <span className="font-bold">{t('Split Multi-Award Allowed', 'السماح بالترسية المجزأة')}</span>
                 </label>
-              )}
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={charterTerms.split_award_allowed}
-                  onChange={(e) => updateCharterTerms({ split_award_allowed: e.target.checked })}
-                />
-                <span className="font-bold">{t('Split Multi-Award Allowed', 'السماح بالترسية المجزأة')}</span>
-              </label>
+              </div>
             </div>
-          </div>
           )}
 
-        <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/75 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
-              <Calculator className="h-4 w-4 text-amber-400" />
-              <span>
-                {t(
-                  "Multi-Line Rate Card (Freight, Aden/Sana'a Exemption, Release Order, Shahen, Afar/Dhamar, SCAMCHA)",
-                  'بطاقة الأسعار متعددة البنود (الشحن، إعفاء عدن/صنعاء، أمر الإفراج، شحن، عفار/ذمار، SCAMCHA، الخصم)'
-                )}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={rcInputRef}
-                type="file"
-                accept=".xlsx"
-                className="hidden"
-                onChange={(e) => void handleImportXlsx('RC', e.target.files?.[0] || null)}
-              />
-              <button
-                type="button"
-                disabled={importingKind === 'RC'}
-                onClick={() => rcInputRef.current?.click()}
-                className="rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-              >
-                <Upload className="h-3.5 w-3.5" />
+          <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/75 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
+                <Calculator className="h-4 w-4 text-amber-400" />
                 <span>
-                  {importingKind === 'RC'
-                    ? t('Importing Rate Card...', 'جاري الاستيراد...')
-                    : t('Import Rate Card (.xlsx)', 'استيراد قائمة أسعار (.xlsx)')}
+                  {t(
+                    "Multi-Line Rate Card (Freight, Aden/Sana'a Exemption, Release Order, Shahen, Afar/Dhamar, SCAMCHA)",
+                    'بطاقة الأسعار متعددة البنود (الشحن، إعفاء عدن/صنعاء، أمر الإفراج، شحن، عفار/ذمار، SCAMCHA، الخصم)'
+                  )}
                 </span>
-              </button>
-              <button
-                type="button"
-                onClick={loadCotoTemplateRates}
-                className="rounded-xl border border-sky-500/40 bg-sky-950/40 px-2.5 py-1.5 text-[11px] font-bold text-sky-300 hover:bg-sky-500/20 cursor-pointer"
-              >
-                {t('Salalah→Sana\'a Preset', 'نموذج صلالة←صنعاء')}
-              </button>
-              <button
-                type="button"
-                onClick={() => addPricingLine()}
-                className="rounded-xl border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>{t('Add Cost Line', 'إضافة بند')}</span>
-              </button>
-            </div>
-          </div>
-
-          {pricingLines.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/40 p-4 text-center text-xs text-slate-400">
-              {t(
-                'Upload an Excel Price List (.xlsx), click "Salalah→Sana\'a Preset", or add itemized Freight, Exemption, Checkpoint Clearance & Authority lines.',
-                'ارفع ملف قائمة الأسعار (.xlsx) أو حمّل نموذج صلالة←صنعاء أو أضف بنود الشحن والتخليص والإعفاء.'
-              )}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {pricingLines.map((pl, idx) => (
-                <div
-                  key={idx}
-                  className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-xs"
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={rcInputRef}
+                  type="file"
+                  accept=".xlsx"
+                  className="hidden"
+                  onChange={(e) => void handleImportXlsx('RC', e.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  disabled={importingKind === 'RC'}
+                  onClick={() => rcInputRef.current?.click()}
+                  className="rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
-                  <select
-                    value={pl.category}
-                    onChange={(e) => {
-                      const nextCat = e.target.value as PricingLineCategory;
-                      onPricingLinesChange(
-                        pricingLines.map((item, i) => {
-                          if (i !== idx) return item;
-                          const rate =
-                            nextCat === 'DISCOUNT' ? -Math.abs(item.rate_usd_cents) : Math.abs(item.rate_usd_cents);
-                          return {
-                            ...item,
-                            category: nextCat,
-                            rate_usd_cents: rate,
-                            total_usd_cents: Math.round(rate * item.quantity),
-                          };
-                        })
-                      );
-                    }}
-                    className="md:col-span-3 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[11px] text-amber-300 font-bold"
+                  <Upload className="h-3.5 w-3.5" />
+                  <span>
+                    {importingKind === 'RC'
+                      ? t('Importing Rate Card...', 'جاري الاستيراد...')
+                      : t('Import Rate Card (.xlsx)', 'استيراد قائمة أسعار (.xlsx)')}
+                  </span>
+                </button>
+                <div className="min-w-[205px]">
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    compact
+                    value={selectedTemplateId}
+                    onChange={(val) => applyReadyTemplate(val)}
+                    placeholder={t('Ready Template', 'نموذج جاهز')}
+                    ariaLabel={t('Ready Template', 'نموذج جاهز')}
+                    allowOther
+                    otherLabelEn="Other (Custom Template)"
+                    otherLabelAr="أخرى (نموذج مخصص)"
+                    customPlaceholder={t('Name your custom rate card template...', 'اكتب اسم النموذج المخصص...')}
+                    options={availableTemplates.map((tpl) => ({
+                      value: tpl.id,
+                      label: isAr ? tpl.labelAr : tpl.labelEn,
+                      hint: isAr ? tpl.hintAr : tpl.hintEn,
+                      group: isAr
+                        ? RATE_CARD_TEMPLATE_GROUP_LABELS[tpl.group].ar
+                        : RATE_CARD_TEMPLATE_GROUP_LABELS[tpl.group].en,
+                    }))}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => addPricingLine()}
+                  className="rounded-xl border border-amber-500/40 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t('Add Cost Line', 'إضافة بند')}</span>
+                </button>
+              </div>
+            </div>
+
+            {pricingLines.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-700 bg-slate-900/40 p-4 text-center text-xs text-slate-400">
+                {t(
+                  'Upload an Excel Price List (.xlsx), choose a "Ready Template" for your modality, or add itemized Freight, Clearance & Authority lines.',
+                  'ارفع ملف قائمة الأسعار (.xlsx) أو اختر "نموذج جاهز" حسب وسيلة النقل أو أضف بنود الشحن والتخليص يدوياً.'
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {pricingLines.map((pl, idx) => (
+                  <div
+                    key={idx}
+                    className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-xl border border-slate-800 bg-slate-900/70 p-2.5 text-xs"
                   >
-                    {allowedPricingCategories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {isAr ? PRICING_LINE_CATEGORY_LABELS[cat].ar : PRICING_LINE_CATEGORY_LABELS[cat].en}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={pl.description}
-                    onChange={(e) =>
-                      onPricingLinesChange(
-                        pricingLines.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item))
-                      )
-                    }
-                    className="md:col-span-3 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
-                  />
-                  <input
-                    value={pl.location || ''}
-                    onChange={(e) =>
-                      onPricingLinesChange(
-                        pricingLines.map((item, i) => (i === idx ? { ...item, location: e.target.value } : item))
-                      )
-                    }
-                    placeholder="Aden / Shahen / Afar"
-                    className="md:col-span-2 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-xs text-slate-300"
-                  />
-                  <input
-                    type="number"
-                    value={pl.rate_usd_cents / 100}
-                    onChange={(e) => {
-                      const rawUsd = Number(e.target.value) || 0;
-                      const rateCents = Math.round(rawUsd * 100);
-                      onPricingLinesChange(
-                        pricingLines.map((item, i) =>
-                          i === idx
-                            ? {
+                    <div className="md:col-span-3">
+                      <ObsidianSelect
+                        locale={isAr ? 'ar' : 'en'}
+                        compact
+                        value={pl.category}
+                        allowOther
+                        customPlaceholder={t('Specify custom fee category...', 'أدخل فئة رسوم مخصصة...')}
+                        onChange={(val) => {
+                          const nextCat = val as PricingLineCategory;
+                          onPricingLinesChange(
+                            pricingLines.map((item, i) => {
+                              if (i !== idx) return item;
+                              const rate =
+                                nextCat === 'DISCOUNT' ? -Math.abs(item.rate_usd_cents) : Math.abs(item.rate_usd_cents);
+                              return {
+                                ...item,
+                                category: nextCat,
+                                rate_usd_cents: rate,
+                                total_usd_cents: Math.round(rate * item.quantity),
+                              };
+                            })
+                          );
+                        }}
+                        options={allowedPricingCategories.map((cat) => ({
+                          value: cat,
+                          label: isAr ? PRICING_LINE_CATEGORY_LABELS[cat].ar : PRICING_LINE_CATEGORY_LABELS[cat].en,
+                        }))}
+                      />
+                    </div>
+                    <input
+                      value={pl.description}
+                      title={pl.description}
+                      onChange={(e) =>
+                        onPricingLinesChange(
+                          pricingLines.map((item, i) => (i === idx ? { ...item, description: e.target.value } : item))
+                        )
+                      }
+                      className="md:col-span-3 truncate rounded-lg border border-amber-500/25 bg-slate-950 px-2 py-1.5 text-xs text-slate-100"
+                    />
+                    <input
+                      value={pl.location || ''}
+                      title={pl.location || ''}
+                      onChange={(e) =>
+                        onPricingLinesChange(
+                          pricingLines.map((item, i) => (i === idx ? { ...item, location: e.target.value } : item))
+                        )
+                      }
+                      placeholder={fieldPlaceholders.rateCardLocation}
+                      className="md:col-span-2 truncate rounded-lg border border-amber-500/25 bg-slate-950 px-2 py-1.5 text-xs text-slate-300"
+                    />
+                    <input
+                      type="number"
+                      value={pl.rate_usd_cents / 100}
+                      onChange={(e) => {
+                        const rawUsd = Number(e.target.value) || 0;
+                        const rateCents = Math.round(rawUsd * 100);
+                        onPricingLinesChange(
+                          pricingLines.map((item, i) =>
+                            i === idx
+                              ? {
                                 ...item,
                                 rate_usd_cents: rateCents,
                                 total_usd_cents: Math.round(rateCents * item.quantity),
                               }
-                            : item
-                        )
-                      );
-                    }}
-                    className="md:col-span-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
-                    dir="ltr"
-                  />
-                  <input
-                    type="number"
-                    min={0.1}
-                    step="0.5"
-                    value={pl.quantity}
-                    onChange={(e) => {
-                      const qty = Math.max(0.1, Number(e.target.value) || 1);
-                      onPricingLinesChange(
-                        pricingLines.map((item, i) =>
-                          i === idx
-                            ? {
+                              : item
+                          )
+                        );
+                      }}
+                      className="md:col-span-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+                      dir="ltr"
+                    />
+                    <input
+                      type="number"
+                      min={0.1}
+                      step="0.5"
+                      value={pl.quantity}
+                      onChange={(e) => {
+                        const qty = Math.max(0.1, Number(e.target.value) || 1);
+                        onPricingLinesChange(
+                          pricingLines.map((item, i) =>
+                            i === idx
+                              ? {
                                 ...item,
                                 quantity: qty,
                                 total_usd_cents: Math.round(item.rate_usd_cents * qty),
                               }
-                            : item
-                        )
-                      );
-                    }}
-                    className="md:col-span-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
-                    dir="ltr"
-                  />
-                  <div
-                    className={`md:col-span-1 font-mono font-extrabold text-end ${
-                      pl.category === 'DISCOUNT' || pl.total_usd_cents < 0 ? 'text-rose-400' : 'text-emerald-400'
-                    }`}
-                    dir="ltr"
-                  >
-                    {fmtUsd(pl.total_usd_cents)}
-                  </div>
-                  <div className="md:col-span-1 flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => onPricingLinesChange(pricingLines.filter((_, i) => i !== idx))}
-                      className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                              : item
+                          )
+                        );
+                      }}
+                      className="md:col-span-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 font-mono text-xs text-slate-100"
+                      dir="ltr"
+                    />
+                    <div
+                      className={`md:col-span-1 font-mono font-extrabold text-end ${pl.category === 'DISCOUNT' || pl.total_usd_cents < 0 ? 'text-rose-400' : 'text-emerald-400'
+                        }`}
+                      dir="ltr"
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
+                      {fmtUsd(pl.total_usd_cents)}
+                    </div>
+                    <div className="md:col-span-1 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => onPricingLinesChange(pricingLines.filter((_, i) => i !== idx))}
+                        className="rounded-lg p-1.5 text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1113,11 +1170,22 @@ export function ManifestAndRateCardBuilder({
             <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-400">
                 {showsSledQuarantine
-                  ? t('Weight, Units & SLED Quarantine', 'الوزن والطبالي وحالة الحجر SLED')
-                  : t('Weight & Packaging Units', 'الوزن والطبالي')}
+                  ? t(
+                    `FM-Sheet (${cargoLines.length}) · Weight, Units & SLED`,
+                    `منافيست FM (${cargoLines.length}) · الوزن والطبالي وSLED`
+                  )
+                  : t(
+                    `Manifest (${cargoLines.length}) · Weight & Units`,
+                    `المنافيست (${cargoLines.length}) · الوزن والطبالي`
+                  )}
               </div>
-              <div className="font-mono font-extrabold text-sky-300 mt-0.5" dir="ltr">
+              <div
+                className="font-mono font-extrabold text-sky-300 mt-0.5 truncate"
+                title={`${summary.total_weight_kg.toLocaleString()} kg · ${summary.total_pallets} Plt · ${summary.total_cartons} CTN · ${summary.total_cbm} m³`}
+                dir="ltr"
+              >
                 {summary.total_weight_kg.toLocaleString()} kg · {summary.total_pallets} Plt
+                {summary.total_cartons > 0 ? ` · ${summary.total_cartons} CTN` : ''}
                 {showsSledQuarantine && summary.quarantined_lots_count > 0 && (
                   <span className="text-rose-400"> · {summary.quarantined_lots_count} HOLD</span>
                 )}

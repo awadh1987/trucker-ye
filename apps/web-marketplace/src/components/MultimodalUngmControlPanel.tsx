@@ -17,9 +17,15 @@ import {
 } from 'lucide-react';
 
 import {
+  VIEWER_PERSONA_PROFILES,
+  getDefaultQuantitySlotsForTenant,
   getTenantCapabilityProfile,
+  resolveViewerPersona,
+  type QuantitySlotEntry,
   type TransportModalityCode,
 } from '@trucker-os/shared-contracts';
+import { ObsidianSelect } from './ObsidianSelect';
+import { DynamicQuantitySlotsField } from './DynamicQuantitySlotsField';
 import {
   computeLandedCostCents,
   type MultimodalMode,
@@ -102,6 +108,11 @@ export function MultimodalUngmControlPanel({
     () => getTenantCapabilityProfile(tenantType),
     [tenantType]
   );
+  const viewerPersona = useMemo(
+    () => resolveViewerPersona(capability.canonicalType),
+    [capability.canonicalType]
+  );
+  const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
   const allowedModes: readonly MultimodalMode[] = useMemo(() => {
     const valid: MultimodalMode[] = capability.allowedModes.filter(
       (m): m is MultimodalMode => m === 'SEA' || m === 'AIR' || m === 'ROAD' || m === 'RAIL'
@@ -116,7 +127,12 @@ export function MultimodalUngmControlPanel({
   const initialMode: MultimodalMode = allowedModes[0];
   const [mode, setMode] = useState<MultimodalMode>(initialMode);
   const effectiveMode: MultimodalMode = allowedModes.includes(mode) ? mode : initialMode;
-  const [incoterm, setIncoterm] = useState<'CIF' | 'FOB' | 'DAP' | 'DDP'>('CIF');
+  const [multimodalQuantitySlots, setMultimodalQuantitySlots] = useState<QuantitySlotEntry[]>(() =>
+    getDefaultQuantitySlotsForTenant(capability.canonicalType, initialMode)
+  );
+  const [incoterm, setIncoterm] = useState<'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP'>(
+    viewerPersona === 'ISSUER_NGO' ? 'DPU' : 'CIF'
+  );
   const [docRef, setDocRef] = useState(MODE_META[initialMode].refPlaceholder);
   const [cargoUsd, setCargoUsd] = useState('50000');
   const [freightUsd, setFreightUsd] = useState('4200');
@@ -237,19 +253,23 @@ export function MultimodalUngmControlPanel({
             />
           </label>
 
-          <label className="space-y-1 text-xs">
-            <span className="font-bold text-slate-300">{t('Incoterm 2020', 'شرط التجارة (Incoterm)')}</span>
-            <select
+          <div>
+            <ObsidianSelect
+              locale={isAr ? 'ar' : 'en'}
+              label={t('Incoterms 2020', 'شروط التجارة (Incoterms 2020)')}
               value={incoterm}
-              onChange={(e) => setIncoterm(e.target.value as 'CIF' | 'FOB' | 'DAP' | 'DDP')}
-              className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-bold text-slate-100 focus:border-amber-500 focus:outline-none"
-            >
-              <option value="CIF">CIF</option>
-              <option value="FOB">FOB</option>
-              <option value="DAP">DAP</option>
-              <option value="DDP">DDP</option>
-            </select>
-          </label>
+              onChange={(val) => setIncoterm(val as 'DPU' | 'CIF' | 'FOB' | 'DAP' | 'DDP')}
+              allowOther
+              customPlaceholder={t('Specify custom Incoterm (e.g. EXW, FCA)...', 'أدخل شرط Incoterm مخصص (مثل EXW، FCA)...')}
+              options={[
+                { value: 'DPU', label: 'DPU (Delivered at Place Unloaded)' },
+                { value: 'CIF', label: 'CIF (Cost, Insurance & Freight)' },
+                { value: 'FOB', label: 'FOB (Free On Board)' },
+                { value: 'DAP', label: 'DAP (Delivered at Place)' },
+                { value: 'DDP', label: 'DDP (Delivered Duty Paid)' },
+              ]}
+            />
+          </div>
 
           {showsExemptionControls && (
             <label className="space-y-1 text-xs">
@@ -279,6 +299,17 @@ export function MultimodalUngmControlPanel({
             </label>
           )}
         </div>
+
+        {/* Dynamic Multimodal Quantity Slots (Containers / Trucks / Air ULD / CBM / MT / Other) */}
+        <DynamicQuantitySlotsField
+          locale={isAr ? 'ar' : 'en'}
+          tenantType={capability.canonicalType}
+          activeMode={effectiveMode}
+          slots={multimodalQuantitySlots}
+          onChange={setMultimodalQuantitySlots}
+          showEscrow1010Badge
+          compact
+        />
 
         {/* Numeric Cost Inputs */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">

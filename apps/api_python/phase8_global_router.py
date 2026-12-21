@@ -39,6 +39,10 @@ from apps.api_python.phase11_ai_copilot_router import (
     build_ai_disclosure,
     get_configured_gemini_models,
 )
+from apps.api_python.phase12_router import (
+    _enforce_tender_category_scope,
+    _resolve_actor_canonical_tenant_type,
+)
 from apps.api_python.models import (
     AiToolProvenanceLog,
     AiVoiceSession,
@@ -295,6 +299,11 @@ async def submit_sealed_tender_bid(
     tender = await session.scalar(select(TenderDbRecord).where(TenderDbRecord.id == tender_id))
     if tender is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tender not found.")
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        tender_issuer_type=tender.issuer_type,
+    )
     if not tender.is_sealed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -355,6 +364,11 @@ async def unseal_tender_bids(
             enforce_tenant_scope(actor, uuid.UUID(tender.tenant_id))
         except ValueError:
             pass
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        tender_issuer_type=tender.issuer_type,
+    )
 
     now = datetime.now(timezone.utc)
     if tender.bid_opening_at is not None:
@@ -425,6 +439,11 @@ async def create_tender_qa_broadcast(
     tender = await session.scalar(select(TenderDbRecord).where(TenderDbRecord.id == tender_id))
     if tender is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tender not found.")
+    actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    _enforce_tender_category_scope(
+        actor_canonical_type,
+        tender_issuer_type=tender.issuer_type,
+    )
 
     existing_count = (
         await session.scalar(

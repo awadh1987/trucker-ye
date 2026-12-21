@@ -47,7 +47,7 @@ import {
   type UrgencyLevel,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
-import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { EquipmentSelect } from './EquipmentSelect';
 import { GlassSelect } from './GlassSelect';
 import { MediaFrame } from './MediaFrame';
@@ -676,25 +676,41 @@ export function MarketplaceBoard() {
           </span>
         </div>
 
-        <div className="lightable-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 border border-dashed border-sky-500/35 bg-sky-500/5">
-          <div>
-            <div className="text-[11px] font-bold text-sky-400">
-              {t('Isolated Visitor Demo Showcase', 'معاينة تجريبية للزوار (معزولة)')}
+        {sampleTrucks.length > 0 || sampleShipments.length > 0 ? (
+          <div className="lightable-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 border border-dashed border-sky-500/35 bg-sky-500/5">
+            <div>
+              <div className="text-[11px] font-bold text-sky-400">
+                {t('Isolated Visitor Demo Showcase', 'معاينة تجريبية للزوار (معزولة)')}
+              </div>
+              <div className="text-xs theme-muted mt-0.5">
+                {t(
+                  `${sampleTrucks.length} sample trucks · ${sampleShipments.length} sample loads (read-only)`,
+                  `${sampleTrucks.length} شاحنات نموذجية · ${sampleShipments.length} شحنات نموذجية (للمعاينة فقط)`
+                )}
+              </div>
             </div>
-            <div className="text-xs theme-muted mt-0.5">
-              {t(
-                `${sampleTrucks.length} sample trucks · ${sampleShipments.length} sample loads (read-only)`,
-                `${sampleTrucks.length} شاحنات نموذجية · ${sampleShipments.length} شحنات نموذجية (للمعاينة فقط)`
-              )}
-            </div>
+            <a
+              href="#visitor-sample-showcase"
+              className="text-xs font-bold text-sky-400 hover:underline whitespace-nowrap"
+            >
+              {t('View Below ↓', 'عرض بالأسفل ↓')}
+            </a>
           </div>
-          <a
-            href="#visitor-sample-showcase"
-            className="text-xs font-bold text-sky-400 hover:underline whitespace-nowrap"
-          >
-            {t('View Below ↓', 'عرض بالأسفل ↓')}
-          </a>
-        </div>
+        ) : (
+          <div className="lightable-card rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3 border border-amber-500/25">
+            <div>
+              <div className="text-[11px] font-bold text-amber-400">
+                {t('Verified Organizations', 'المؤسسات الموثقة')}
+              </div>
+              <div className="text-xs theme-muted mt-0.5">
+                {t('Active production shipper, carrier & NGO portals', 'البوابات الإنتاجية النشطة للشاحنين والناقلين والمنظمات')}
+              </div>
+            </div>
+            <span className="font-mono text-2xl font-extrabold text-amber-300">
+              {organizations.length}
+            </span>
+          </div>
+        )}
       </section>
 
       {/* Tabs + View Switcher + Filter Toolbar */}
@@ -869,16 +885,13 @@ export function MarketplaceBoard() {
           </div>
 
           <div className="min-w-0 lg:col-span-4">
-            <HubSearchCombobox
+            <GlobalPortCombobox
               value={hubFilter}
               onChange={(code) => setHubFilter(code)}
               locale={locale}
-              allowEmpty
-              emptyLabelEn={`All ${MASTER_GEO_HUBS.length} Yemen & GCC Hubs`}
-              emptyLabelAr={`جميع محاور اليمن والخليج (${MASTER_GEO_HUBS.length})`}
-              countryFilter={countryFilter}
-              categoryFilter={hubCategoryFilter}
+              allowCustomFallback
               compact
+              placeholder={t('All Global Ports, Airports & Hubs', 'جميع الموانئ والمطارات والمحاور')}
             />
           </div>
 

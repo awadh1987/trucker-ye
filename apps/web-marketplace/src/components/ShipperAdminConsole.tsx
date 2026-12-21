@@ -32,7 +32,7 @@ import type {
   WarehouseHubRecord,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
-import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { EquipmentSelect } from './EquipmentSelect';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
@@ -126,7 +126,7 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
   const [laneDest, setLaneDest] = useState('YE-SAH');
   const [laneEquipment, setLaneEquipment] = useState('FLATBED_12M');
   const [laneRateUsd, setLaneRateUsd] = useState('1450');
-  const [laneCarrier, setLaneCarrier] = useState('al-saeed-overland');
+  const [laneCarrier, setLaneCarrier] = useState('');
 
   // Sub-user form
   const [subNameEn, setSubNameEn] = useState('');
@@ -604,12 +604,13 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                   placeholder={t('Code (e.g. WH-ADE-02)', 'الرمز (مثال WH-ADE-02)')}
                   className="theme-input rounded-xl px-3.5 py-2.5 text-xs font-mono"
                 />
-                <HubSearchCombobox
+                <GlobalPortCombobox
                   value={whHubCode}
                   onChange={(code) => {
                     if (code) setWhHubCode(code);
                   }}
                   locale={locale}
+                  allowCustomFallback
                   compact
                 />
                 <input
@@ -891,25 +892,25 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                 {t('Add Fixed Contract Lane Rate', 'إضافة سعر مسار تعاقدي ثابت')}
               </h2>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                <HubSearchCombobox
+                <GlobalPortCombobox
                   value={laneOrigin}
                   onChange={(code) => {
                     if (code) setLaneOrigin(code);
                   }}
                   locale={locale}
+                  allowCustomFallback
                   compact
-                  placeholderEn="Origin Hub..."
-                  placeholderAr="محور الأصل..."
+                  placeholder={t('Origin Port / Hub...', 'ميناء / محور الأصل...')}
                 />
-                <HubSearchCombobox
+                <GlobalPortCombobox
                   value={laneDest}
                   onChange={(code) => {
                     if (code) setLaneDest(code);
                   }}
                   locale={locale}
+                  allowCustomFallback
                   compact
-                  placeholderEn="Destination Hub..."
-                  placeholderAr="محور الوجهة..."
+                  placeholder={t('Destination Port / Hub...', 'ميناء / محور الوجهة...')}
                 />
                 <input
                   type="number"

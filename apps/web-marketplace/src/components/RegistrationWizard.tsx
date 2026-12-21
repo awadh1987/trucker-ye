@@ -25,7 +25,11 @@ import {
   CUSTOMS_CORRIDOR_REGIME_LABELS,
   CUSTOMS_PORTS_AND_CROSSINGS,
   TRUCK_PRICING_MODE_LABELS,
+  VIEWER_PERSONA_PROFILES,
+  getTenantCapabilityProfile,
   normalizeSlug,
+  resolveFieldPlaceholders,
+  resolveViewerPersona,
   type CurrencyCode,
   type CustomsCorridorRegime,
   type RegistrationTrack,
@@ -36,7 +40,8 @@ import {
   useFeedbackAndSafety,
   useUnsavedChangesGuard,
 } from '../context/FeedbackAndSafetyContext';
-import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
+import { ObsidianSelect } from './ObsidianSelect';
 import { EquipmentSelect } from './EquipmentSelect';
 import { PasswordStrengthMeter } from './PasswordStrengthMeter';
 
@@ -170,6 +175,12 @@ export function RegistrationWizard() {
   const [companyNameAr, setCompanyNameAr] = useState('');
   const [companyNameEn, setCompanyNameEn] = useState('');
   const [tenantSlug, setTenantSlug] = useState('');
+  const fieldPlaceholders = resolveFieldPlaceholders(
+    track,
+    resolveViewerPersona(track),
+    locale === 'ar',
+    tenantSlug
+  );
   const [slugStatus, setSlugStatus] = useState<{
     checking: boolean;
     available: boolean | null;
@@ -531,6 +542,33 @@ export function RegistrationWizard() {
         })}
       </div>
 
+      {/* Selected Track Capability & Viewer Persona Preview Strip */}
+      {(() => {
+        const selectedCap = getTenantCapabilityProfile(track);
+        const selectedPersona = resolveViewerPersona(selectedCap.canonicalType);
+        const selectedMeta = VIEWER_PERSONA_PROFILES[selectedPersona];
+        return (
+          <div className="rounded-2xl border border-amber-500/30 bg-slate-950/85 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-2 py-0.5 rounded-md bg-amber-500/20 border border-amber-500/40 font-mono text-[11px] font-extrabold text-amber-300">
+                {selectedCap.canonicalType}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 font-mono text-[11px] font-bold text-slate-300">
+                {selectedPersona}
+              </span>
+              <span className="font-bold text-slate-100">
+                {t(selectedMeta.workspaceBadgeEn, selectedMeta.workspaceBadgeAr)}
+              </span>
+            </div>
+            <span className="text-[11px] font-mono text-emerald-300 font-bold">
+              {selectedCap.platformFeePct === 0
+                ? t('0% Platform Fee · Isolated PG DB', 'عمولة 0% · قاعدة بيانات معزولة')
+                : `${selectedCap.platformFeePct}% ${t('Fee · Isolated PG DB', 'عمولة · قاعدة معزولة')}`}
+            </span>
+          </div>
+        );
+      })()}
+
       {/* 3-Step Wizard Container */}
       <div className="lightable-card rounded-3xl p-6 sm:p-8 space-y-6">
         {/* Step Indicator */}
@@ -611,7 +649,7 @@ export function RegistrationWizard() {
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="dispatch@company.ye"
+                  placeholder={fieldPlaceholders.email}
                   dir="ltr"
                   className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm"
                 />
@@ -626,7 +664,7 @@ export function RegistrationWizard() {
                   type="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="+967771234567"
+                  placeholder={fieldPlaceholders.phone}
                   dir="ltr"
                   className="theme-input w-full rounded-xl px-3.5 py-2.5 font-mono text-sm"
                 />
@@ -688,13 +726,13 @@ export function RegistrationWizard() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <HubSearchCombobox
+                  <GlobalPortCombobox
                     value={homeHub}
                     onChange={(code) => {
                       if (code) setHomeHub(code);
                     }}
                     locale={locale}
-                    label={t('Home Corridor / Primary Hub (104 Yemen & GCC Hubs)', 'مركز التشغيل الرئيسي (104 محور في اليمن والخليج)')}
+                    label={t('Home Corridor / Primary Port or Hub', 'ميناء / مركز التشغيل الرئيسي')}
                   />
                 </div>
 
@@ -995,39 +1033,37 @@ export function RegistrationWizard() {
                   <input
                     value={commercialRegId}
                     onChange={(e) => setCommercialRegId(e.target.value)}
-                    placeholder="CR-YE-2026-8812"
+                    placeholder={fieldPlaceholders.kybDocNumber}
                     dir="ltr"
                     className="theme-input w-full rounded-xl px-3.5 py-2.5 font-mono text-sm"
                   />
                 </div>
 
                 <div className="space-y-1.5">
-                  <HubSearchCombobox
+                  <GlobalPortCombobox
                     value={homeHub}
                     onChange={(code) => {
                       if (code) setHomeHub(code);
                     }}
                     locale={locale}
-                    label={t('Primary Hub / Warehouse (110 Yemen & GCC Hubs)', 'المركز الرئيسي / المستودع (110 محور)')}
+                    label={t('Primary Port / Airport / Warehouse Hub', 'الميناء / المطار / المستودع الرئيسي')}
                   />
                 </div>
 
                 {track === 'SHIPPER' ? (
                   <div className="space-y-1.5">
-                    <label className="text-xs font-semibold block">
-                      {t('Primary Cargo Category', 'نوع البضائع الرئيسي')}
-                    </label>
-                    <select
+                    <ObsidianSelect
+                      locale={locale}
+                      label={t('Primary Cargo Category', 'نوع البضائع الرئيسي')}
                       value={cargoCategory}
-                      onChange={(e) => setCargoCategory(e.target.value)}
-                      className="theme-input w-full rounded-xl px-3.5 py-2.5 text-sm cursor-pointer"
-                    >
-                      {CARGO_CATEGORIES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {t(c.en, c.ar)}
-                        </option>
-                      ))}
-                    </select>
+                      onChange={(val) => setCargoCategory(val)}
+                      allowOther
+                      customPlaceholder={t('Specify custom cargo category...', 'أدخل نوع بضائع مخصص...')}
+                      options={CARGO_CATEGORIES.map((c) => ({
+                        value: c.code,
+                        label: t(c.en, c.ar),
+                      }))}
+                    />
                   </div>
                 ) : (
                   <div className="space-y-1.5">

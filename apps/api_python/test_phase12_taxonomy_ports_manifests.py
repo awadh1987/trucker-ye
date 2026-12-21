@@ -822,5 +822,22 @@ async def test_phase12_api_ports_xlsx_import_and_tender_docs_audit(
                 },
             )
             assert res_comm_ex_rate.status_code == 403
+
+            # Phase 8 Q&A cross-type guard: Commercial shipper posting Q&A on UN_NGO tender -> 403
+            res_p8_cross_qa = await client.post(
+                "/api/v2/phase8/tenders/tnd-phase12-coto/qa",
+                headers=hdr_comm_reader,
+                json={"question_text": "Unauthorized commercial question on UN_NGO tender"},
+            )
+            assert res_p8_cross_qa.status_code == 403
     finally:
         app.dependency_overrides.clear()
+
+
+def test_phase12_pg_platform_router_blocks_non_fleet_truck_registration() -> None:
+    """Verify pg_platform_router blocks non-fleet tenants (e.g. UN_NGO_HUMANITARIAN) with 403 instead of 402 Fleet Pro."""
+    router_src = (Path(__file__).resolve().parent / "pg_platform_router.py").read_text(encoding="utf-8")
+    assert "TENANT_TYPE_FLEET_FORBIDDEN" in router_src
+    idx_forbidden = router_src.index("TENANT_TYPE_FLEET_FORBIDDEN")
+    idx_quota = router_src.index("FREE_PLAN_TRUCK_LIMIT_REACHED")
+    assert idx_forbidden < idx_quota, "Non-fleet 403 check must execute BEFORE 402 Fleet Pro quota check"

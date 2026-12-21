@@ -17,7 +17,7 @@ import {
   type TruckUnitSummary,
 } from '@trucker-os/shared-contracts';
 import { API_BASE_URL, useTrucker } from '../../context/TruckerContext';
-import { HubSearchCombobox } from '../../components/HubSearchCombobox';
+import { GlobalPortCombobox } from '../../components/GlobalPortCombobox';
 import { EquipmentSelect } from '../../components/EquipmentSelect';
 import { GlassSelect } from '../../components/GlassSelect';
 import { YemenGccCorridorMap } from '../../components/YemenGccCorridorMap';
@@ -246,16 +246,15 @@ export default function OmniSearchMapPage() {
         </div>
 
         <div className="min-w-0 lg:col-span-3">
-          <HubSearchCombobox
+          <GlobalPortCombobox
             value={selectedHubCode}
             onChange={(code) => {
               if (code) setSelectedHubCode(code);
             }}
             locale={locale}
-            countryFilter={countryFilter}
-            categoryFilter={categoryFilter}
+            allowCustomFallback
             compact
-            label={t('Focus Hub / Governorate', 'المحور أو المحافظة المستهدفة')}
+            label={t('Focus Port / Airport / Hub', 'الميناء أو المطار أو المحور المستهدف')}
           />
         </div>
 

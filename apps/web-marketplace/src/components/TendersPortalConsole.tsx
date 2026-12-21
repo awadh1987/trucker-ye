@@ -30,9 +30,13 @@ import {
 import {
   CURRENCY_CODES,
   VIEWER_PERSONA_PROFILES,
+  getDefaultQuantitySlotsForTenant,
   getTenantCapabilityProfile,
   normalizeCanonicalTenantType,
+  resolveFieldPlaceholders,
   resolveViewerPersona,
+  resolveWorkspaceActionCapabilities,
+  USER_ROLE_CLASS_BADGES,
   PHASE12_TENDER_DOC_LABELS,
   TENDER_BID_STATUS_LABELS,
   TENDER_ISSUER_LABELS,
@@ -45,6 +49,7 @@ import {
   type EquipmentUnitAllocation,
   type Phase12TenderDocCategory,
   type PricingRateLine,
+  type QuantitySlotEntry,
   type TenderBidRecord,
   type TenderClusterOrSector,
   type TenderDocumentAuditItem,
@@ -60,6 +65,8 @@ import { useTrucker } from '@/context/TruckerContext';
 import { canSeePortalPath, isFreeTierCode } from '../lib/portalVisibility';
 import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
+import { ObsidianSelect } from './ObsidianSelect';
+import { DynamicQuantitySlotsField } from './DynamicQuantitySlotsField';
 import { PortalSidebarShell } from './PortalSidebarShell';
 
 type TendersTab = 'UN_NGO_CONTROL' | 'MANAGE_TENDERS' | 'BIDDING_WORKBENCH';
@@ -169,7 +176,20 @@ export function TendersPortalConsole({
     () => resolveViewerPersona(effectiveTenantType, overview?.viewer_role || user?.role),
     [effectiveTenantType, overview?.viewer_role, user?.role]
   );
+  const userAccess = useMemo(
+    () =>
+      resolveWorkspaceActionCapabilities(
+        effectiveTenantType,
+        overview?.viewer_role || user?.role,
+        user?.active_role
+      ),
+    [effectiveTenantType, overview?.viewer_role, user?.role, user?.active_role]
+  );
   const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
+  const fieldPlaceholders = useMemo(
+    () => resolveFieldPlaceholders(effectiveTenantType, viewerPersona, isAr, tenantSlug),
+    [effectiveTenantType, viewerPersona, isAr, tenantSlug]
+  );
   const isStrictUnNgo = viewerPersona === 'ISSUER_NGO';
   const isStrictCommercial =
     viewerPersona === 'ISSUER_COMMERCIAL' || viewerPersona === 'WAREHOUSE_WH';
@@ -247,6 +267,9 @@ export function TendersPortalConsole({
   const [formEquipmentUnits, setFormEquipmentUnits] = useState<EquipmentUnitAllocation[]>([
     { equipment_code: 'REEFER_40FT', group: 'TRUCK', quantity: 2 },
   ]);
+  const [formQuantitySlots, setFormQuantitySlots] = useState<QuantitySlotEntry[]>(() =>
+    getDefaultQuantitySlotsForTenant(effectiveTenantType)
+  );
   const [formCargoLines, setFormCargoLines] = useState<CargoManifestLine[]>([]);
   const [formPricingLines, setFormPricingLines] = useState<PricingRateLine[]>([]);
 
@@ -631,6 +654,7 @@ export function TendersPortalConsole({
           origin_port_code: formOriginPortCode,
           destination_port_code: formDestPortCode,
           equipment_units: formEquipmentUnits,
+          quantity_slots: formQuantitySlots,
           cargo_lines: formCargoLines,
           pricing_lines: formPricingLines,
           lots: formLots,
@@ -866,8 +890,11 @@ export function TendersPortalConsole({
   };
 
   const fleetElig = overview?.viewer_fleet_eligibility;
-  const viewerCanIssue = overview ? Boolean(overview.viewer_can_issue) : tenantCapability.canPublishTenders;
-  const viewerCanBid = tenantCapability.canBidOnTenders;
+  const viewerCanIssue =
+    (overview ? Boolean(overview.viewer_can_issue) : tenantCapability.canPublishTenders) &&
+    userAccess.canPublishTenders;
+  const viewerCanApproveOrAward = userAccess.canApproveOrAward;
+  const viewerCanBid = tenantCapability.canBidOnTenders && userAccess.canBidOnTenders;
   const viewerIsUnNgo = isStrictUnNgo || Boolean(overview?.viewer_is_un_ngo);
   const isFreeTier = isFreeTierCode(feeSchedule.tierCode);
 
@@ -1796,37 +1823,47 @@ export function TendersPortalConsole({
                                     className="flex-1 min-w-[180px] rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-1.5 text-xs"
                                   />
                                   <div className="flex flex-wrap items-center gap-1.5">
-                                    <button
-                                      type="button"
-                                      disabled={submitting || !eligible}
-                                      onClick={() =>
-                                        void handleEvaluateBid(selectedTender.id, bid, 'SHORTLISTED')
-                                      }
-                                      className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
-                                    >
-                                      {t('Shortlist', 'قائمة مختصرة')}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={submitting}
-                                      onClick={() =>
-                                        void handleEvaluateBid(selectedTender.id, bid, 'DISQUALIFIED')
-                                      }
-                                      className="px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
-                                    >
-                                      {t('Disqualify', 'استبعاد')}
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={submitting || !eligible}
-                                      onClick={() =>
-                                        void handleAwardTender(selectedTender.id, bid.id)
-                                      }
-                                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-                                    >
-                                      <Award className="w-3.5 h-3.5" />
-                                      <span>{t('Award Full Tender', 'ترسية كاملة')}</span>
-                                    </button>
+                                    {viewerCanApproveOrAward ? (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={submitting || !eligible}
+                                          onClick={() =>
+                                            void handleEvaluateBid(selectedTender.id, bid, 'SHORTLISTED')
+                                          }
+                                          className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          {t('Shortlist', 'قائمة مختصرة')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={submitting}
+                                          onClick={() =>
+                                            void handleEvaluateBid(selectedTender.id, bid, 'DISQUALIFIED')
+                                          }
+                                          className="px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          {t('Disqualify', 'استبعاد')}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={submitting || !eligible}
+                                          onClick={() =>
+                                            void handleAwardTender(selectedTender.id, bid.id)
+                                          }
+                                          className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                                        >
+                                          <Award className="w-3.5 h-3.5" />
+                                          <span>{t('Award Full Tender', 'ترسية كاملة')}</span>
+                                        </button>
+                                      </>
+                                    ) : (
+                                      <span className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold ${USER_ROLE_CLASS_BADGES[userAccess.roleClass].tone}`}>
+                                        {userAccess.isReadOnlyViewer
+                                          ? t('Read-Only Viewer · Award Locked', 'مشاهد للقراءة فقط · الترسية مغلقة')
+                                          : t('Maker-Checker SoD · Checker/Admin Required to Award', 'حوكمة صانع-مدقق · الترسية تتطلب مدققاً أو مديراً')}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
                               )}
@@ -1848,21 +1885,30 @@ export function TendersPortalConsole({
       {/* ================================================================ */}
       {activeTab === 'MANAGE_TENDERS' && (
         <div className="space-y-5">
-          {!overview?.viewer_can_issue ? (
+          {!viewerCanIssue ? (
             <div className="lightable-card rounded-2xl p-6 flex items-start gap-3 border-amber-500/40">
               <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
               <div className="space-y-1 text-xs">
                 <div className="font-extrabold text-sm">
-                  {t(
-                    'Tender Issuance Restricted to UN/NGOs, Shippers & Enterprises',
-                    'إصدار المناقصات مقتصر على المنظمات الأممية والشاحنين والشركات'
-                  )}
+                  {userAccess.isReadOnlyViewer
+                    ? t('Read-Only Viewer Role — Tender Creation Disabled', 'دور المشاهد للقراءة فقط — إصدار المناقصات معطل')
+                    : userAccess.roleClass === 'CHECKER'
+                      ? t('Checker / Approver Role — Use Evaluation Tab to Award', 'دور المدقق / المعتمد — استخدم تبويب التقييم للترسية')
+                      : t(
+                          'Tender Issuance Restricted to Authorized Issuer Organizations',
+                          'إصدار المناقصات مقتصر على الجهات الطارحة المخولة'
+                        )}
                 </div>
                 <p className="text-slate-400">
-                  {t(
-                    'Your account is scoped as a carrier/vendor. Switch to the Carrier / 3PL Bidding Workbench to check your >= 5 certified trucks eligibility and submit structured bids.',
-                    'حسابك مصنف كناقل/مورد. انتقل إلى منصة تقديم العطاءات للناقلين للتحقق من أهلية أسطولك (5+ شاحنات معتمدة) وتقديم العطاءات.'
-                  )}
+                  {userAccess.isReadOnlyViewer || userAccess.roleClass === 'CHECKER'
+                    ? t(
+                        `Active role (${userAccess.roleClass}) follows Maker-Checker segregation and cannot draft or publish new tenders.`,
+                        `الدور الحالي (${userAccess.roleClass}) يخضع لحوكمة صانع-مدقق ولا يملك صلاحية إصدار مناقصات جديدة.`
+                      )
+                    : t(
+                        'Your account is scoped as a carrier/vendor. Switch to the Bidding Workbench to review open tenders and submit structured bids.',
+                        'حسابك مصنف كناقل/مورد. انتقل إلى منصة العطاءات لاستعراض المناقصات المفتوحة وتقديم العطاءات.'
+                      )}
                 </p>
               </div>
             </div>
@@ -1929,35 +1975,41 @@ export function TendersPortalConsole({
                 <>
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
                     <div className="space-y-1 text-xs">
-                      <span className="font-bold block">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
                       {canSwitchIssuerFilter ? (
-                        <select
+                        <ObsidianSelect
+                          locale={isAr ? 'ar' : 'en'}
+                          label={t('Issuer Track', 'فئة الجهة المصدرة')}
                           value={formIssuerType}
-                          onChange={(e) => handleIssuerTypeChange(e.target.value as TenderIssuerType)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                        >
-                          <option value="UN_NGO">
-                            {isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en}
-                          </option>
-                          <option value="SHIPPER_COMPANY">
-                            {isAr
-                              ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
-                              : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
-                          </option>
-                        </select>
-                      ) : (
-                        <div className="w-full rounded-xl border border-amber-500/35 bg-slate-950/80 px-3 py-2 text-xs font-extrabold text-amber-300 flex items-center justify-between gap-2">
-                          <span>
-                            {formIssuerType === 'UN_NGO'
-                              ? isAr
-                                ? TENDER_ISSUER_LABELS.UN_NGO.ar
-                                : TENDER_ISSUER_LABELS.UN_NGO.en
-                              : isAr
+                          onChange={(val) => handleIssuerTypeChange(val as TenderIssuerType)}
+                          options={[
+                            {
+                              value: 'UN_NGO',
+                              label: isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en,
+                            },
+                            {
+                              value: 'SHIPPER_COMPANY',
+                              label: isAr
                                 ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
-                                : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
-                          </span>
-                          <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        </div>
+                                : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en,
+                            },
+                          ]}
+                        />
+                      ) : (
+                        <>
+                          <span className="font-bold block">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
+                          <div className="w-full rounded-xl border border-amber-500/35 bg-slate-950/80 px-3 py-2 text-xs font-extrabold text-amber-300 flex items-center justify-between gap-2">
+                            <span>
+                              {formIssuerType === 'UN_NGO'
+                                ? isAr
+                                  ? TENDER_ISSUER_LABELS.UN_NGO.ar
+                                  : TENDER_ISSUER_LABELS.UN_NGO.en
+                                : isAr
+                                  ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
+                                  : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
+                            </span>
+                            <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                          </div>
+                        </>
                       )}
                     </div>
 
@@ -1968,50 +2020,40 @@ export function TendersPortalConsole({
                         required
                         value={formTitle}
                         onChange={(e) => setFormTitle(e.target.value)}
-                        placeholder={
-                          isStrictCommercial
-                            ? t(
-                              'e.g. Q3 Industrial & Retail Container Corridor — Aden Port to Sanaa',
-                              'مثال: مناقصة نقل حاويات وبضائع تجارية — ميناء عدن إلى صنعاء'
-                            )
-                            : t(
-                              'e.g. Emergency Relief Food Basket Convoy — Aden Port to Sanaa & Taiz',
-                              'مثال: مناقصة نقل سلال غذائية إغاثية — ميناء عدن إلى صنعاء وتعز'
-                            )
-                        }
+                        placeholder={fieldPlaceholders.tenderTitle}
                         className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
                       />
                     </label>
 
-                    <label className="space-y-1 text-xs">
-                      <span className="font-bold">{t('Tender Type', 'نوع المناقصة')}</span>
-                      <select
+                    <div>
+                      <ObsidianSelect
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Tender Type', 'نوع المناقصة')}
                         value={formTenderType}
-                        onChange={(e) => setFormTenderType(e.target.value as TenderType)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                      >
-                        {TENDER_TYPES.map((tt) => (
-                          <option key={tt} value={tt}>
-                            {isAr ? TENDER_TYPE_LABELS[tt].ar : TENDER_TYPE_LABELS[tt].en}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        onChange={(val) => setFormTenderType(val as TenderType)}
+                        allowOther
+                        customPlaceholder={t('Specify custom tender type...', 'أدخل نوع مناقصة مخصص...')}
+                        options={TENDER_TYPES.map((tt) => ({
+                          value: tt,
+                          label: isAr ? TENDER_TYPE_LABELS[tt].ar : TENDER_TYPE_LABELS[tt].en,
+                        }))}
+                      />
+                    </div>
 
-                    <label className="space-y-1 text-xs">
-                      <span className="font-bold">{t('Cluster / Sector', 'القطاع / الكتلة')}</span>
-                      <select
+                    <div>
+                      <ObsidianSelect
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Cluster / Sector', 'القطاع / الكتلة')}
                         value={formSector}
-                        onChange={(e) => setFormSector(e.target.value as TenderClusterOrSector)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                      >
-                        {availableSectors.map((sec) => (
-                          <option key={sec} value={sec}>
-                            {isAr ? TENDER_SECTOR_LABELS[sec].ar : TENDER_SECTOR_LABELS[sec].en}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        onChange={(val) => setFormSector(val as TenderClusterOrSector)}
+                        allowOther
+                        customPlaceholder={t('Specify custom sector / cluster...', 'أدخل قطاعاً أو كتلة مخصصة...')}
+                        options={availableSectors.map((sec) => ({
+                          value: sec,
+                          label: isAr ? TENDER_SECTOR_LABELS[sec].ar : TENDER_SECTOR_LABELS[sec].en,
+                        }))}
+                      />
+                    </div>
 
                     <label className="space-y-1 text-xs">
                       <span className="font-bold">
@@ -2021,7 +2063,7 @@ export function TendersPortalConsole({
                         type="text"
                         value={formDonorRef}
                         onChange={(e) => setFormDonorRef(e.target.value)}
-                        placeholder="ECHO-2026-YE / CC-401"
+                        placeholder={fieldPlaceholders.referenceId}
                         className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
                       />
                     </label>
@@ -2062,35 +2104,30 @@ export function TendersPortalConsole({
                       />
                     </label>
 
-                    <label className="space-y-1 text-xs">
-                      <span className="font-bold">{t('Pricing Mode (All 9 Modes)', 'نموذج التسعير (9 نماذج)')}</span>
-                      <select
+                    <div>
+                      <ObsidianSelect
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Pricing Mode (All 9 Modes)', 'نموذج التسعير (9 نماذج)')}
                         value={formPricingMode}
-                        onChange={(e) => setFormPricingMode(e.target.value as TruckPricingMode)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                      >
-                        {PRICING_MODES.map((m) => (
-                          <option key={m} value={m}>
-                            {isAr ? TRUCK_PRICING_MODE_LABELS[m].ar : TRUCK_PRICING_MODE_LABELS[m].en}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        onChange={(val) => setFormPricingMode(val as TruckPricingMode)}
+                        allowOther
+                        customPlaceholder={t('Specify custom pricing mode...', 'أدخل نموذج تسعير مخصص...')}
+                        options={PRICING_MODES.map((m) => ({
+                          value: m,
+                          label: isAr ? TRUCK_PRICING_MODE_LABELS[m].ar : TRUCK_PRICING_MODE_LABELS[m].en,
+                        }))}
+                      />
+                    </div>
 
-                    <label className="space-y-1 text-xs">
-                      <span className="font-bold">{t('Currency', 'العملة')}</span>
-                      <select
+                    <div>
+                      <ObsidianSelect
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Currency', 'العملة')}
                         value={formCurrency}
-                        onChange={(e) => setFormCurrency(e.target.value as CurrencyCode)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                      >
-                        {CURRENCY_CODES.map((c) => (
-                          <option key={c} value={c}>
-                            {c}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        onChange={(val) => setFormCurrency(val as CurrencyCode)}
+                        options={CURRENCY_CODES.map((c) => ({ value: c, label: c }))}
+                      />
+                    </div>
 
                     <label className="space-y-1 text-xs">
                       <span className="font-bold">{t('Estimated Budget (USD)', 'الميزانية التقديرية ($)')}</span>
@@ -2103,6 +2140,17 @@ export function TendersPortalConsole({
                       />
                     </label>
                   </div>
+
+                  {/* Dynamic Cargo Quantities & Unit Mix (Step 1) */}
+                  <DynamicQuantitySlotsField
+                    locale={isAr ? 'ar' : 'en'}
+                    tenantType={effectiveTenantType}
+                    slots={formQuantitySlots}
+                    onChange={setFormQuantitySlots}
+                    readOnly={userAccess.isReadOnlyViewer}
+                    showEscrow1010Badge
+                    compact
+                  />
 
                   {/* Multi-Lot Convoy Breakdown Builder (Step 1) */}
                   <div className="space-y-2.5">
@@ -2370,7 +2418,7 @@ export function TendersPortalConsole({
                       type="text"
                       value={newDocTitle}
                       onChange={(e) => setNewDocTitle(e.target.value)}
-                      placeholder={t('Document Title (e.g. FM COTO OA26009.xlsx)', 'عنوان المستند...')}
+                      placeholder={fieldPlaceholders.documentTitle}
                       className="md:col-span-4 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
                     />
                     <input

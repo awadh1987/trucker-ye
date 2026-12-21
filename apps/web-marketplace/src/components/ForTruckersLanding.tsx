@@ -539,10 +539,10 @@ export function ForTruckersLanding() {
               {t('Onboard Driver & Truck', 'تسجيل سائق وشاحنة')}
             </Link>
             <Link
-              href="/al-saeed-overland"
+              href="/register?role=fleet"
               className="px-4 py-2.5 rounded-xl border theme-surface text-xs font-bold whitespace-nowrap hover:border-amber-500/60 transition-colors"
             >
-              {t('View Sample Verified Carrier Profile', 'معاينة ملف ناقل معتمد')}
+              {t('Register Verified Carrier Profile', 'إنشاء ملف ناقل معتمد')}
             </Link>
           </div>
         </div>
