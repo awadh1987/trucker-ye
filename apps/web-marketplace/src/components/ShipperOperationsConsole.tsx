@@ -57,7 +57,7 @@ import { UsersAndItemsGovernancePanel } from './UsersAndItemsGovernancePanel';
 import { LiveControlTowerPanel } from './LiveControlTowerPanel';
 import { AiWorkflowsStudioPanel } from './AiWorkflowsStudioPanel';
 import { WmsLoadBuilderPanel } from './WmsLoadBuilderPanel';
-import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
+import { UnifiedAccountingWorkspace } from './UnifiedAccountingWorkspace';
 import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
 
 type ShipperTab = 'SHIPMENTS' | 'PUBLISH' | 'BIDS' | 'RENT_TRUCK' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'ESCROW_LEDGER' | 'AI_OPS' | 'RECORDS';
@@ -2020,7 +2020,7 @@ export function ShipperOperationsConsole() {
           <WmsLoadBuilderPanel defaultView="LOAD_3D" />
         )}
         {activeTab === 'ESCROW_LEDGER' && (
-          <AccountingEscrowLedgerPanel mode="SHIPPER" />
+          <UnifiedAccountingWorkspace mode="SHIPPER" />
         )}
         {activeTab === 'RECORDS' && (
           <UsersAndItemsGovernancePanel

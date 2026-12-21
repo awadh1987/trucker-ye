@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api_python.accounting_auth import (
@@ -23,7 +24,11 @@ from apps.api_python.accounting_auth import (
     require_treasury_admin,
 )
 from apps.api_python.consolidation_service import ConsolidationService
-from apps.api_python.models import CurrencyCode
+from apps.api_python.models import (
+    AccountingOutboxEvent,
+    ConsolidationGroupEntity,
+    CurrencyCode,
+)
 from apps.api_python.outbox_accounting_service import OutboxAccountingService
 from apps.api_python.tenant_db import get_tenant_async_session
 
@@ -99,12 +104,40 @@ class ReplayDeadLetterRequest(BaseModel):
 # ==============================================================================
 
 
+async def _assert_group_member_or_super(
+    session: AsyncSession,
+    actor: VerifiedAccountingActor,
+    group_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """Ensure non-SUPER_ADMIN callers belong to the target consolidation group."""
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is None:
+        return None
+    membership = await session.scalar(
+        select(ConsolidationGroupEntity.id).where(
+            ConsolidationGroupEntity.group_id == group_id,
+            ConsolidationGroupEntity.tenant_id == scoped_tid,
+            ConsolidationGroupEntity.is_active.is_(True),
+        )
+    )
+    if membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Caller tenant is not a member of this consolidation group.",
+        )
+    return scoped_tid
+
+
 @router.get("/consolidation/groups")
 async def list_consolidation_groups(
     actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
     items = await ConsolidationService.list_groups(session)
+    if scoped_tid is not None:
+        tid_str = str(scoped_tid)
+        items = [g for g in items if any(e["tenant_id"] == tid_str for e in g.get("entities", []))]
     return {"items": items, "count": len(items)}
 
 
@@ -114,6 +147,7 @@ async def create_consolidation_group(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
     res = await ConsolidationService.create_group(
         session,
         code=payload.code,
@@ -124,6 +158,15 @@ async def create_consolidation_group(
         actor_role=actor.role,
         client_ip=actor.client_ip,
     )
+    if scoped_tid is not None:
+        # Automatically attach non-super creator's own tenant as parent entity
+        await ConsolidationService.add_entity(
+            session,
+            group_id=uuid.UUID(res["id"]),
+            tenant_id=scoped_tid,
+            entity_name=actor.tenant_slug or str(scoped_tid),
+            is_parent=True,
+        )
     await session.commit()
     return res
 
@@ -135,6 +178,12 @@ async def add_consolidation_entity(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = await _assert_group_member_or_super(session, actor, group_id)
+    if scoped_tid is not None and payload.tenant_id != scoped_tid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Non-super admins cannot attach foreign tenants to a consolidation group.",
+        )
     try:
         res = await ConsolidationService.add_entity(
             session,
@@ -159,6 +208,7 @@ async def upsert_group_coa_mapping(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    await _assert_group_member_or_super(session, actor, group_id)
     res = await ConsolidationService.upsert_coa_mapping(
         session,
         group_id=group_id,
@@ -178,6 +228,12 @@ async def create_intercompany_tx(
     actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = await _assert_group_member_or_super(session, actor, payload.group_id)
+    if scoped_tid is not None and scoped_tid not in {payload.seller_tenant_id, payload.buyer_tenant_id}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Caller tenant must be seller or buyer of the intercompany transaction.",
+        )
     try:
         res = await ConsolidationService.create_intercompany_transaction(
             session,
@@ -205,6 +261,7 @@ async def auto_match_intercompany(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    await _assert_group_member_or_super(session, actor, group_id)
     res = await ConsolidationService.auto_match_intercompany(session, group_id=group_id)
     await session.commit()
     return res
@@ -217,6 +274,7 @@ async def run_group_consolidation(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    await _assert_group_member_or_super(session, actor, group_id)
     try:
         res = await ConsolidationService.run_consolidation(
             session,
@@ -296,11 +354,13 @@ async def enqueue_outbox_event(
 @router.post("/outbox/process")
 async def process_outbox_batch(
     batch_size: int = Query(default=50, ge=1, le=200),
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
     res = await OutboxAccountingService.process_pending_batch(
-        session, batch_size=batch_size, actor_user_id=actor.user_id
+        session, batch_size=batch_size, tenant_id=scoped_tid, actor_user_id=actor.user_id
     )
     await session.commit()
     return res
@@ -310,9 +370,18 @@ async def process_outbox_batch(
 async def replay_dead_letter_event(
     event_id: uuid.UUID,
     payload: ReplayDeadLetterRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    if scoped_tid is not None:
+        ev = await session.scalar(select(AccountingOutboxEvent).where(AccountingOutboxEvent.id == event_id))
+        if ev is not None and ev.tenant_id is not None and ev.tenant_id != scoped_tid:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cross-tenant outbox DLQ replay blocked.",
+            )
     try:
         res = await OutboxAccountingService.replay_dead_letter(
             session,

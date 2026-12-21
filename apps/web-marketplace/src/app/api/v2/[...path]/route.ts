@@ -1496,6 +1496,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route === 'accounting/overview' ||
     route === 'accounting/chart-of-accounts' ||
     route === 'accounting/trial-balance' ||
+    route === 'accounting/income-statement' ||
     route === 'accounting/audit-logs' ||
     route === 'accounting/policies/approval' ||
     route === 'accounting/journals/pending-approval' ||

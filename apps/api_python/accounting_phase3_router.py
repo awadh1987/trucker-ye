@@ -44,6 +44,7 @@ from apps.api_python.journal_approval_service import (
 from apps.api_python.models import (
     CurrencyCode,
     JournalEntry,
+    JournalLine,
     LocaleCode,
     PeriodStatus,
 )
@@ -455,12 +456,28 @@ async def list_pending_approval_journals(
 @router.get("/journals/{journal_entry_id}")
 async def get_journal_entry_detail(
     journal_entry_id: uuid.UUID,
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_accounting_read),
     session: AsyncSession = Depends(get_tenant_scoped_session),
 ) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
     entry = await session.scalar(select(JournalEntry).where(JournalEntry.id == journal_entry_id))
     if entry is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Journal entry not found.")
+    if scoped_tid is not None:
+        line_tids = set(
+            (
+                await session.scalars(
+                    select(JournalLine.tenant_id).where(JournalLine.journal_entry_id == entry.id)
+                )
+            ).all()
+        )
+        non_null_tids = {t for t in line_tids if t is not None}
+        if non_null_tids and scoped_tid not in non_null_tids:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cross-tenant journal inspection blocked.",
+            )
     return await JournalApprovalService.serialize_workflow_entry(session, entry)
 
 

@@ -144,8 +144,9 @@ export function PortalSidebarShell({
   const { isAr, t, user } = useTrucker();
   const pathname = usePathname();
 
-  // Default desktop behavior: unpinned icon rail that auto-expands on hover/focus
-  const [pinnedOpen, setPinnedOpen] = useState(false);
+  // Default desktop behavior: pinned open so the sidebar reserves its full 268px width
+  // and NEVER floats over Arabic RTL headings, KPIs, or workspace tabs.
+  const [pinnedOpen, setPinnedOpen] = useState(true);
   const [hovered, setHovered] = useState(false);
   const [focusWithin, setFocusWithin] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
@@ -184,7 +185,8 @@ export function PortalSidebarShell({
   useEffect(() => {
     try {
       const savedPinOpen = window.localStorage.getItem(PIN_OPEN_STORAGE_KEY);
-      if (savedPinOpen === '1') setPinnedOpen(true);
+      if (savedPinOpen === '0') setPinnedOpen(false);
+      else if (savedPinOpen === '1') setPinnedOpen(true);
       const savedPins = window.localStorage.getItem(PINNED_PORTALS_STORAGE_KEY);
       if (savedPins) {
         const parsed = JSON.parse(savedPins) as string[];
@@ -612,22 +614,10 @@ export function PortalSidebarShell({
 
   return (
     <div className="max-w-[1440px] mx-auto px-3 sm:px-5 lg:px-6 py-4 sm:py-6">
-      {/* Invisible Viewport-Edge Hover Hot-Zone (Desktop Only, Logical Start: Left in LTR / Right in RTL) */}
-      {!pinnedOpen && (
-        <div
-          aria-hidden="true"
-          onMouseEnter={handleRailEnter}
-          onMouseLeave={handleRailLeave}
-          className="hidden lg:block fixed top-16 bottom-0 start-0 w-3.5 z-40"
-        />
-      )}
-
       <div className="flex items-start gap-5">
-        {/* Desktop Hover-Expandable / Optional-Pin Soft UI Rail Wrapper
-            Reserves 68px when unpinned (maximizing workspace width with zero layout jump on hover)
-            or 268px when locked open. */}
+        {/* Desktop Sidebar Rail Wrapper — reserves full 268px when pinned (default) or 68px when explicitly collapsed */}
         <div
-          className={`hidden lg:block shrink-0 relative z-40 transition-[width] duration-200 ease-out ${
+          className={`hidden lg:block shrink-0 relative z-30 transition-[width] duration-200 ease-out ${
             pinnedOpen ? 'w-[268px]' : 'w-[68px]'
           }`}
         >

@@ -45,6 +45,7 @@ import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionPricingShowcase } from './SubscriptionPricingShowcase';
 import { PortalRoleGuidanceView } from './PortalRoleGuidanceView';
 import { TruckControlPanelModal } from './TruckControlPanelModal';
+import { UnifiedAccountingWorkspace } from './UnifiedAccountingWorkspace';
 
 interface FleetOverviewPayload {
   tenantSlug: string;
@@ -72,7 +73,7 @@ interface FleetOverviewPayload {
   auditLogs: AdminAuditLogEntry[];
 }
 
-type FleetTab = 'equipment' | 'drivers' | 'rbac' | 'financials' | 'billing' | 'governance' | 'email';
+type FleetTab = 'equipment' | 'drivers' | 'rbac' | 'financials' | 'accounting' | 'billing' | 'governance' | 'email';
 
 const ACCESS_LEVELS: PermissionAccessLevel[] = ['NONE', 'READ', 'WRITE', 'APPROVE'];
 
@@ -457,6 +458,7 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
     { id: 'drivers', labelEn: 'Driver Roster & SLA', labelAr: 'السائقون والأداء', icon: <Users className="w-4 h-4" /> },
     { id: 'rbac', labelEn: 'Sub-User RBAC', labelAr: 'صلاحيات الفريق', icon: <ShieldCheck className="w-4 h-4" /> },
     { id: 'financials', labelEn: 'Settlements & Payouts', labelAr: 'التسويات والمستحقات', icon: <Wallet className="w-4 h-4" /> },
+    { id: 'accounting', labelEn: 'Accounting Suite (ERP)', labelAr: 'المحاسبة المتكاملة (ERP)', icon: <Wallet className="w-4 h-4" /> },
     { id: 'billing', labelEn: 'Subscription & Plan', labelAr: 'الاشتراك والباقة', icon: <Crown className="w-4 h-4" /> },
     { id: 'governance', labelEn: 'Fleet Items, Users & Pay', labelAr: 'السجلات والمستخدمون والمدفوعات', icon: <Package className="w-4 h-4" /> },
     { id: 'email', labelEn: 'Branded Email & Auto-Reply', labelAr: 'البريد المخصص والرد التلقائي', icon: <Mail className="w-4 h-4" /> },
@@ -1194,6 +1196,10 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
           initialTab="ITEMS"
           onRefreshParent={() => void loadOverview()}
         />
+      )}
+
+      {tab === 'accounting' && (
+        <UnifiedAccountingWorkspace mode="TENANT_ADMIN" />
       )}
 
       {tab === 'email' && (

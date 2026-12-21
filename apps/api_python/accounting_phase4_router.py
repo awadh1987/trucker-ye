@@ -14,7 +14,10 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from apps.api_python.models import FixedAsset
 
 from apps.api_python.accounting_auth import (
     VerifiedAccountingActor,
@@ -470,9 +473,15 @@ async def run_asset_depreciation(
 async def transfer_fixed_asset(
     asset_id: uuid.UUID,
     payload: TransferAssetRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    if scoped_tid is not None:
+        fa = await session.scalar(select(FixedAsset).where(FixedAsset.id == asset_id))
+        if fa is not None and fa.tenant_id is not None and fa.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant fixed asset transfer blocked.")
     try:
         res = await FixedAssetsService.transfer_asset(
             session,
@@ -495,9 +504,15 @@ async def transfer_fixed_asset(
 async def test_asset_impairment(
     asset_id: uuid.UUID,
     payload: ImpairmentTestRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    if scoped_tid is not None:
+        fa = await session.scalar(select(FixedAsset).where(FixedAsset.id == asset_id))
+        if fa is not None and fa.tenant_id is not None and fa.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant fixed asset impairment blocked.")
     try:
         res = await FixedAssetsService.test_and_post_impairment(
             session,
@@ -522,9 +537,15 @@ async def test_asset_impairment(
 async def dispose_fixed_asset(
     asset_id: uuid.UUID,
     payload: DisposeAssetRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    if scoped_tid is not None:
+        fa = await session.scalar(select(FixedAsset).where(FixedAsset.id == asset_id))
+        if fa is not None and fa.tenant_id is not None and fa.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant fixed asset disposal blocked.")
     try:
         res = await FixedAssetsService.dispose_asset(
             session,

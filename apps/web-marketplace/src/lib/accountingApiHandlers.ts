@@ -152,8 +152,19 @@ async function proxyPhase2AccountingToFastApi(
     const headers: Record<string, string> = {
       Authorization: `Bearer ${jwtToken}`,
     };
+    const forwardedSubdomain = req.headers.get('x-trucker-tenant-subdomain')?.trim();
+    const forwardedHost = req.headers.get('x-forwarded-host')?.trim() || req.headers.get('host')?.trim();
+    const incomingSlug = req.headers.get('x-tenant-slug')?.trim();
+    if (forwardedSubdomain) {
+      headers['X-Trucker-Tenant-Subdomain'] = forwardedSubdomain;
+    }
+    if (forwardedHost) {
+      headers['X-Forwarded-Host'] = forwardedHost;
+    }
     if (user.role !== 'SUPER_ADMIN' && user.tenant_slug) {
       headers['X-Tenant-Slug'] = user.tenant_slug;
+    } else if (incomingSlug) {
+      headers['X-Tenant-Slug'] = incomingSlug;
     }
     if (method === 'POST') {
       headers['Content-Type'] = 'application/json';
@@ -482,6 +493,7 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
   }
 
   if (
+    sub === 'income-statement' ||
     sub.startsWith('ar/') ||
     sub.startsWith('ap/') ||
     sub.startsWith('bank/') ||
@@ -729,6 +741,7 @@ export async function handleAccountingPost(
   }
 
   if (
+    sub === 'income-statement' ||
     sub.startsWith('ar/') ||
     sub.startsWith('ap/') ||
     sub.startsWith('bank/') ||

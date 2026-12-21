@@ -250,11 +250,14 @@ class OutboxAccountingService:
         *,
         batch_size: int = 50,
         ignore_schedule: bool = False,
+        tenant_id: uuid.UUID | None = None,
         actor_user_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Process due PENDING outbox events with exponential retry backoff and DLQ transition."""
         now = datetime.now(timezone.utc)
         stmt = select(AccountingOutboxEvent).where(AccountingOutboxEvent.status == "PENDING")
+        if tenant_id is not None:
+            stmt = stmt.where(AccountingOutboxEvent.tenant_id == tenant_id)
         if not ignore_schedule:
             stmt = stmt.where(AccountingOutboxEvent.next_retry_at <= now)
         stmt = stmt.order_by(AccountingOutboxEvent.created_at.asc()).limit(max(1, min(200, batch_size)))

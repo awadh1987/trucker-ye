@@ -29,7 +29,7 @@ from apps.api_python.bank_reconciliation_service import (
     ReconciliationUnbalancedError,
 )
 from apps.api_python.fx_revaluation_service import FxRevaluationService
-from apps.api_python.models import CurrencyCode, TaxCode
+from apps.api_python.models import ArInvoice, BankAccount, CurrencyCode, TaxCode
 from apps.api_python.subledger_service import (
     DuplicateVendorInvoiceError,
     SubledgerLineInput,
@@ -112,6 +112,11 @@ async def allocate_ar_receipt(
     actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is not None:
+        inv = await session.scalar(select(ArInvoice).where(ArInvoice.id == body.invoice_id))
+        if inv is not None and inv.tenant_id is not None and inv.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant AR allocation blocked.")
     try:
         res = await SubledgerService.allocate_ar_receipt(
             session,
@@ -257,6 +262,11 @@ async def import_bank_statement(
     actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is not None:
+        ba = await session.scalar(select(BankAccount).where(BankAccount.id == body.bank_account_id))
+        if ba is not None and ba.tenant_id is not None and ba.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant bank statement import blocked.")
     try:
         res = await BankReconciliationService.import_csv_statement(
             session,
@@ -282,9 +292,14 @@ async def import_bank_statement(
 async def auto_match_bank_lines(
     bank_account_id: uuid.UUID = Query(...),
     date_window_days: int = Query(default=3, ge=0, le=30),
-    _actor: VerifiedAccountingActor = Depends(require_accounting_poster),
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is not None:
+        ba = await session.scalar(select(BankAccount).where(BankAccount.id == bank_account_id))
+        if ba is not None and ba.tenant_id is not None and ba.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant bank auto-match blocked.")
     try:
         res = await BankReconciliationService.auto_match_statement_lines(
             session, bank_account_id=bank_account_id, date_window_days=date_window_days
@@ -302,6 +317,11 @@ async def finalize_bank_reconciliation(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is not None:
+        ba = await session.scalar(select(BankAccount).where(BankAccount.id == body.bank_account_id))
+        if ba is not None and ba.tenant_id is not None and ba.tenant_id != scoped_tid:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant bank reconciliation blocked.")
     try:
         res = await BankReconciliationService.create_and_finalize_reconciliation(
             session,
@@ -323,6 +343,12 @@ async def post_bank_transfer(
     actor: VerifiedAccountingActor = Depends(require_treasury_admin),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    if scoped_tid is not None:
+        for ba_id in (body.from_bank_account_id, body.to_bank_account_id):
+            ba = await session.scalar(select(BankAccount).where(BankAccount.id == ba_id))
+            if ba is not None and ba.tenant_id is not None and ba.tenant_id != scoped_tid:
+                raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Cross-tenant bank transfer blocked.")
     try:
         res = await BankReconciliationService.post_bank_transfer(
             session,
@@ -398,10 +424,15 @@ async def post_fx_revaluation(
 
 @router.get("/tax/codes")
 async def list_tax_codes(
-    _actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
-    rows = (await session.scalars(select(TaxCode).where(TaxCode.is_active.is_(True)).order_by(TaxCode.code))).all()
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    stmt = select(TaxCode).where(TaxCode.is_active.is_(True)).order_by(TaxCode.code)
+    if scoped_tid is not None:
+        stmt = stmt.where((TaxCode.tenant_id == scoped_tid) | (TaxCode.tenant_id.is_(None)))
+    rows = (await session.scalars(stmt)).all()
     return {
         "tax_codes": [
             {
