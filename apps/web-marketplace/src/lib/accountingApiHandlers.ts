@@ -19,6 +19,10 @@ export const CANONICAL_CHART_OF_ACCOUNTS: CanonicalGlAccount[] = [
   { code: '1100', category: 'ASSET', nameEn: 'Accounts Receivable — Shippers', nameAr: 'ذمم مدينة - الشاحنون' },
   { code: '1150', category: 'ASSET', nameEn: 'Carrier Fuel Advances Receivable (40% Cap)', nameAr: 'سلف وقود الناقلين المدينة (سقف 40%)' },
   { code: '1190', category: 'ASSET', nameEn: 'Allowance for Expected Credit Losses (ECL)', nameAr: 'مخصص خسائر الائتمان المتوقعة' },
+  { code: '1500', category: 'ASSET', nameEn: 'Fleet Trucks & Trailers (PPE)', nameAr: 'أسطول الشاحنات والمقطورات (أصول ثابتة)' },
+  { code: '1510', category: 'ASSET', nameEn: 'Warehouses, Yards & Equipment (PPE)', nameAr: 'المستودعات والساحات والمعدات (أصول ثابتة)' },
+  { code: '1590', category: 'ASSET', nameEn: 'Accumulated Depreciation — PPE', nameAr: 'مجمع الإهلاك - الأصول الثابتة' },
+  { code: '1595', category: 'ASSET', nameEn: 'Accumulated Impairment Loss — PPE', nameAr: 'مجمع خسائر انخفاض القيمة - الأصول الثابتة' },
   { code: '2000', category: 'LIABILITY', nameEn: 'Accounts Payable — Carriers & Drivers', nameAr: 'ذمم دائنة - الناقلون والسائقون' },
   { code: '2100', category: 'LIABILITY', nameEn: 'Shipper Escrow Deposit Liability', nameAr: 'التزام ودائع ضمان الشاحنين' },
   { code: '2150', category: 'LIABILITY', nameEn: 'Escrow Hold & Dispute Reserve Liability', nameAr: 'احتياطي تجميد الضمان ومراجعة النزاعات' },
@@ -33,10 +37,31 @@ export const CANONICAL_CHART_OF_ACCOUNTS: CanonicalGlAccount[] = [
   { code: '4035', category: 'REVENUE', nameEn: 'WMS Storage & Fulfillment Revenue', nameAr: 'إيرادات التخزين وإدارة المستودعات' },
   { code: '4040', category: 'REVENUE', nameEn: 'SaaS & White-Label Subscription Revenue', nameAr: 'إيرادات اشتراكات المنصة والعلامة البيضاء' },
   { code: '4100', category: 'REVENUE', nameEn: 'Realized & Unrealized FX Gain', nameAr: 'أرباح فروقات العملة المحققة وغير المحققة' },
+  { code: '4110', category: 'REVENUE', nameEn: 'Gain on Disposal of Fixed Assets', nameAr: 'أرباح استبعاد الأصول الثابتة' },
   { code: '5010', category: 'EXPENSE', nameEn: 'Carrier Linehaul Settlement Cost', nameAr: 'تكلفة تسوية النقل للناقلين' },
   { code: '5100', category: 'EXPENSE', nameEn: 'FX Conversion & Treasury Spread Expense', nameAr: 'مصروفات فروقات العملة والتحويل' },
   { code: '6100', category: 'EXPENSE', nameEn: 'Payment Gateway & Operations Expense', nameAr: 'مصروفات بوابات الدفع والعمليات' },
+  { code: '6200', category: 'EXPENSE', nameEn: 'Depreciation Expense — Fleet & Facilities', nameAr: 'مصروف الإهلاك - الأسطول والمنشآت' },
+  { code: '6210', category: 'EXPENSE', nameEn: 'Asset Impairment Loss Expense (IAS 36)', nameAr: 'مصروف انخفاض قيمة الأصول (IAS 36)' },
+  { code: '6220', category: 'EXPENSE', nameEn: 'Loss on Disposal of Fixed Assets', nameAr: 'خسائر استبعاد الأصول الثابتة' },
 ];
+
+export function classifyBudgetVarianceStatus(
+  actualCents: number,
+  budgetCents: number,
+  alertThresholdPct = 85
+): { utilizationPct: number; status: 'OK' | 'WARNING' | 'OVER_BUDGET' } {
+  if (budgetCents <= 0) {
+    return {
+      utilizationPct: actualCents > 0 ? 100 : 0,
+      status: actualCents > 0 ? 'OVER_BUDGET' : 'OK',
+    };
+  }
+  const utilizationPct = Math.round((actualCents / budgetCents) * 10000) / 100;
+  if (utilizationPct > 100) return { utilizationPct, status: 'OVER_BUDGET' };
+  if (utilizationPct >= alertThresholdPct) return { utilizationPct, status: 'WARNING' };
+  return { utilizationPct, status: 'OK' };
+}
 
 const GL_MAP = new Map(CANONICAL_CHART_OF_ACCOUNTS.map((a) => [a.code, a]));
 
@@ -456,6 +481,12 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('tax/') ||
     sub.startsWith('close/') ||
     sub.startsWith('reports/') ||
+    sub === 'cost-centers' ||
+    sub.startsWith('cost-centers/') ||
+    sub === 'budgets' ||
+    sub.startsWith('budgets/') ||
+    sub === 'assets' ||
+    sub.startsWith('assets/') ||
     sub === 'policies/approval' ||
     sub === 'audit-logs' ||
     sub === 'journals/pending-approval' ||
@@ -691,6 +722,12 @@ export async function handleAccountingPost(
     sub.startsWith('fx/') ||
     sub.startsWith('tax/') ||
     sub.startsWith('close/') ||
+    sub === 'cost-centers' ||
+    sub.startsWith('cost-centers/') ||
+    sub === 'budgets' ||
+    sub.startsWith('budgets/') ||
+    sub === 'assets' ||
+    sub.startsWith('assets/') ||
     sub === 'policies/approval' ||
     sub === 'journals/draft' ||
     /^journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(sub)
@@ -702,6 +739,11 @@ export async function handleAccountingPost(
       sub === 'fx/revaluation/post' ||
       sub === 'tax/codes' ||
       sub.startsWith('close/') ||
+      sub === 'cost-centers/allocation-rules' ||
+      sub === 'cost-centers/allocations/run' ||
+      /^budgets\/[0-9a-f-]{36}\/approve$/i.test(sub) ||
+      sub === 'assets/depreciation/run' ||
+      /^assets\/[0-9a-f-]{36}\/(transfer|impairment|dispose)$/i.test(sub) ||
       sub === 'policies/approval' ||
       /^journals\/[0-9a-f-]{36}\/(approve|reject)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {

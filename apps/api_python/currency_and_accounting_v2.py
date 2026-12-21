@@ -271,6 +271,10 @@ GAAP_ACCOUNT_CATALOG: Final[dict[str, tuple[str, str]]] = {
     "1100": ("Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون"),
     "1150": ("Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)"),
     "1190": ("Allowance for Expected Credit Losses (ECL)", "مخصص خسائر الائتمان المتوقعة"),
+    "1500": ("Fleet Trucks & Trailers (PPE)", "أسطول الشاحنات والمقطورات (أصول ثابتة)"),
+    "1510": ("Warehouses, Yards & Equipment (PPE)", "المستودعات والساحات والمعدات (أصول ثابتة)"),
+    "1590": ("Accumulated Depreciation — PPE", "مجمع الإهلاك - الأصول الثابتة"),
+    "1595": ("Accumulated Impairment Loss — PPE", "مجمع خسائر انخفاض القيمة - الأصول الثابتة"),
     "2000": ("Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون"),
     "2100": ("Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين"),
     "2150": ("Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات"),
@@ -285,9 +289,13 @@ GAAP_ACCOUNT_CATALOG: Final[dict[str, tuple[str, str]]] = {
     "4035": ("WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات"),
     "4040": ("SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء"),
     "4100": ("Realized & Unrealized FX Gain", "أرباح فروقات العملة المحققة وغير المحققة"),
+    "4110": ("Gain on Disposal of Fixed Assets", "أرباح استبعاد الأصول الثابتة"),
     "5010": ("Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين"),
     "5100": ("FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل"),
     "6100": ("Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات"),
+    "6200": ("Depreciation Expense — Fleet & Facilities", "مصروف الإهلاك - الأسطول والمنشآت"),
+    "6210": ("Asset Impairment Loss Expense (IAS 36)", "مصروف انخفاض قيمة الأصول (IAS 36)"),
+    "6220": ("Loss on Disposal of Fixed Assets", "خسائر استبعاد الأصول الثابتة"),
 }
 
 

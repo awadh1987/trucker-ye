@@ -125,6 +125,11 @@ class JournalLineInput(BaseModel):
     credit_cents: int = Field(default=0, ge=0)
     tenant_id: uuid.UUID | None = None
     memo: str | None = Field(default=None, max_length=240)
+    cost_center_id: uuid.UUID | None = None
+    corridor_code: str | None = Field(default=None, max_length=32)
+    truck_id: uuid.UUID | None = None
+    shipment_id: uuid.UUID | None = None
+    tender_ref: str | None = Field(default=None, max_length=64)
 
     @model_validator(mode="after")
     def validate_single_sided_positive(self) -> JournalLineInput:
@@ -613,6 +618,11 @@ class AccountingService:
                     original_amount_minor=local_minor,
                     fx_rate_to_usd=effective_fx_rate,
                     memo=line.memo,
+                    cost_center_id=line.cost_center_id,
+                    corridor_code=line.corridor_code,
+                    truck_id=line.truck_id,
+                    shipment_id=line.shipment_id,
+                    tender_ref=line.tender_ref,
                 )
             )
 

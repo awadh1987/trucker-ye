@@ -1274,6 +1274,19 @@ class JournalLine(Base):
     )
     memo: Mapped[str | None] = mapped_column(String(240), nullable=True)
 
+    # Phase 4 Analytical Dimensions (nullable, backward-compatible)
+    cost_center_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    corridor_code: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    truck_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trucks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    shipment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shipments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tender_ref: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+
     journal_entry: Mapped[JournalEntry] = relationship(back_populates="lines")
 
 
@@ -1821,6 +1834,283 @@ class AccountingAuditLog(Base):
 
 
 # ==============================================================================
+# 6a-4. Phase 4 Accounting: Cost/Profit Centers, Budgets & IAS 16/36 Fixed Assets
+# ==============================================================================
+
+
+class CostCenter(Base, TimestampMixin):
+    """Hierarchical cost & profit center (Corridor, Truck, Shipment, Tender, Warehouse, Branch, Donor, Overhead)."""
+
+    __tablename__ = "cost_centers"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_cost_centers_tenant_code"),
+        Index("ix_cost_centers_type", "tenant_id", "center_type"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    parent_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True
+    )
+    code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    center_type: Mapped[str] = mapped_column(String(24), default="CORRIDOR", nullable=False)
+    is_profit_center: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    corridor_code: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    linked_truck_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trucks.id", ondelete="SET NULL"), nullable=True
+    )
+    linked_warehouse_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("warehouses.id", ondelete="SET NULL"), nullable=True
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class CostAllocationRule(Base, TimestampMixin):
+    """Overhead allocation rule distributing source cost center balances across target profit centers."""
+
+    __tablename__ = "cost_allocation_rules"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_cost_alloc_rules_tenant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_cost_center_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_centers.id", ondelete="RESTRICT"), nullable=False
+    )
+    expense_account_code: Mapped[str] = mapped_column(String(16), default="6100", nullable=False)
+    allocation_basis: Mapped[str] = mapped_column(String(24), default="FIXED_PERCENT", nullable=False)
+    targets_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class CostAllocationRun(Base):
+    """Idempotent execution record of an overhead cost allocation for a specific period."""
+
+    __tablename__ = "cost_allocation_runs"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "period_name", name="uq_cost_alloc_run_rule_period"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    rule_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_allocation_rules.id", ondelete="RESTRICT"), nullable=False
+    )
+    period_name: Mapped[str] = mapped_column(String(24), nullable=False)
+    total_allocated_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    executed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AccountingBudget(Base, TimestampMixin):
+    """Annual or cost-center budget header with Maker-Checker SoD approval."""
+
+    __tablename__ = "accounting_budgets"
+    __table_args__ = (
+        CheckConstraint(
+            "approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id",
+            name="ck_budget_sod_maker_neq_checker",
+        ),
+        UniqueConstraint("tenant_id", "fiscal_year_id", "cost_center_id", "version", name="uq_budget_scope_ver"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    fiscal_year_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fiscal_years.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    cost_center_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    name: Mapped[str] = mapped_column(String(160), nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", nullable=False, index=True)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    lines: Mapped[list[BudgetLine]] = relationship(back_populates="budget", cascade="all, delete-orphan")
+
+
+class BudgetLine(Base):
+    """Monthly GL account budget & rolling forecast allocation."""
+
+    __tablename__ = "budget_lines"
+    __table_args__ = (
+        CheckConstraint("period_number >= 1 AND period_number <= 12", name="ck_budget_line_period"),
+        CheckConstraint("budget_cents >= 0 AND forecast_cents >= 0", name="ck_budget_line_nonneg"),
+        CheckConstraint("alert_threshold_pct >= 1 AND alert_threshold_pct <= 200", name="ck_budget_line_thresh"),
+        UniqueConstraint("budget_id", "gl_account_id", "period_number", name="uq_budget_line_acct_period"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    budget_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounting_budgets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    gl_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("gl_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    period_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    budget_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    forecast_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    alert_threshold_pct: Mapped[int] = mapped_column(Integer, default=85, nullable=False)
+    hard_block_over_budget: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    budget: Mapped[AccountingBudget] = relationship(back_populates="lines")
+
+
+class FixedAssetCategory(Base, TimestampMixin):
+    """IAS 16 fixed asset category defining GL accounts and default depreciation policy."""
+
+    __tablename__ = "fixed_asset_categories"
+    __table_args__ = (
+        CheckConstraint("default_useful_life_months > 0", name="ck_fac_life_pos"),
+        CheckConstraint("default_salvage_pct_bps >= 0 AND default_salvage_pct_bps <= 9000", name="ck_fac_salvage_bps"),
+        UniqueConstraint("tenant_id", "code", name="uq_fixed_asset_cat_tenant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    code: Mapped[str] = mapped_column(String(32), nullable=False)
+    name_en: Mapped[str] = mapped_column(String(140), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(140), nullable=False)
+    asset_gl_code: Mapped[str] = mapped_column(String(16), default="1500", nullable=False)
+    accum_depr_gl_code: Mapped[str] = mapped_column(String(16), default="1590", nullable=False)
+    depr_expense_gl_code: Mapped[str] = mapped_column(String(16), default="6200", nullable=False)
+    default_method: Mapped[str] = mapped_column(String(24), default="STRAIGHT_LINE", nullable=False)
+    default_useful_life_months: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
+    default_salvage_pct_bps: Mapped[int] = mapped_column(Integer, default=1000, nullable=False)
+
+
+class FixedAsset(Base, TimestampMixin):
+    """IAS 16 / IAS 36 fleet & facility fixed asset register entry."""
+
+    __tablename__ = "fixed_assets"
+    __table_args__ = (
+        CheckConstraint("acquisition_cost_cents > 0", name="ck_fa_cost_pos"),
+        CheckConstraint("salvage_value_cents >= 0 AND salvage_value_cents <= acquisition_cost_cents", name="ck_fa_salvage_valid"),
+        CheckConstraint("useful_life_months > 0", name="ck_fa_life_pos"),
+        CheckConstraint("accumulated_depreciation_cents >= 0 AND accumulated_impairment_cents >= 0", name="ck_fa_accum_nonneg"),
+        CheckConstraint("net_book_value_cents >= 0", name="ck_fa_nbv_nonneg"),
+        UniqueConstraint("tenant_id", "asset_code", name="uq_fixed_assets_tenant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    category_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fixed_asset_categories.id", ondelete="RESTRICT"), nullable=False
+    )
+    asset_code: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    name_en: Mapped[str] = mapped_column(String(180), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(180), nullable=False)
+    linked_truck_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("trucks.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    linked_warehouse_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("warehouses.id", ondelete="SET NULL"), nullable=True
+    )
+    cost_center_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("cost_centers.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    location_label: Mapped[str] = mapped_column(String(140), default="Aden Fleet Yard", nullable=False)
+    acquisition_date: Mapped[date] = mapped_column(Date, nullable=False)
+    in_service_date: Mapped[date] = mapped_column(Date, nullable=False)
+    acquisition_cost_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    salvage_value_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    useful_life_months: Mapped[int] = mapped_column(Integer, nullable=False)
+    depreciation_method: Mapped[str] = mapped_column(String(24), default="STRAIGHT_LINE", nullable=False)
+    accumulated_depreciation_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    accumulated_impairment_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    net_book_value_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    months_depreciated: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="ACTIVE", nullable=False, index=True)
+    disposal_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    disposal_proceeds_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    capitalization_journal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class AssetDepreciationSchedule(Base):
+    """Idempotent monthly depreciation ledger row per fixed asset and period."""
+
+    __tablename__ = "asset_depreciation_schedules"
+    __table_args__ = (
+        CheckConstraint("depreciation_cents > 0", name="ck_ads_depr_pos"),
+        UniqueConstraint("asset_id", "period_name", name="uq_asset_depr_period"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fixed_assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    period_name: Mapped[str] = mapped_column(String(24), nullable=False)
+    depreciation_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    accumulated_after_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    nbv_after_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AssetEvent(Base):
+    """Lifecycle audit log for fixed assets (CAPITALIZATION, DEPRECIATION, TRANSFER, IMPAIRMENT, DISPOSAL)."""
+
+    __tablename__ = "asset_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fixed_assets.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    event_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    event_date: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    notes: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+# ==============================================================================
 # 6b. End-to-End Supply Chain & Procurement (PR -> RFQ/Bid -> PO/LTA -> GRN)
 # ==============================================================================
 
@@ -2123,6 +2413,10 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("1100", "Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1190", "Allowance for Expected Credit Losses (ECL)", "مخصص خسائر الائتمان المتوقعة", AccountCategory.ASSET, NormalBalance.CREDIT),
+    ("1500", "Fleet Trucks & Trailers (PPE)", "أسطول الشاحنات والمقطورات (أصول ثابتة)", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1510", "Warehouses, Yards & Equipment (PPE)", "المستودعات والساحات والمعدات (أصول ثابتة)", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1590", "Accumulated Depreciation — PPE", "مجمع الإهلاك - الأصول الثابتة", AccountCategory.ASSET, NormalBalance.CREDIT),
+    ("1595", "Accumulated Impairment Loss — PPE", "مجمع خسائر انخفاض القيمة - الأصول الثابتة", AccountCategory.ASSET, NormalBalance.CREDIT),
     ("2000", "Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2100", "Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2150", "Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات", AccountCategory.LIABILITY, NormalBalance.CREDIT),
@@ -2137,9 +2431,19 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("4035", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4040", "SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4100", "Realized & Unrealized FX Gain", "أرباح فروقات العملة المحققة وغير المحققة", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4110", "Gain on Disposal of Fixed Assets", "أرباح استبعاد الأصول الثابتة", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("5010", "Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5100", "FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6100", "Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("6200", "Depreciation Expense — Fleet & Facilities", "مصروف الإهلاك - الأسطول والمنشآت", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("6210", "Asset Impairment Loss Expense (IAS 36)", "مصروف انخفاض قيمة الأصول (IAS 36)", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("6220", "Loss on Disposal of Fixed Assets", "خسائر استبعاد الأصول الثابتة", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+]
+
+DEFAULT_FIXED_ASSET_CATEGORIES_SEED: list[tuple[str, str, str, str, str, str, str, int, int]] = [
+    ("HEAVY_TRUCKS", "Heavy Commercial Trucks", "الشاحنات التجارية الثقيلة", "1500", "1590", "6200", "STRAIGHT_LINE", 60, 1000),
+    ("TRAILERS_REEFERS", "Trailers, Flatbeds & Reefers", "المقطورات والسطحات والبرادات", "1500", "1590", "6200", "STRAIGHT_LINE", 84, 1000),
+    ("WAREHOUSE_EQUIPMENT", "Warehouses, Forklifts & Yards", "المستودعات والرافعات والساحات", "1510", "1590", "6200", "STRAIGHT_LINE", 120, 500),
 ]
 
 DEFAULT_TAX_CODES_SEED: list[tuple[str, str, str, str, str, str, int]] = [
@@ -2256,6 +2560,29 @@ async def seed_accounting_defaults(
                     rate_bps=rate_bps,
                     effective_from=date(2025, 1, 1),
                     effective_to=None,
+                )
+            )
+    # Seed default IAS 16 Fixed Asset categories idempotently
+    existing_cats = {
+        c.code: c
+        for c in (
+            await session.scalars(select(FixedAssetCategory).where(FixedAssetCategory.tenant_id.is_(None)))
+        ).all()
+    }
+    for code, name_en, name_ar, a_gl, ad_gl, de_gl, method, life_m, salvage_bps in DEFAULT_FIXED_ASSET_CATEGORIES_SEED:
+        if code not in existing_cats:
+            session.add(
+                FixedAssetCategory(
+                    tenant_id=None,
+                    code=code,
+                    name_en=name_en,
+                    name_ar=name_ar,
+                    asset_gl_code=a_gl,
+                    accum_depr_gl_code=ad_gl,
+                    depr_expense_gl_code=de_gl,
+                    default_method=method,
+                    default_useful_life_months=life_m,
+                    default_salvage_pct_bps=salvage_bps,
                 )
             )
     await session.flush()
