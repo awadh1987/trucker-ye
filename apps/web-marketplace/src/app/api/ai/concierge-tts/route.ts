@@ -1,4 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
+import {
+  buildSynthIdDisclosure,
+  TRUCKER_GEMINI_MODELS,
+} from "@/lib/aiVoiceCopilotConfig";
 
 export const dynamic = "force-dynamic";
 
@@ -69,25 +73,44 @@ export async function POST(req: NextRequest) {
       ? ACCENT_TTS_STYLES[accent]
       : "Speak the following text in a warm, natural, conversational English logistics concierge voice:";
 
-    const resp = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: `${stylePrefix}\n\n${text}` }] }],
-          generationConfig: {
-            responseModalities: ["AUDIO"],
-            speechConfig: {
-              voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
-            },
-          },
-        }),
-        signal: AbortSignal.timeout(20000),
-      }
-    );
+    const primaryTtsModel =
+      (process.env.TRUCKER_GEMINI_TTS_MODEL || "").trim() || TRUCKER_GEMINI_MODELS.tts;
+    const fallbackTtsModel =
+      (process.env.TRUCKER_GEMINI_TTS_FALLBACK_MODEL || "").trim() ||
+      TRUCKER_GEMINI_MODELS.ttsFallback;
+    const candidateModels =
+      primaryTtsModel === fallbackTtsModel
+        ? [primaryTtsModel]
+        : [primaryTtsModel, fallbackTtsModel];
 
-    if (!resp.ok) {
+    let resp: Response | null = null;
+    let usedModel = primaryTtsModel;
+    for (const model of candidateModels) {
+      usedModel = model;
+      const attempt = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: `${stylePrefix}\n\n${text}` }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: {
+                voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } },
+              },
+            },
+          }),
+          signal: AbortSignal.timeout(20000),
+        }
+      );
+      if (attempt.ok) {
+        resp = attempt;
+        break;
+      }
+    }
+
+    if (!resp || !resp.ok) {
       return NextResponse.json({ error: "Neural TTS temporarily unavailable." }, { status: 502 });
     }
 
@@ -101,6 +124,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Neural TTS returned empty audio." }, { status: 502 });
     }
 
+    const aiDisclosure = buildSynthIdDisclosure(usedModel, "AUDIO");
     const mime = inline.mimeType || "audio/L16;codec=pcm;rate=24000";
     if (/pcm|l16/i.test(mime)) {
       const rateMatch = mime.match(/rate=(\d+)/);
@@ -112,7 +136,9 @@ export async function POST(req: NextRequest) {
         voice,
         accent,
         locale,
+        model: usedModel,
         provider: "gemini-tts",
+        aiDisclosure,
       });
     }
 
@@ -123,7 +149,9 @@ export async function POST(req: NextRequest) {
       voice,
       accent,
       locale,
+      model: usedModel,
       provider: "gemini-tts",
+      aiDisclosure,
     });
   } catch {
     return NextResponse.json({ error: "Neural TTS temporarily unavailable." }, { status: 502 });

@@ -973,6 +973,7 @@ from apps.api_python.accounting_phase5_router import router as accounting_phase5
 from apps.api_python.phase8_global_router import router as phase8_global_router
 from apps.api_python.phase9_multimodal_ungm_router import router as phase9_multimodal_ungm_router
 from apps.api_python.phase10_scoped_chat_router import router as phase10_scoped_chat_router
+from apps.api_python.phase11_ai_copilot_router import router as phase11_ai_copilot_router
 app.include_router(accounting_phase2_router)
 app.include_router(accounting_phase3_router)
 app.include_router(accounting_phase4_router)
@@ -980,3 +981,4 @@ app.include_router(accounting_phase5_router)
 app.include_router(phase8_global_router)
 app.include_router(phase9_multimodal_ungm_router)
 app.include_router(phase10_scoped_chat_router)
+app.include_router(phase11_ai_copilot_router)

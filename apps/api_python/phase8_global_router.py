@@ -35,6 +35,10 @@ from apps.api_python.ai_logistics_solver import (
     SolverResponse,
     solve_logistics_problem,
 )
+from apps.api_python.phase11_ai_copilot_router import (
+    build_ai_disclosure,
+    get_configured_gemini_models,
+)
 from apps.api_python.models import (
     AiToolProvenanceLog,
     AiVoiceSession,
@@ -540,6 +544,7 @@ async def _mint_voice_ephemeral_session(
     session: AsyncSession,
 ) -> dict[str, Any]:
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    local_tid = await _resolve_local_tenant_id(session, scoped_tid)
     local_uid = await _resolve_local_user_id(session, actor.user_id)
     now = datetime.now(timezone.utc)
     expires_at = now + timedelta(seconds=body.ttl_seconds)
@@ -553,13 +558,18 @@ async def _mint_voice_ephemeral_session(
     ).hexdigest()
     ephemeral_token = f"{token_id}.{int(expires_at.timestamp())}.{sig}"
     token_hash = hashlib.sha256(ephemeral_token.encode("utf-8")).hexdigest()
+    resolved_model = (
+        body.model_name
+        if body.model_name != "gemini-2.5-flash-native-audio"
+        else get_configured_gemini_models()["live_audio"]
+    )
 
     voice_sess = AiVoiceSession(
-        tenant_id=scoped_tid,
+        tenant_id=local_tid,
         tenant_slug=actor.tenant_slug,
         user_id=local_uid,
         provider="GEMINI_LIVE",
-        model_name=body.model_name,
+        model_name=resolved_model,
         ephemeral_token_id=token_id,
         ephemeral_token_hash=token_hash,
         locale=body.locale,
@@ -571,18 +581,24 @@ async def _mint_voice_ephemeral_session(
     session.add(
         AiToolProvenanceLog(
             session_id=voice_sess.id,
-            tenant_id=scoped_tid,
+            tenant_id=local_tid,
             tenant_slug=actor.tenant_slug,
             actor_user_id=local_uid,
             agent_name="GEMINI_LIVE",
             tool_name="mint_ephemeral_voice_session",
             args_sha256=_canonical_sha256(
-                {"mode": body.mode, "locale": body.locale, "dialect_glossary": body.dialect_glossary}
+                {
+                    "mode": body.mode,
+                    "locale": body.locale,
+                    "dialect_glossary": body.dialect_glossary,
+                    "model_name": resolved_model,
+                }
             ),
             redacted_args_json={
                 "mode": body.mode,
                 "locale": body.locale,
                 "dialect_glossary": body.dialect_glossary,
+                "model_name": resolved_model,
             },
             outcome_status="EXECUTED",
         )
@@ -598,6 +614,7 @@ async def _mint_voice_ephemeral_session(
         "locale": voice_sess.locale,
         "ttl_seconds": body.ttl_seconds,
         "expires_at": expires_at.isoformat(),
+        "ai_disclosure": build_ai_disclosure(voice_sess.model_name, "AUDIO"),
     }
 
 

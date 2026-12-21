@@ -55,6 +55,7 @@ import { TenantKybVerificationPanel } from './TenantKybVerificationPanel';
 import { TenantStandaloneShell } from './TenantStandaloneShell';
 import { TendersPortalConsole } from './TendersPortalConsole';
 import { TruckControlPanelModal } from './TruckControlPanelModal';
+import { VoiceCopilotControlPanel } from './VoiceCopilotControlPanel';
 
 interface WorkspaceTruckItem extends TruckUnitSummary {
   is_public_listed?: boolean;
@@ -1809,6 +1810,10 @@ export function TenantOperationsWorkspace({
         {activeTab === 'CHAT' && (
           <section className="space-y-4">
             <ScopedChatAndSolverPanel
+              locale={locale === 'ar' ? 'ar' : 'en'}
+              tenantSlug={tenant.slug}
+            />
+            <VoiceCopilotControlPanel
               locale={locale === 'ar' ? 'ar' : 'en'}
               tenantSlug={tenant.slug}
             />
