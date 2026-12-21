@@ -480,7 +480,17 @@ def _is_2fa_enabled() -> bool:
 
 
 class RegisterReq(BaseModel):
-    track: Literal["TRUCKER", "FLEET", "SHIPPER", "HYBRID"] = "SHIPPER"
+    track: Literal[
+        "TRUCKER",
+        "FLEET",
+        "SHIPPER",
+        "HYBRID",
+        "NGO_HUMANITARIAN",
+        "CUSTOMS_BROKER",
+        "SEA_CARRIER_LINE",
+        "AIR_CARRIER_CARGO",
+        "WAREHOUSE_OPERATOR",
+    ] = "SHIPPER"
     full_name_ar: str = Field(..., min_length=2, max_length=160)
     full_name_en: str = Field(default="", max_length=160)
     email: str = Field(..., min_length=4, max_length=200)
@@ -646,29 +656,73 @@ async def register_user(p: RegisterReq):
             )
 
         if p.track == "TRUCKER":
-            t_type, u_role, active_role, avail_roles = (
-                TenantType.CARRIER_FLEET,
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.OWNER_OPERATOR,
+                "OWNER_OPERATOR",
                 UserRole.DRIVER,
                 "DRIVER",
                 ["DRIVER", "CARRIER"],
             )
         elif p.track == "FLEET":
-            t_type, u_role, active_role, avail_roles = (
+            t_type, canonical_t, u_role, active_role, avail_roles = (
                 TenantType.CARRIER_FLEET,
+                "CARRIER_FLEET",
                 UserRole.CARRIER_ADMIN,
                 "CARRIER",
                 ["CARRIER", "DRIVER"],
             )
         elif p.track == "HYBRID":
-            t_type, u_role, active_role, avail_roles = (
+            t_type, canonical_t, u_role, active_role, avail_roles = (
                 TenantType.FREIGHT_BROKER,
+                "FREIGHT_FORWARDER_3PL",
                 UserRole.BROKER_AGENT,
                 "CARRIER",
                 ["CARRIER", "SHIPPER", "BROKER"],
             )
+        elif p.track == "NGO_HUMANITARIAN":
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.NGO_HUMANITARIAN,
+                "UN_NGO_HUMANITARIAN",
+                UserRole.NGO_ADMIN,
+                "NGO",
+                ["NGO", "SHIPPER"],
+            )
+        elif p.track == "CUSTOMS_BROKER":
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.CUSTOMS_BROKER,
+                "CUSTOMS_BROKER",
+                UserRole.CUSTOMS_BROKER,
+                "CUSTOMS_BROKER",
+                ["CUSTOMS_BROKER"],
+            )
+        elif p.track == "SEA_CARRIER_LINE":
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.SEA_CARRIER_LINE,
+                "SEA_CARRIER_LINE",
+                UserRole.CARRIER_ADMIN,
+                "CARRIER",
+                ["CARRIER"],
+            )
+        elif p.track == "AIR_CARRIER_CARGO":
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.AIR_CARRIER_CARGO,
+                "AIR_CARRIER_CARGO",
+                UserRole.CARRIER_ADMIN,
+                "CARRIER",
+                ["CARRIER"],
+            )
+        elif p.track == "WAREHOUSE_OPERATOR":
+            t_type, canonical_t, u_role, active_role, avail_roles = (
+                TenantType.WAREHOUSE_OPERATOR,
+                "WAREHOUSE_OPERATOR",
+                UserRole.WAREHOUSE_MANAGER,
+                "SHIPPER",
+                ["SHIPPER"],
+            )
         else:
-            t_type, u_role, active_role, avail_roles = (
+            t_type, canonical_t, u_role, active_role, avail_roles = (
                 TenantType.SHIPPER_ENTERPRISE,
+                "SHIPPER_COMMERCIAL",
                 UserRole.SHIPPER_ADMIN,
                 "SHIPPER",
                 ["SHIPPER"],
@@ -692,6 +746,7 @@ async def register_user(p: RegisterReq):
             name_en=company_en,
             name_ar=company_ar,
             tenant_type=t_type,
+            canonical_tenant_type=canonical_t,
             default_currency=pref_currency,
             default_locale=pref_locale,
             kyc_verified=False,

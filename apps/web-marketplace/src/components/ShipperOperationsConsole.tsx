@@ -33,7 +33,10 @@ import {
   formatTruckPrimaryPrice,
   matchTrucksToShipment,
   type BookingMode,
+  type CargoManifestLine,
   type DirectTruckRentalRecord,
+  type EquipmentUnitAllocation,
+  type PricingRateLine,
   type ShipmentBidRecord,
   type ShipmentPricingProfile,
   type ShipmentSkuItem,
@@ -47,6 +50,8 @@ import { canAccessShipperPortal, getPrimaryPortalForUser } from '../lib/portalVi
 import { OnboardingChecklistBanner } from './OnboardingChecklistBanner';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { HubSearchCombobox } from './HubSearchCombobox';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
+import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
 import { EquipmentSelect } from './EquipmentSelect';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { estimateCorridorRoadKm, findClientHub } from '../lib/hubsCatalog';
@@ -98,6 +103,13 @@ export function ShipperOperationsConsole() {
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [busyId, setBusyId] = useState<string>('');
   const [copiedId, setCopiedId] = useState<string>('');
+  const [originPortCode, setOriginPortCode] = useState<string>('OMSLL');
+  const [destPortCode, setDestPortCode] = useState<string>('YE-SAH-HUB');
+  const [manifestEquipmentUnits, setManifestEquipmentUnits] = useState<EquipmentUnitAllocation[]>([
+    { equipment_code: 'FLATBED_12M', group: 'TRUCK', quantity: 1 },
+  ]);
+  const [manifestCargoLines, setManifestCargoLines] = useState<CargoManifestLine[]>([]);
+  const [manifestPricingLines, setManifestPricingLines] = useState<PricingRateLine[]>([]);
   const [chatShipmentId, setChatShipmentId] = useState<string>('');
   const [docModalOpId, setDocModalOpId] = useState<string | null>(null);
   const [paymentModalOp, setPaymentModalOp] = useState<{ id: string; ref?: string } | null>(null);
@@ -1136,6 +1148,36 @@ export function ShipperOperationsConsole() {
               </label>
 
               <div>
+                <GlobalPortCombobox
+                  value={originPortCode}
+                  onChange={(code, port) => {
+                    setOriginPortCode(code);
+                    if (port?.unlocode && port.country_iso2) {
+                      const mapped = port.code.startsWith('YE') ? port.code : originHubCode;
+                      setOriginHubCode(mapped);
+                    }
+                  }}
+                  locale={locale}
+                  label={t('Global Origin Port / Airport / Border (UN/LOCODE · IATA)', 'ميناء / مطار / منفذ الانطلاق العالمي (UN/LOCODE · IATA)')}
+                />
+              </div>
+
+              <div>
+                <GlobalPortCombobox
+                  value={destPortCode}
+                  onChange={(code, port) => {
+                    setDestPortCode(code);
+                    if (port?.unlocode && port.country_iso2) {
+                      const mapped = port.code.startsWith('YE') ? port.code : destHubCode;
+                      setDestHubCode(mapped);
+                    }
+                  }}
+                  locale={locale}
+                  label={t('Global Destination Port / Airport / Checkpoint', 'ميناء / مطار / نقطة التسليم العالمية')}
+                />
+              </div>
+
+              <div>
                 <HubSearchCombobox
                   value={originHubCode}
                   onChange={(code) => {
@@ -1157,6 +1199,19 @@ export function ShipperOperationsConsole() {
                 />
               </div>
             </div>
+
+            {/* Phase 12 Multi-Unit Cargo Manifest (FM-Sheet) & Multi-Line Rate Card Builder */}
+            <ManifestAndRateCardBuilder
+              locale={locale}
+              isUnNgoZeroFee={String(user?.tenant_type || '').toUpperCase().includes('NGO')}
+              equipmentUnits={manifestEquipmentUnits}
+              onEquipmentUnitsChange={setManifestEquipmentUnits}
+              cargoLines={manifestCargoLines}
+              onCargoLinesChange={(lines) => setManifestCargoLines(lines)}
+              pricingLines={manifestPricingLines}
+              onPricingLinesChange={setManifestPricingLines}
+              showStickyCalculator
+            />
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
               <label className="space-y-1.5">

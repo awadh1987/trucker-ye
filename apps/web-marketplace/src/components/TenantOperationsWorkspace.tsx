@@ -35,7 +35,12 @@ import {
   X,
 } from 'lucide-react';
 import {
+  getTenantCapabilityProfile,
+  isTabEnabledForTenant,
   isTenantKybApproved,
+  type CargoManifestLine,
+  type EquipmentUnitAllocation,
+  type PricingRateLine,
   type ShipmentSummary,
   type TenantDbRoutingPublic,
   type TenantKybDossier,
@@ -46,6 +51,7 @@ import type { PgTenantClientRequestRow, PgTenantUserRow } from '../lib/pgPlatfor
 import { useTrucker } from '../context/TruckerContext';
 import { EquipmentSelect } from './EquipmentSelect';
 import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
+import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
 import { MultimodalUngmControlPanel } from './MultimodalUngmControlPanel';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { PartyWorkspaceNav, type PartyWorkspaceTabId } from './PartyWorkspaceNav';
@@ -137,7 +143,7 @@ export function TenantOperationsWorkspace({
 }: TenantOperationsWorkspaceProps) {
   const { t, locale, user, formatMoney, authFetch, isStandaloneTenantHost, theme, setTheme } = useTrucker();
   const [tenant, setTenant] = useState<TenantPublicProfile>(initialTenant);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
+  const [rawActiveTab, setActiveTab] = useState<WorkspaceTab>(() =>
     normalizeInitialWorkspaceTab(initialTab)
   );
 
@@ -154,6 +160,13 @@ export function TenantOperationsWorkspace({
       }
     }
   };
+
+  // Phase 12 Multi-Unit Manifest & Rate Card workspace draft state
+  const [wsEquipmentUnits, setWsEquipmentUnits] = useState<EquipmentUnitAllocation[]>([
+    { equipment_code: '40RF', group: 'SEA_CONTAINER', quantity: 1 },
+  ]);
+  const [wsCargoLines, setWsCargoLines] = useState<CargoManifestLine[]>([]);
+  const [wsPricingLines, setWsPricingLines] = useState<PricingRateLine[]>([]);
 
   // Trucks & Control Panel state
   const [trucks, setTrucks] = useState<WorkspaceTruckItem[]>(initialTrucks);
@@ -269,13 +282,13 @@ export function TenantOperationsWorkspace({
           kind: 'ok',
           text: nextState
             ? t(
-                `Unit ${tr.plate} is now published to the public trucker-ye.online/market exchange.`,
-                `تم نشر الشاحنة ${tr.plate} في سوق trucker-ye.online/market العام.`
-              )
+              `Unit ${tr.plate} is now published to the public trucker-ye.online/market exchange.`,
+              `تم نشر الشاحنة ${tr.plate} في سوق trucker-ye.online/market العام.`
+            )
             : t(
-                `Unit ${tr.plate} is now private to ${tenant.slug}.trucker-ye.online only.`,
-                `أصبحت الشاحنة ${tr.plate} خاصة ببوابة ${tenant.slug}.trucker-ye.online فقط.`
-              ),
+              `Unit ${tr.plate} is now private to ${tenant.slug}.trucker-ye.online only.`,
+              `أصبحت الشاحنة ${tr.plate} خاصة ببوابة ${tenant.slug}.trucker-ye.online فقط.`
+            ),
         });
       }
     } finally {
@@ -418,14 +431,14 @@ export function TenantOperationsWorkspace({
         prev.map((u) =>
           u.id === target.id
             ? {
-                ...u,
-                role: patch.role ?? u.role,
-                is_active: patch.is_active !== undefined ? patch.is_active : u.is_active,
-                assigned_truck_plate:
-                  patch.assigned_truck_plate !== undefined
-                    ? patch.assigned_truck_plate || null
-                    : u.assigned_truck_plate,
-              }
+              ...u,
+              role: patch.role ?? u.role,
+              is_active: patch.is_active !== undefined ? patch.is_active : u.is_active,
+              assigned_truck_plate:
+                patch.assigned_truck_plate !== undefined
+                  ? patch.assigned_truck_plate || null
+                  : u.assigned_truck_plate,
+            }
             : u
         )
       );
@@ -664,10 +677,103 @@ export function TenantOperationsWorkspace({
   ].filter((m) => m.show);
 
   const tenantTypeUpper = String(tenant.tenant_type || user?.tenant_type || 'CARRIER').toUpperCase();
+  const capability = useMemo(
+    () => getTenantCapabilityProfile(tenant.tenant_type || user?.tenant_type, roleLabel),
+    [tenant.tenant_type, user?.tenant_type, roleLabel]
+  );
   const isCarrierIdentity =
-    tenantTypeUpper === 'CARRIER' || roleLabel === 'CARRIER_ADMIN' || roleLabel === 'DRIVER';
-  const isCustomsIdentity =
-    tenantTypeUpper === 'CUSTOMS_BROKER' || roleLabel === 'CUSTOMS_BROKER';
+    capability.canonicalType === 'CARRIER_FLEET' || capability.canonicalType === 'OWNER_OPERATOR';
+  const isCustomsIdentity = capability.canonicalType === 'CUSTOMS_BROKER';
+  const isUnNgoIdentity = capability.canonicalType === 'UN_NGO_HUMANITARIAN';
+  const activeTab: WorkspaceTab = isTabEnabledForTenant(
+    rawActiveTab,
+    tenant.tenant_type || user?.tenant_type,
+    roleLabel
+  )
+    ? rawActiveTab
+    : 'OVERVIEW';
+
+  const kpiValueMap: Record<string, string | number> = {
+    ACTIVE_TRUCKS: activeTrucks.length,
+    TENANT_USERS: tenantUsers.length,
+    CLIENT_REQUESTS: clientRequests.length,
+    DB_HEALTH: dbRouting?.last_health_status || 'HEALTHY',
+    ACTIVE_TENDERS: Math.max(shipments.length, clientRequests.length),
+    FREIGHT_MANIFESTS: wsCargoLines.length > 0 ? wsCargoLines.length : shipments.length,
+    CUSTOMS_EXEMPTIONS: isUnNgoIdentity ? Math.max(1, shipments.length) : shipments.length,
+    DONOR_CARGO_BATCHES: wsCargoLines.length > 0 ? wsCargoLines.length : Math.max(shipments.length, 0),
+    ACTIVE_SHIPMENTS: shipments.length,
+    VESSEL_VOYAGES: shipments.length,
+    CONTAINERS_BOOKED: wsEquipmentUnits.reduce((acc, u) => acc + u.quantity, 0),
+    AIR_FLIGHTS_AWB: shipments.length,
+    COLD_CHAIN_SLOTS: wsEquipmentUnits.reduce((acc, u) => acc + u.quantity, 0),
+    CLEARANCE_FILES: clientRequests.length + shipments.length,
+    WH_PALLETS_CBM: wsCargoLines.reduce((acc, l) => acc + (l.pallets || 0), 0),
+    SLED_ALERTS: wsCargoLines.filter((l) => Boolean(l.sled_expiry_date)).length,
+  };
+
+  const handlePrimaryCapabilityCta = () => {
+    if (capability.primaryCtaOpensTruckModal && capability.showsFleetWidgets) {
+      openAddTruckOrUpgrade();
+      return;
+    }
+    selectTab(capability.primaryCtaTab as WorkspaceTab);
+  };
+
+  const allNavItems: Array<{ id: WorkspaceTab; en: string; ar: string; badge?: string }> = [
+    { id: 'OVERVIEW', en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
+    { id: 'FLEET', en: 'Fleet', ar: 'الأسطول', badge: String(trucks.length) },
+    { id: 'USERS', en: 'Users & Drivers', ar: 'المستخدمون والسائقون', badge: String(tenantUsers.length) },
+    {
+      id: 'OPERATIONS',
+      en: isUnNgoIdentity ? 'ePOD & Aid Operations' : 'Operations & سند',
+      ar: isUnNgoIdentity ? 'العمليات الإغاثية وePOD' : 'الطلبات والشحنات والسندات',
+    },
+    {
+      id: 'MULTIMODAL',
+      en: isUnNgoIdentity ? 'Manifests & Exemptions' : 'Sea / Air / Land & Manifests',
+      ar: isUnNgoIdentity ? 'المنافيست والإعفاءات' : 'بحري / جوي / بري والمنافيست',
+    },
+    {
+      id: 'TENDERS',
+      en: isCarrierIdentity
+        ? 'Tenders & Bids'
+        : isCustomsIdentity
+          ? 'Tender Shipments'
+          : isUnNgoIdentity
+            ? 'Sealed Tenders & Convoys'
+            : 'Tendering & Convoys',
+      ar: isCarrierIdentity
+        ? 'المناقصات والعطاءات'
+        : isCustomsIdentity
+          ? 'شحنات المناقصات'
+          : isUnNgoIdentity
+            ? 'المناقصات المختومة والقوافل'
+            : 'المناقصات والقوافل',
+      badge: capability.showsFleetWidgets && isCarrierIdentity ? `${certifiedTrucksCount}/5` : undefined,
+    },
+    {
+      id: 'PROCUREMENT',
+      en: isCarrierIdentity
+        ? 'RFQs & Transport Orders'
+        : isCustomsIdentity
+          ? 'Customs & 3PL RFQs'
+          : 'Procurement (PR→PO→GRN)',
+      ar: isCarrierIdentity
+        ? 'طلبات العروض وأوامر النقل'
+        : isCustomsIdentity
+          ? 'عروض التخليص و3PL'
+          : 'المشتريات وسلسلة الإمداد',
+    },
+    { id: 'VAULT', en: 'Vault & Qualification', ar: 'الخزنة والتأهيل' },
+    { id: 'KYB', en: 'KYB & Legal Docs', ar: 'التوثيق القانوني والتراخيص' },
+    { id: 'CHAT', en: 'Operational Chat', ar: 'التواصل التشغيلي' },
+    { id: 'BRANDING', en: 'Organization & Branding', ar: 'المؤسسة والهوية' },
+  ];
+
+  const visibleNavItems = allNavItems.filter((item) =>
+    isTabEnabledForTenant(item.id, tenant.tenant_type || user?.tenant_type, roleLabel)
+  );
 
   return (
     <TenantStandaloneShell tenant={tenant} activeNav="portal" supportPhone={orgPhone}>
@@ -684,7 +790,10 @@ export function TenantOperationsWorkspace({
                   className="px-2.5 py-1 rounded-lg font-bold text-slate-950"
                   style={{ backgroundColor: primaryColor }}
                 >
-                  {roleLabel}
+                  {capability.canonicalType}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-400 font-bold">
+                  {t(capability.badgeEn, capability.badgeAr)}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
                   <Database className="w-3.5 h-3.5" />
@@ -697,8 +806,8 @@ export function TenantOperationsWorkspace({
               </h1>
               <p className="text-xs sm:text-sm theme-muted">
                 {t(
-                  'Complete sovereign tenant control suite: Fleet & Media Control Panel, Users & Drivers Management, Client Requests/ePOD/سند Operations, Live Chat, and Brand Settings.',
-                  'منظومة التشغيل المؤسسية الكاملة: لوحة التحكم بالشاحنات والوسائط، إدارة المستخدمين والسائقين، طلبات العملاء والسندات (ePOD)، التواصل التشغيلي، وإعدادات الهوية.'
+                  `${capability.identityEn} · Sovereign tenant operations workspace tailored strictly to ${capability.canonicalType} capabilities.`,
+                  `${capability.identityAr} · مساحة عمل مؤسسية سيادية مخصصة لصلاحيات ${capability.canonicalType}.`
                 )}
               </p>
             </div>
@@ -706,12 +815,12 @@ export function TenantOperationsWorkspace({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={openAddTruckOrUpgrade}
+                onClick={handlePrimaryCapabilityCta}
                 className="px-4 py-2 rounded-xl text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition-opacity"
                 style={{ backgroundColor: primaryColor }}
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>{t('Register Truck', 'تسجيل شاحنة')}</span>
+                <span>{t(capability.primaryCtaEn, capability.primaryCtaAr)}</span>
               </button>
               <Link
                 href={isStandaloneTenantHost ? '/client-portal' : `/${tenant.slug}/client-portal`}
@@ -731,36 +840,34 @@ export function TenantOperationsWorkspace({
             </div>
           </div>
 
-          {/* KPI Strip */}
+          {/* Capability-Aware KPI Strip (Non-fleet tenants NEVER see fleet/truck KPIs) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <div className="font-mono text-2xl font-extrabold" style={{ color: primaryColor }}>
-                {activeTrucks.length}
-              </div>
-              <div className="text-xs theme-muted">{t('Active Fleet Units', 'شاحنات الأسطول النشطة')}</div>
-            </div>
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <div className="font-mono text-2xl font-extrabold text-emerald-600 dark:text-emerald-400">
-                {tenantUsers.length}
-              </div>
-              <div className="text-xs theme-muted">{t('Tenant Users & Drivers', 'المستخدمون والسائقون')}</div>
-            </div>
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <div className="font-mono text-2xl font-extrabold text-sky-600 dark:text-sky-400">
-                {clientRequests.length}
-              </div>
-              <div className="text-xs theme-muted">{t('Client Portal Requests', 'طلبات بوابة العملاء')}</div>
-            </div>
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-              <div className="font-mono text-sm font-extrabold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5 pt-1">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span>{dbRouting?.last_health_status || 'HEALTHY'}</span>
-              </div>
-              <div className="text-xs theme-muted mt-1">{t('Isolated PG Status', 'حالة القاعدة المعزولة')}</div>
-            </div>
+            {capability.kpis.map((kpi) => {
+              const val = kpiValueMap[kpi.key] ?? 0;
+              const colorClass =
+                kpi.accent === 'emerald'
+                  ? 'text-emerald-400'
+                  : kpi.accent === 'sky'
+                    ? 'text-sky-400'
+                    : kpi.accent === 'violet'
+                      ? 'text-violet-400'
+                      : 'text-amber-400';
+              return (
+                <div
+                  key={kpi.key}
+                  className="rounded-2xl border border-amber-500/20 bg-slate-950/70 p-4"
+                >
+                  <div className={`font-mono text-2xl font-extrabold ${colorClass} flex items-center gap-1.5`}>
+                    {kpi.key === 'DB_HEALTH' && <ShieldCheck className="w-4 h-4 shrink-0" />}
+                    <span>{val}</span>
+                  </div>
+                  <div className="text-xs text-slate-400 mt-0.5">{t(kpi.labelEn, kpi.labelAr)}</div>
+                </div>
+              );
+            })}
           </div>
 
-          {/* Unified Party Workspace Navigation (Obsidian/Amber, RTL/LTR, Vault/Qualification & Billing Gate) */}
+          {/* Unified Party Workspace Navigation (Strictly filtered by Tenant Taxonomy Capability Matrix) */}
           <PartyWorkspaceNav
             locale={locale === 'ar' ? 'ar' : 'en'}
             activeTab={activeTab}
@@ -772,46 +879,12 @@ export function TenantOperationsWorkspace({
             maxActiveTrucks={truckQuota.maxActiveTrucks}
             tierNameEn={truckQuota.tierNameEn}
             tierNameAr={truckQuota.tierNameAr}
+            showsFleetWidgets={capability.showsFleetWidgets}
+            capabilityBadgeEn={capability.badgeEn}
+            capabilityBadgeAr={capability.badgeAr}
             dbRouting={dbRouting}
             isolatedDbName={isolatedDbName}
-            items={[
-              { id: 'OVERVIEW', en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
-              { id: 'FLEET', en: 'Fleet', ar: 'الأسطول', badge: String(trucks.length) },
-              { id: 'USERS', en: 'Users & Drivers', ar: 'المستخدمون والسائقون', badge: String(tenantUsers.length) },
-              { id: 'OPERATIONS', en: 'Operations & سند', ar: 'الطلبات والشحنات والسندات' },
-              { id: 'MULTIMODAL', en: 'Sea / Air / Land & UNGM', ar: 'بحري / جوي / بري وUNGM' },
-              {
-                id: 'TENDERS',
-                en: isCarrierIdentity
-                  ? 'Tenders & Bids'
-                  : isCustomsIdentity
-                    ? 'Tender Shipments'
-                    : 'Tendering & Convoys',
-                ar: isCarrierIdentity
-                  ? 'المناقصات والعطاءات'
-                  : isCustomsIdentity
-                    ? 'شحنات المناقصات'
-                    : 'المناقصات والقوافل',
-                badge: isCarrierIdentity ? `${certifiedTrucksCount}/5` : undefined,
-              },
-              {
-                id: 'PROCUREMENT',
-                en: isCarrierIdentity
-                  ? 'RFQs & Transport Orders'
-                  : isCustomsIdentity
-                    ? 'Customs & 3PL RFQs'
-                    : 'Procurement (PR→PO→GRN)',
-                ar: isCarrierIdentity
-                  ? 'طلبات العروض وأوامر النقل'
-                  : isCustomsIdentity
-                    ? 'عروض التخليص و3PL'
-                    : 'المشتريات وسلسلة الإمداد',
-              },
-              { id: 'VAULT', en: 'Vault & Qualification', ar: 'الخزنة والتأهيل والباقة' },
-              { id: 'KYB', en: 'KYB & Legal Docs', ar: 'التوثيق القانوني والتراخيص' },
-              { id: 'CHAT', en: 'Operational Chat', ar: 'التواصل التشغيلي' },
-              { id: 'BRANDING', en: 'Organization & Branding', ar: 'المؤسسة والهوية' },
-            ]}
+            items={visibleNavItems}
           />
         </section>
 
@@ -850,61 +923,103 @@ export function TenantOperationsWorkspace({
                 </button>
               </div>
 
-              {/* Plan Tier, 1-Truck Cap & UN/NGO Readiness */}
-              <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400 inline-flex items-center gap-1.5">
-                    <Truck className="w-4 h-4" />
-                    <span>{t(truckQuota.tierNameEn, truckQuota.tierNameAr)}</span>
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${
-                      isTruckQuotaReached
+              {/* Role-Specific Operational Readiness Card (Fleet quota ONLY for fleet types; Manifest/Exemption/0% fee for UN/NGO & non-fleet) */}
+              {capability.showsFleetWidgets ? (
+                <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono font-bold text-amber-600 dark:text-amber-400 inline-flex items-center gap-1.5">
+                      <Truck className="w-4 h-4" />
+                      <span>{t(truckQuota.tierNameEn, truckQuota.tierNameAr)}</span>
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border ${isTruckQuotaReached
                         ? 'bg-rose-500/15 border-rose-500/40 text-rose-500'
                         : 'bg-emerald-500/15 border-emerald-500/40 text-emerald-500'
-                    }`}
-                  >
-                    {truckQuota.maxActiveTrucks === -1
-                      ? `${activeTrucks.length} / ∞`
-                      : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
-                  </span>
-                </div>
-                <div className="text-xs font-bold">
-                  {truckQuota.isFreeTier && isTruckQuotaReached
-                    ? t(
+                        }`}
+                    >
+                      {truckQuota.maxActiveTrucks === -1
+                        ? `${activeTrucks.length} / ∞`
+                        : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold">
+                    {truckQuota.isFreeTier && isTruckQuotaReached
+                      ? t(
                         `Free Tier Limit Reached (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — Upgrade required for Truck #2.`,
                         `تم استنفاد حصة الباقة المجانية (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — الترقية مطلوبة لإضافة الشاحنة 2.`
                       )
-                    : t(
+                      : t(
                         `Active Fleet: ${activeTrucks.length} · UN/NGO Tender Readiness: ${certifiedTrucksCount} / 5 certified trucks (${unNgoProgressPct}%).`,
                         `الأسطول النشط: ${activeTrucks.length} · جاهزية مناقصات المنظمات: ${certifiedTrucksCount} / 5 شاحنات معتمدة (${unNgoProgressPct}%).`
                       )}
-                </div>
-                <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-subtle)]">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{ width: `${unNgoProgressPct}%`, backgroundColor: primaryColor }}
-                  />
-                </div>
-                <div className="flex flex-wrap gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => selectTab('FLEET')}
-                    className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 cursor-pointer"
-                  >
-                    {t('Open Fleet Panel', 'فتح لوحة الأسطول')}
-                  </button>
-                  {truckQuota.isFreeTier && (
+                  </div>
+                  <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-subtle)]">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${unNgoProgressPct}%`, backgroundColor: primaryColor }}
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
-                      onClick={() => setShowUpgradeModal(true)}
+                      onClick={() => selectTab('FLEET')}
+                      className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 cursor-pointer"
+                    >
+                      {t('Open Fleet Panel', 'فتح لوحة الأسطول')}
+                    </button>
+                    {truckQuota.isFreeTier && (
+                      <button
+                        type="button"
+                        onClick={() => setShowUpgradeModal(true)}
+                        className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer"
+                      >
+                        {t('Upgrade Plan', 'ترقية الباقة')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-3xl p-6 border border-amber-500/25 bg-slate-950/75 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-mono font-bold text-amber-400 inline-flex items-center gap-1.5">
+                      <Gavel className="w-4 h-4" />
+                      <span>{t(capability.badgeEn, capability.badgeAr)}</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md text-[11px] font-mono font-bold border bg-emerald-500/15 border-emerald-500/40 text-emerald-400">
+                      {capability.platformFeePct === 0
+                        ? t('0% Platform Fee', 'عمولة 0%')
+                        : `${capability.platformFeePct}% Fee`}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-300 leading-relaxed">
+                    {isUnNgoIdentity
+                      ? t(
+                        'Humanitarian UN/NGO workspace: publish sealed tenders, import FM-Sheet freight manifests, track donor batches & customs exemptions with 0% commercial markup and 1010 escrow segregation.',
+                        'بوابة المنظمات الأممية والإنسانية: إصدار المناقصات المختومة، استيراد منافيست الشحن FM-Sheet، متابعة دفعات المانحين والإعفاءات الجمركية بعمولة 0%.'
+                      )
+                      : t(
+                        `${capability.identityEn}: manage multi-unit freight manifests, rate cards, global ports, and ${capability.primaryCtaEn}.`,
+                        `${capability.identityAr}: إدارة منافيست الشحن وبطاقات الأسعار والموانئ العالمية.`
+                      )}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => selectTab(capability.primaryCtaTab as WorkspaceTab)}
                       className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer"
                     >
-                      {t('Upgrade Plan', 'ترقية الباقة')}
+                      {t(capability.primaryCtaEn, capability.primaryCtaAr)}
                     </button>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() => selectTab('MULTIMODAL')}
+                      className="px-3 py-1.5 rounded-xl border border-amber-500/35 bg-slate-900 text-amber-300 text-xs font-bold hover:bg-amber-500/15 cursor-pointer"
+                    >
+                      {t('Open Manifests & Ports', 'المنافيست والموانئ')}
+                    </button>
+                  </div>
                 </div>
-              </div>
+              )}
 
               {/* KYB Official Verification Stamp Status */}
               <div className="lightable-card rounded-3xl p-6 border border-[var(--border-subtle)] space-y-3">
@@ -914,11 +1029,10 @@ export function TenantOperationsWorkspace({
                     <span>{t('KYB & OFFICIAL LICENSES', 'التوثيق القانوني والتراخيص')}</span>
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${
-                      isTenantKybApproved(tenant)
-                        ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
-                        : 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400'
-                    }`}
+                    className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${isTenantKybApproved(tenant)
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-600 dark:text-emerald-400'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-600 dark:text-amber-400'
+                      }`}
                   >
                     {isTenantKybApproved(tenant)
                       ? t('Approved', 'معتمد رسمياً')
@@ -928,13 +1042,13 @@ export function TenantOperationsWorkspace({
                 <p className="text-xs theme-muted">
                   {isTenantKybApproved(tenant)
                     ? t(
-                        'Your organization carries the official Platform Approved stamp across your subdomain and public marketplace listings.',
-                        'مؤسستك تحمل ختم الاعتماد الرسمي على نطاقك المستقل وعروض السوق العام.'
-                      )
+                      'Your organization carries the official Platform Approved stamp across your subdomain and public marketplace listings.',
+                      'مؤسستك تحمل ختم الاعتماد الرسمي على نطاقك المستقل وعروض السوق العام.'
+                    )
                     : t(
-                        'Upload your commercial registration, tax card, and transport licenses and submit for Platform Admin approval to unlock the official Approved stamp.',
-                        'ارفع السجل التجاري والبطاقة الضريبية وتراخيص النقل وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
-                      )}
+                      'Upload your commercial registration, tax card, and transport licenses and submit for Platform Admin approval to unlock the official Approved stamp.',
+                      'ارفع السجل التجاري والبطاقة الضريبية وتراخيص النقل وأرسل الملف لإدارة المنصة للحصول على ختم الاعتماد الرسمي.'
+                    )}
                 </p>
                 <button
                   type="button"
@@ -1007,6 +1121,14 @@ export function TenantOperationsWorkspace({
                     descAr: 'المراسلات التشغيلية مع السائقين والعملاء والدعم',
                   },
                   {
+                    id: 'MULTIMODAL',
+                    icon: Globe2,
+                    titleEn: isUnNgoIdentity ? 'Freight Manifests & Exemptions' : 'Multimodal Ports, Manifests & Rates',
+                    titleAr: isUnNgoIdentity ? 'منافيست الشحن والإعفاءات الجمركية' : 'الموانئ العالمية والمنافيست والأسعار',
+                    descEn: 'Global Sea/Air/Land ports, FM-Sheet .xlsx importer & multi-line rate cards',
+                    descAr: 'الموانئ والمطارات العالمية، استيراد منافيست FM-Sheet وبطاقات الأسعار',
+                  },
+                  {
                     id: 'BRANDING',
                     icon: Palette,
                     titleEn: 'Organization & Branding',
@@ -1015,25 +1137,29 @@ export function TenantOperationsWorkspace({
                     descAr: 'الاسم العربي والإنجليزي، الشعار، التواصل والثيمات الـ3',
                   },
                 ] as const
-              ).map((card) => {
-                const Icon = card.icon;
-                return (
-                  <button
-                    key={card.id}
-                    type="button"
-                    onClick={() => selectTab(card.id)}
-                    className="lightable-card rounded-2xl p-4 border border-[var(--border-subtle)] hover:border-amber-500/60 text-start space-y-2 cursor-pointer transition-colors"
-                  >
-                    <div className="flex items-center gap-2 font-extrabold text-sm">
-                      <Icon className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
-                      <span>{t(card.titleEn, card.titleAr)}</span>
-                    </div>
-                    <p className="text-xs theme-muted leading-relaxed">
-                      {t(card.descEn, card.descAr)}
-                    </p>
-                  </button>
-                );
-              })}
+              )
+                .filter((card) =>
+                  isTabEnabledForTenant(card.id, tenant.tenant_type || user?.tenant_type, roleLabel)
+                )
+                .map((card) => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={() => selectTab(card.id)}
+                      className="lightable-card rounded-2xl p-4 border border-[var(--border-subtle)] hover:border-amber-500/60 text-start space-y-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2 font-extrabold text-sm">
+                        <Icon className="w-4 h-4 shrink-0" style={{ color: primaryColor }} />
+                        <span>{t(card.titleEn, card.titleAr)}</span>
+                      </div>
+                      <p className="text-xs theme-muted leading-relaxed">
+                        {t(card.descEn, card.descAr)}
+                      </p>
+                    </button>
+                  );
+                })}
             </div>
           </section>
         )}
@@ -1041,28 +1167,27 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {/* TAB 1: FLEET & FULL TRUCK CONTROL PANEL */}
         {/* ===================================================================== */}
-        {activeTab === 'FLEET' && (
+        {activeTab === 'FLEET' && capability.showsFleetWidgets && (
           <section className="space-y-5">
             {/* Free-Tier 1-Truck Quota Banner */}
             {truckQuota.isFreeTier && (
               <div
-                className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                  isTruckQuotaReached
-                    ? 'border-amber-500/50 bg-amber-500/10'
-                    : 'lightable-card border-[var(--border-subtle)]'
-                }`}
+                className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isTruckQuotaReached
+                  ? 'border-amber-500/50 bg-amber-500/10'
+                  : 'lightable-card border-[var(--border-subtle)]'
+                  }`}
               >
                 <div className="space-y-1 text-xs">
                   <div className="font-extrabold text-sm text-amber-700 dark:text-amber-400">
                     {isTruckQuotaReached
                       ? t(
-                          `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Free Truck Used — Upgrade Required for Truck #2`,
-                          `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة مجانية مستخدمة — الترقية مطلوبة لإضافة الشاحنة 2`
-                        )
+                        `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Free Truck Used — Upgrade Required for Truck #2`,
+                        `${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة مجانية مستخدمة — الترقية مطلوبة لإضافة الشاحنة 2`
+                      )
                       : t(
-                          `Free Plan Fleet Quota: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Active Truck Included`,
-                          `حد الباقة المجانية: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة نشطة مجاناً`
-                        )}
+                        `Free Plan Fleet Quota: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} Active Truck Included`,
+                        `حد الباقة المجانية: ${activeTrucks.length} / ${truckQuota.maxActiveTrucks} شاحنة نشطة مجاناً`
+                      )}
                   </div>
                   <p className="theme-muted">
                     {t(
@@ -1092,9 +1217,9 @@ export function TenantOperationsWorkspace({
                   {certifiedTrucksCount >= 5
                     ? t('Eligible for multi-lot humanitarian tenders & aid convoys.', 'مؤهل للمشاركة في مناقصات الإغاثة والقوافل متعددة الدفعات.')
                     : t(
-                        `${certifiedTrucksCount} of 5 certified trucks ready. Add ${5 - certifiedTrucksCount} more verified units to unlock UN/NGO tender bidding.`,
-                        `${certifiedTrucksCount} من أصل 5 شاحنات معتمدة جاهزة. أضف ${5 - certifiedTrucksCount} شاحنة إضافية لفتح التقديم في مناقصات المنظمات.`
-                      )}
+                      `${certifiedTrucksCount} of 5 certified trucks ready. Add ${5 - certifiedTrucksCount} more verified units to unlock UN/NGO tender bidding.`,
+                      `${certifiedTrucksCount} من أصل 5 شاحنات معتمدة جاهزة. أضف ${5 - certifiedTrucksCount} شاحنة إضافية لفتح التقديم في مناقصات المنظمات.`
+                    )}
                 </p>
               </div>
               <div className="w-full sm:w-56 shrink-0 space-y-1">
@@ -1113,11 +1238,10 @@ export function TenantOperationsWorkspace({
 
             {fleetFeedback && (
               <div
-                className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center gap-2 ${
-                  fleetFeedback.kind === 'ok'
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                }`}
+                className={`p-3.5 rounded-2xl border text-xs font-bold flex items-center gap-2 ${fleetFeedback.kind === 'ok'
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                  }`}
               >
                 <CheckCircle2 className="w-4 h-4 shrink-0" />
                 <span>{fleetFeedback.text}</span>
@@ -1155,9 +1279,8 @@ export function TenantOperationsWorkspace({
                   {trucks.map((tr) => (
                     <div
                       key={tr.id}
-                      className={`rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
-                        tr.archived ? 'opacity-70' : ''
-                      }`}
+                      className={`rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${tr.archived ? 'opacity-70' : ''
+                        }`}
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
@@ -1203,11 +1326,10 @@ export function TenantOperationsWorkspace({
                           type="button"
                           disabled={togglingId === tr.id}
                           onClick={() => handleToggleMarketPublish(tr)}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors border ${
-                            tr.is_public_listed
-                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
-                              : 'theme-input hover:border-amber-500/60'
-                          }`}
+                          className={`px-3.5 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors border ${tr.is_public_listed
+                            ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/25'
+                            : 'theme-input hover:border-amber-500/60'
+                            }`}
                         >
                           {togglingId === tr.id
                             ? '...'
@@ -1240,11 +1362,10 @@ export function TenantOperationsWorkspace({
 
               {userFeedback && (
                 <div
-                  className={`p-3 rounded-xl text-xs font-bold border ${
-                    userFeedback.kind === 'ok'
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                  }`}
+                  className={`p-3 rounded-xl text-xs font-bold border ${userFeedback.kind === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                    }`}
                 >
                   {userFeedback.text}
                 </div>
@@ -1263,11 +1384,10 @@ export function TenantOperationsWorkspace({
                           <div className="font-extrabold text-sm flex items-center gap-2">
                             <span>{t(tu.full_name_en, tu.full_name_ar)}</span>
                             <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                tu.is_active
-                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
-                                  : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
-                              }`}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${tu.is_active
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                                : 'bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                                }`}
                             >
                               {tu.is_active ? t('Active', 'نشط') : t('Suspended', 'موقوف')}
                             </span>
@@ -1689,12 +1809,24 @@ export function TenantOperationsWorkspace({
         {/* TAB 4: LEGAL & OFFICIAL KYB VERIFICATION */}
         {/* ===================================================================== */}
         {activeTab === 'MULTIMODAL' && (
-          <MultimodalUngmControlPanel
-            locale={locale === 'ar' ? 'ar' : 'en'}
-            tenantSlug={tenant.slug}
-            onOpenTenders={() => selectTab('TENDERS')}
-            onOpenProcurement={() => selectTab('PROCUREMENT')}
-          />
+          <div className="space-y-6">
+            <MultimodalUngmControlPanel
+              locale={locale === 'ar' ? 'ar' : 'en'}
+              tenantSlug={tenant.slug}
+              onOpenTenders={() => selectTab('TENDERS')}
+              onOpenProcurement={() => selectTab('PROCUREMENT')}
+            />
+            <ManifestAndRateCardBuilder
+              locale={locale === 'ar' ? 'ar' : 'en'}
+              isUnNgoZeroFee={isUnNgoIdentity}
+              equipmentUnits={wsEquipmentUnits}
+              onEquipmentUnitsChange={setWsEquipmentUnits}
+              cargoLines={wsCargoLines}
+              onCargoLinesChange={(lines) => setWsCargoLines(lines)}
+              pricingLines={wsPricingLines}
+              onPricingLinesChange={setWsPricingLines}
+            />
+          </div>
         )}
 
         {activeTab === 'VAULT' && (
@@ -1739,13 +1871,13 @@ export function TenantOperationsWorkspace({
               <p className="text-xs text-slate-300 leading-relaxed">
                 {isTenantKybApproved(tenant)
                   ? t(
-                      `KYB Approved · ${certifiedTrucksCount}/5 certified trucks ready for sealed UN/NGO tendering and Maker-Checker awards.`,
-                      `التوثيق القانوني معتمد · ${certifiedTrucksCount}/5 شاحنات معتمدة جاهزة للمناقصات المختومة وموافقات صانع-مدقق.`
-                    )
+                    `KYB Approved · ${certifiedTrucksCount}/5 certified trucks ready for sealed UN/NGO tendering and Maker-Checker awards.`,
+                    `التوثيق القانوني معتمد · ${certifiedTrucksCount}/5 شاحنات معتمدة جاهزة للمناقصات المختومة وموافقات صانع-مدقق.`
+                  )
                   : t(
-                      'Complete KYB dossier submission to unlock sealed UN/NGO tenders and sovereign customs clearance.',
-                      'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات المختومة والتخليص الجمركي السيادي.'
-                    )}
+                    'Complete KYB dossier submission to unlock sealed UN/NGO tenders and sovereign customs clearance.',
+                    'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات المختومة والتخليص الجمركي السيادي.'
+                  )}
               </p>
               <button
                 type="button"
@@ -1840,11 +1972,10 @@ export function TenantOperationsWorkspace({
 
               {orgFeedback && (
                 <div
-                  className={`p-3 rounded-xl text-xs font-bold border ${
-                    orgFeedback.kind === 'ok'
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
-                  }`}
+                  className={`p-3 rounded-xl text-xs font-bold border ${orgFeedback.kind === 'ok'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-400'
+                    }`}
                 >
                   {orgFeedback.text}
                 </div>
@@ -1986,11 +2117,10 @@ export function TenantOperationsWorkspace({
                         key={opt.id}
                         type="button"
                         onClick={() => setTheme(opt.id)}
-                        className={`py-2.5 px-2 rounded-xl font-bold inline-flex flex-col items-center gap-1 border cursor-pointer transition-colors ${
-                          active
-                            ? 'bg-amber-500 text-slate-950 border-transparent'
-                            : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
-                        }`}
+                        className={`py-2.5 px-2 rounded-xl font-bold inline-flex flex-col items-center gap-1 border cursor-pointer transition-colors ${active
+                          ? 'bg-amber-500 text-slate-950 border-transparent'
+                          : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
+                          }`}
                       >
                         <Icon className="w-4 h-4" />
                         <span>{t(opt.en, opt.ar)}</span>

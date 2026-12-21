@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   AlertCircle,
+  Anchor,
   ArrowLeft,
   ArrowRight,
   Building2,
@@ -14,7 +15,9 @@ import {
   Layers,
   Loader2,
   Package,
+  Plane,
   Truck,
+  Warehouse,
 } from 'lucide-react';
 import {
   CURRENCY_CODES,
@@ -47,67 +50,97 @@ const TRACK_CARDS: {
   rolesEn: string;
   rolesAr: string;
 }[] = [
-  {
-    id: 'TRUCKER',
-    icon: Truck,
-    titleEn: 'Individual Trucker / Owner-Operator',
-    titleAr: 'سائق مستقل / مالك شاحنة',
-    descEn: 'Register yourself and your truck to receive direct rentals, bid on loads, and unlock 40% fuel advances.',
-    descAr: 'سجّل بياناتك وشاحنتك لاستقبال طلبات التأجير المباشر والمزايدة على الشحنات وسلف الوقود حتى 40%.',
-    rolesEn: 'DRIVER · CARRIER',
-    rolesAr: 'سائق · ناقل',
-  },
-  {
-    id: 'FLEET',
-    icon: Building2,
-    titleEn: 'Fleet / Carrier Company',
-    titleAr: 'شركة نقل / أسطول شاحنات',
-    descEn: 'Reserve your branded `/slug` portal, onboard multi-truck fleets, and manage dispatch & GAAP settlements.',
-    descAr: 'احجز رابط شركتك الخاص، أدر أسطول شاحناتك وسائقيك، وتابع الإرسال والتسويات المحاسبية.',
-    rolesEn: 'CARRIER ADMIN · DISPATCHER',
-    rolesAr: 'إدارة أسطول · إرسال',
-  },
-  {
-    id: 'SHIPPER',
-    icon: Package,
-    titleEn: 'Shipper / Warehouse / Company (Free $0)',
-    titleAr: 'شاحن / مستودع / شركة (مجاني $0)',
-    descEn: 'Free ($0) base access: get your isolated PostgreSQL DB + branded home page, publish shipments & compare 9-model carrier quotes.',
-    descAr: 'مجاني ($0): احصل على قاعدة بيانات PostgreSQL معزولة وصفحة مؤسسية مستقلة وانشر الشحنات مجاناً بدون حواجز دفع.',
-    rolesEn: 'FREE_SHIPPER ($0) · WAREHOUSE · COMPANY',
-    rolesAr: 'مجاني $0 · شاحن · مستودع · شركة',
-  },
-  {
-    id: 'NGO_HUMANITARIAN',
-    icon: HeartHandshake,
-    titleEn: 'UN Agency & Humanitarian NGO (Free $0 · 0% Fee)',
-    titleAr: 'منظمة أممية أو إنسانية UN & NGOs (مجاني $0 · عمولة 0%)',
-    descEn: 'Dedicated /ngo-portal with 0% commercial platform fee on humanitarian aid, FSAC/WHO cold-chain convoys, donor/grant tracking & Sanad/ePOD audit bundles.',
-    descAr: 'بوابة مستقلة /ngo-portal بعمولة منصة 0% على شحنات الإغاثة وسلاسل التبريد الطبية وتوثيق المانحين والسندات مجاناً.',
-    rolesEn: 'FREE_NGO_HUMANITARIAN ($0) · 0% AID FEE',
-    rolesAr: 'مجاني $0 · عمولة 0% · UN & NGOs',
-  },
-  {
-    id: 'HYBRID',
-    icon: Layers,
-    titleEn: 'Broker / Hybrid 3PL Partner',
-    titleAr: 'وسيط شحن / شريك 3PL مزدوج',
-    descEn: 'Dual-role HYBRID organization operating both as a Shipper client of carriers and as a Carrier/Broker for shippers.',
-    descAr: 'حساب مزدوج يتيح لمؤسستك العمل كشاحن يستأجر الشاحنات وناقل/وسيط يخدم التجار دون إعادة تسجيل دخول.',
-    rolesEn: 'CARRIER · SHIPPER · BROKER',
-    rolesAr: 'ناقل · شاحن · وسيط',
-  },
-  {
-    id: 'CUSTOMS_BROKER',
-    icon: FileCheck2,
-    titleEn: 'Licensed Customs Broker Partner',
-    titleAr: 'مخلص جمركي مرخص (شريك تخليص)',
-    descEn: 'Access /customs-portal to manage authorized client declarations, Yemen ACD/HS/exemption filings, bonded seals, and official Sanad customs receipts.',
-    descAr: 'بوابة /customs-portal لإدارة بيانات العملاء المفوّضة، مراجع ACD و HS والإعفاءات، مراحل الإفراج، وإرفاق سندات الجمارك الرسمية.',
-    rolesEn: 'CUSTOMS_BROKER · PORTS & BORDERS',
-    rolesAr: 'مخلص جمركي · موانئ ومنافذ',
-  },
-];
+    {
+      id: 'TRUCKER',
+      icon: Truck,
+      titleEn: 'Individual Trucker / Owner-Operator',
+      titleAr: 'سائق مستقل / مالك شاحنة',
+      descEn: 'Register yourself and your truck to receive direct rentals, bid on loads, and unlock 40% fuel advances.',
+      descAr: 'سجّل بياناتك وشاحنتك لاستقبال طلبات التأجير المباشر والمزايدة على الشحنات وسلف الوقود حتى 40%.',
+      rolesEn: 'DRIVER · CARRIER',
+      rolesAr: 'سائق · ناقل',
+    },
+    {
+      id: 'FLEET',
+      icon: Building2,
+      titleEn: 'Fleet / Carrier Company',
+      titleAr: 'شركة نقل / أسطول شاحنات',
+      descEn: 'Reserve your branded `/slug` portal, onboard multi-truck fleets, and manage dispatch & GAAP settlements.',
+      descAr: 'احجز رابط شركتك الخاص، أدر أسطول شاحناتك وسائقيك، وتابع الإرسال والتسويات المحاسبية.',
+      rolesEn: 'CARRIER ADMIN · DISPATCHER',
+      rolesAr: 'إدارة أسطول · إرسال',
+    },
+    {
+      id: 'SHIPPER',
+      icon: Package,
+      titleEn: 'Shipper / Warehouse / Company (Free $0)',
+      titleAr: 'شاحن / مستودع / شركة (مجاني $0)',
+      descEn: 'Free ($0) base access: get your isolated PostgreSQL DB + branded home page, publish shipments & compare 9-model carrier quotes.',
+      descAr: 'مجاني ($0): احصل على قاعدة بيانات PostgreSQL معزولة وصفحة مؤسسية مستقلة وانشر الشحنات مجاناً بدون حواجز دفع.',
+      rolesEn: 'FREE_SHIPPER ($0) · WAREHOUSE · COMPANY',
+      rolesAr: 'مجاني $0 · شاحن · مستودع · شركة',
+    },
+    {
+      id: 'NGO_HUMANITARIAN',
+      icon: HeartHandshake,
+      titleEn: 'UN Agency & Humanitarian NGO (Free $0 · 0% Fee)',
+      titleAr: 'منظمة أممية أو إنسانية UN & NGOs (مجاني $0 · عمولة 0%)',
+      descEn: 'Dedicated /ngo-portal with 0% commercial platform fee on humanitarian aid, FSAC/WHO cold-chain convoys, donor/grant tracking & Sanad/ePOD audit bundles.',
+      descAr: 'بوابة مستقلة /ngo-portal بعمولة منصة 0% على شحنات الإغاثة وسلاسل التبريد الطبية وتوثيق المانحين والسندات مجاناً.',
+      rolesEn: 'FREE_NGO_HUMANITARIAN ($0) · 0% AID FEE',
+      rolesAr: 'مجاني $0 · عمولة 0% · UN & NGOs',
+    },
+    {
+      id: 'HYBRID',
+      icon: Layers,
+      titleEn: 'Broker / Hybrid 3PL Partner',
+      titleAr: 'وسيط شحن / شريك 3PL مزدوج',
+      descEn: 'Dual-role HYBRID organization operating both as a Shipper client of carriers and as a Carrier/Broker for shippers.',
+      descAr: 'حساب مزدوج يتيح لمؤسستك العمل كشاحن يستأجر الشاحنات وناقل/وسيط يخدم التجار دون إعادة تسجيل دخول.',
+      rolesEn: 'CARRIER · SHIPPER · BROKER',
+      rolesAr: 'ناقل · شاحن · وسيط',
+    },
+    {
+      id: 'CUSTOMS_BROKER',
+      icon: FileCheck2,
+      titleEn: 'Licensed Customs Broker Partner',
+      titleAr: 'مخلص جمركي مرخص (شريك تخليص)',
+      descEn: 'Access /customs-portal to manage authorized client declarations, Yemen ACD/HS/exemption filings, bonded seals, and official Sanad customs receipts.',
+      descAr: 'بوابة /customs-portal لإدارة بيانات العملاء المفوّضة، مراجع ACD و HS والإعفاءات، مراحل الإفراج، وإرفاق سندات الجمارك الرسمية.',
+      rolesEn: 'CUSTOMS_BROKER · PORTS & BORDERS',
+      rolesAr: 'مخلص جمركي · موانئ ومنافذ',
+    },
+    {
+      id: 'SEA_CARRIER_LINE',
+      icon: Anchor,
+      titleEn: 'Ocean Shipping Line / NVOCC',
+      titleAr: 'خط ملاحي بحري / مشغل حاويات NVOCC',
+      descEn: 'Publish vessel voyages, container slots (20\'/40\'/Reefer/ISO Tank), Master B/Ls, and port schedules across Aden, Hodeidah, Salalah, Jeddah & global ports.',
+      descAr: 'انشر الرحلات البحرية وسعات الحاويات (20/40/مبرد/ISO) وبوالص الشحن وجداول الموانئ الإقليمية والعالمية.',
+      rolesEn: 'SEA_CARRIER_LINE · VESSELS & B/L',
+      rolesAr: 'خط شحن بحري · سفن وبوالص',
+    },
+    {
+      id: 'AIR_CARRIER_CARGO',
+      icon: Plane,
+      titleEn: 'Air Cargo Airline / GSA',
+      titleAr: 'ناقل شحن جوي / وكيل مبيعات عام GSA',
+      descEn: 'Manage cargo flights, ULD (PMC/AKE) capacity, IATA e-AWBs, and pharma cold-chain slots (+2°C to +8°C / -20°C) across global IATA airports.',
+      descAr: 'أدر رحلات الشحن الجوي وسعات ULD وبوالص e-AWB وممرات سلسلة التبريد الطبية عبر مطارات IATA العالمية.',
+      rolesEn: 'AIR_CARRIER_CARGO · FLIGHTS & e-AWB',
+      rolesAr: 'شحن جوي · رحلات وe-AWB',
+    },
+    {
+      id: 'WAREHOUSE_OPERATOR',
+      icon: Warehouse,
+      titleEn: 'Bonded / Free-Zone Warehouse Operator',
+      titleAr: 'مشغل مستودعات جمركية / منطقة حرة',
+      descEn: 'Run WMS zones & bins, GRN receiving/dispatch, batch & SLED/BBD expiry tracking, and pallet/CBM storage billing for commercial & humanitarian cargo.',
+      descAr: 'أدر مناطق ورفوف المستودعات، سندات الاستلام GRN، تتبع الدفعات وتواريخ الصلاحية SLED، وفوترة الطبالي وCBM.',
+      rolesEn: 'WAREHOUSE_OPERATOR · WMS & GRN',
+      rolesAr: 'مشغل مستودعات · WMS وGRN',
+    },
+  ];
 
 const CARGO_CATEGORIES = [
   { code: 'FOOD_STAPLES', en: 'Grain, Flour & Food Staples', ar: 'حبوب ودقيق ومواد غذائية' },
@@ -198,6 +231,12 @@ export function RegistrationWizard() {
         setTrack('NGO_HUMANITARIAN');
       } else if (r === 'customs' || r === 'customs_broker' || r === 'clearance') {
         setTrack('CUSTOMS_BROKER');
+      } else if (r === 'sea' || r === 'sea_carrier' || r === 'sea_carrier_line' || r === 'ocean') {
+        setTrack('SEA_CARRIER_LINE');
+      } else if (r === 'air' || r === 'air_carrier' || r === 'air_carrier_cargo' || r === 'airline') {
+        setTrack('AIR_CARRIER_CARGO');
+      } else if (r === 'warehouse_operator' || r === 'wms') {
+        setTrack('WAREHOUSE_OPERATOR');
       } else if (r === 'shipper' || r === 'trader' || r === 'warehouse') setTrack('SHIPPER');
       const plan = (sp.get('plan') || '').trim().toUpperCase();
       if (plan) setSelectedPlanCode(plan);
@@ -355,16 +394,16 @@ export function RegistrationWizard() {
           gcc_approved: gccApproved,
           ...(track === 'CUSTOMS_BROKER'
             ? {
-                broker_profile: {
-                  broker_license: brokerLicense.trim(),
-                  licensing_authority: licensingAuthority.trim() || 'Yemen Customs Authority',
-                  assigned_ports_or_crossings: assignedPorts.length > 0 ? assignedPorts : ['Aden Port'],
-                  supported_regimes:
-                    supportedRegimes.length > 0 ? supportedRegimes : ['YEMEN_PORT_BORDER'],
-                  authorization_scope:
-                    authorizationScope.trim() || 'Door-to-Door Import, Export & Transit Clearance',
-                },
-              }
+              broker_profile: {
+                broker_license: brokerLicense.trim(),
+                licensing_authority: licensingAuthority.trim() || 'Yemen Customs Authority',
+                assigned_ports_or_crossings: assignedPorts.length > 0 ? assignedPorts : ['Aden Port'],
+                supported_regimes:
+                  supportedRegimes.length > 0 ? supportedRegimes : ['YEMEN_PORT_BORDER'],
+                authorization_scope:
+                  authorizationScope.trim() || 'Door-to-Door Import, Export & Transit Clearance',
+              },
+            }
             : {}),
           currency: preferredCurrency,
           payout_currency: payoutCurrency,
@@ -450,8 +489,8 @@ export function RegistrationWizard() {
         </div>
       )}
 
-      {/* 5-Track Role Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      {/* 9-Track Balanced 3x3 Role Selector (Zero Orphan Cards) */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {TRACK_CARDS.map((card) => {
           const Icon = card.icon;
           const active = track === card.id;
@@ -465,17 +504,15 @@ export function RegistrationWizard() {
                 else if (card.id === 'SHIPPER') setSelectedPlanCode('FREE_SHIPPER');
                 setErrorMsg('');
               }}
-              className={`text-start p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${
-                active
-                  ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40'
-                  : 'lightable-card hover:border-amber-500/40'
-              }`}
+              className={`text-start p-4 rounded-2xl border transition-all cursor-pointer flex flex-col justify-between gap-3 ${active
+                ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/40'
+                : 'lightable-card hover:border-amber-500/40'
+                }`}
             >
               <div className="space-y-2">
                 <div
-                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${
-                    active ? 'bg-amber-500 text-slate-950' : 'bg-amber-500/15 text-amber-500'
-                  }`}
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center ${active ? 'bg-amber-500 text-slate-950' : 'bg-amber-500/15 text-amber-500'
+                    }`}
                 >
                   <Icon className="w-4 h-4" />
                 </div>
@@ -514,13 +551,12 @@ export function RegistrationWizard() {
             return (
               <div
                 key={item.n}
-                className={`p-3 rounded-xl border transition-colors font-bold flex items-center gap-2 ${
-                  isCurrent
-                    ? 'border-amber-500 bg-amber-500/10 text-amber-500'
-                    : isDone
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
-                      : 'theme-surface theme-muted'
-                }`}
+                className={`p-3 rounded-xl border transition-colors font-bold flex items-center gap-2 ${isCurrent
+                  ? 'border-amber-500 bg-amber-500/10 text-amber-500'
+                  : isDone
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                    : 'theme-surface theme-muted'
+                  }`}
               >
                 {isDone && <CheckCircle2 className="w-4 h-4 shrink-0" />}
                 <span className="truncate">{t(item.en, item.ar)}</span>
@@ -816,11 +852,10 @@ export function RegistrationWizard() {
                                   : [...prev, port.id]
                               )
                             }
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${
-                              active
-                                ? 'border-violet-500 bg-violet-500/20 text-violet-300'
-                                : 'border-[var(--border-subtle)] theme-surface theme-muted'
-                            }`}
+                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer ${active
+                              ? 'border-violet-500 bg-violet-500/20 text-violet-300'
+                              : 'border-[var(--border-subtle)] theme-surface theme-muted'
+                              }`}
                           >
                             {locale === 'ar' ? port.ar : port.en}
                           </button>

@@ -135,7 +135,7 @@ class LocaleCode(str, enum.Enum):
 
 
 class TenantType(str, enum.Enum):
-    """Multi-tenant organization classifications across the 3-Pillar platform."""
+    """Multi-tenant organization classifications across the 3-Pillar & Phase 12 platform."""
 
     PLATFORM_OPERATOR = "PLATFORM_OPERATOR"
     CARRIER_FLEET = "CARRIER_FLEET"
@@ -146,6 +146,13 @@ class TenantType(str, enum.Enum):
     WAREHOUSE_OPERATOR = "WAREHOUSE_OPERATOR"
     NGO_HUMANITARIAN = "NGO_HUMANITARIAN"
     CUSTOMS_BROKER = "CUSTOMS_BROKER"
+    # Phase 12 Canonical 10-Type Taxonomy additions (additive, non-breaking)
+    SHIPPER_COMMERCIAL = "SHIPPER_COMMERCIAL"
+    UN_NGO_HUMANITARIAN = "UN_NGO_HUMANITARIAN"
+    SEA_CARRIER_LINE = "SEA_CARRIER_LINE"
+    AIR_CARRIER_CARGO = "AIR_CARRIER_CARGO"
+    FREIGHT_FORWARDER_3PL = "FREIGHT_FORWARDER_3PL"
+    PLATFORM_SUPER_ADMIN = "PLATFORM_SUPER_ADMIN"
 
 
 class UserRole(str, enum.Enum):
@@ -327,6 +334,7 @@ class Tenant(Base, TimestampMixin):
         nullable=False,
         index=True,
     )
+    canonical_tenant_type: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
     custom_subdomain: Mapped[str | None] = mapped_column(String(180), unique=True, nullable=True)
     commercial_registration_no: Mapped[str | None] = mapped_column(String(100), nullable=True)
     tax_vat_number: Mapped[str | None] = mapped_column(String(100), nullable=True)
@@ -751,6 +759,43 @@ class Shipment(Base, TimestampMixin):
         UUID(as_uuid=True),
         ForeignKey("customs_exemptions.id", ondelete="SET NULL"),
         nullable=True,
+    )
+    # Phase 12 Global Ports, Charter Pricing Basis, Incoterms Handover, Multi-Unit Manifest & Rate Card
+    origin_port_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    destination_port_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pricing_basis: Mapped[str] = mapped_column(
+        String(32), default="PER_CBM", server_default=text("'PER_CBM'"), nullable=False
+    )
+    cbm_per_feu_ratio: Mapped[Decimal] = mapped_column(
+        Numeric(8, 3), default=Decimal("49.200"), server_default=text("49.200"), nullable=False
+    )
+    conversion_ratio_locked: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    handover_point: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    war_risk_insurance_included: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    stevedoring_shunting_included: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    split_award_allowed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    charter_profile_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    equipment_units_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    cargo_lines_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    pricing_lines_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    freight_manifest_meta_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
     )
 
     # S3 Proof of Delivery & Bill of Lading References
@@ -2637,6 +2682,42 @@ class TenderDbRecord(Base, TimestampMixin):
     )
     pr_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     awarded_po_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    origin_port_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    destination_port_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    pricing_basis: Mapped[str] = mapped_column(
+        String(32), default="PER_CBM", server_default=text("'PER_CBM'"), nullable=False
+    )
+    cbm_per_feu_ratio: Mapped[Decimal] = mapped_column(
+        Numeric(8, 3), default=Decimal("49.200"), server_default=text("49.200"), nullable=False
+    )
+    conversion_ratio_locked: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    handover_point: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    war_risk_insurance_included: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    stevedoring_shunting_included: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    split_award_allowed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    dual_envelope_enabled: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    charter_profile_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    equipment_units_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    cargo_lines_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
+    pricing_lines_json: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
+    )
     is_test_data: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False, index=True
     )
@@ -2882,15 +2963,18 @@ class CustomsExemption(Base, TimestampMixin):
 
 
 class TenderDocument(Base, TimestampMixin):
-    """Versioned UNGM Tender Solicitation Pack, BoQ, Addendum, or Award Notice."""
+    """Versioned UNGM / Phase 12 Tender Solicitation Pack, BoQ, Manifest, Pharma Dossier, Addendum, or Award Notice."""
 
     __tablename__ = "tender_documents"
     __table_args__ = (
         CheckConstraint(
-            "doc_type IN ('RFP_PACK', 'BOQ', 'TECH_SPEC', 'ADDENDUM', 'EXEMPTION_CERT', 'AWARD_NOTICE')",
+            "doc_type IN ('RFP_PACK', 'RFP_ITB_PACK', 'BOQ', 'BOQ_RATE_TEMPLATE', "
+            "'FREIGHT_MANIFEST', 'COO', 'COA_COC_BATCH', 'COPP', 'PRE_ADVICE_CHARTER', "
+            "'PORT_OUTTURN_TALLY', 'TECH_SPEC', 'ADDENDUM', 'EXEMPTION_CERT', 'AWARD_NOTICE')",
             name="ck_tender_documents_type",
         ),
         Index("ix_tender_documents_tender_ver", "tender_id", "version_no"),
+        Index("ix_tender_documents_dossier_refs", "tender_id", "coto_ref", "po_ref"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -2904,13 +2988,86 @@ class TenderDocument(Base, TimestampMixin):
     doc_type: Mapped[str] = mapped_column(String(32), nullable=False)
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     file_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(
+        BigInteger, default=0, server_default=text("0"), nullable=False
+    )
     sha256_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     version_no: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
     is_public_to_bidders: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default=text("true"), nullable=False
     )
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    download_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    coto_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    po_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    so_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bl_or_awb_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    envelope_type: Mapped[str] = mapped_column(
+        String(24), default="PUBLIC_PACK", server_default=text("'PUBLIC_PACK'"), nullable=False
+    )
     uploaded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class TenderDocumentDownload(Base):
+    """Bidder download audit log for published Tender Documents."""
+
+    __tablename__ = "tender_document_downloads"
+    __table_args__ = (
+        Index("ix_tender_doc_downloads_doc_time", "document_id", "downloaded_at"),
+        Index("ix_tender_doc_downloads_tender", "tender_id", "downloaded_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tender_documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tender_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    bidder_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    bidder_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    bidder_tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    ip_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    downloaded_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now(), nullable=False
+    )
+
+
+class GlobalPortCatalogue(Base, TimestampMixin):
+    """Phase 12 Global Air / Sea / Land Border & Inland Checkpoint Ports Catalogue."""
+
+    __tablename__ = "global_ports_catalogue"
+    __table_args__ = (
+        CheckConstraint(
+            "mode IN ('SEA', 'AIR', 'LAND_BORDER', 'INLAND_CHECKPOINT')",
+            name="ck_global_ports_catalogue_mode",
+        ),
+        Index("ix_global_ports_mode_country", "mode", "country_iso2"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    code: Mapped[str] = mapped_column(String(32), unique=True, nullable=False, index=True)
+    unlocode: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    iata_code: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
+    icao_code: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    country_iso2: Mapped[str] = mapped_column(String(2), nullable=False, index=True)
+    city: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
+    mode: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    lat: Mapped[Decimal] = mapped_column(Numeric(9, 6), default=Decimal("0.000000"), nullable=False)
+    lng: Mapped[Decimal] = mapped_column(Numeric(9, 6), default=Decimal("0.000000"), nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
     )
 
 

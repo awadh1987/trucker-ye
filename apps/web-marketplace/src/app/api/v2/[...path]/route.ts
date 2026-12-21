@@ -124,6 +124,11 @@ import {
 } from '@/lib/customsApiHandlers';
 import { handleProcurementGet, handleProcurementPost } from '@/lib/procurementApiHandlers';
 import { handleTendersGet, handleTendersPost } from '@/lib/tendersApiHandlers';
+import {
+  handlePhase12Get,
+  handlePhase12JsonPost,
+  handlePhase12MultipartPost,
+} from '@/lib/phase12ApiHandlers';
 import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
 import {
   handleAccountingGet,
@@ -435,6 +440,11 @@ export async function GET(req: NextRequest, context: RouteContext) {
   // End-to-End Tendering Portal & UN/NGO Tendering Control Panel (>= 5 Certified Trucks)
   if (path[0] === 'tenders') {
     return handleTendersGet(req, path);
+  }
+
+  // Phase 12: 10-Type Tenant Taxonomy, Global Air/Sea/Land Ports & Tender Doc Audit
+  if (path[0] === 'phase12') {
+    return handlePhase12Get(req, path);
   }
 
   // Monetization (Plans/Billing), Home CMS & Session Watchdog Security Config
@@ -2281,6 +2291,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
   }
 
+  // Phase 12 Multipart .xlsx Import (Freight Manifest & Rate Card)
+  if (path[0] === 'phase12' && path[1] === 'import') {
+    const mpRes = await handlePhase12MultipartPost(req, path);
+    if (mpRes) return mpRes;
+  }
+
   let body: Record<string, unknown> = {};
   try {
     const text = await req.text();
@@ -2398,6 +2414,11 @@ export async function POST(req: NextRequest, context: RouteContext) {
   // ==========================================================================
   if (path[0] === 'tenders') {
     return withIdempotency(handleTendersPost(req, path, body));
+  }
+
+  // Phase 12: Base64 Excel Importers & Tender Document Publish / Download Audit
+  if (path[0] === 'phase12') {
+    return withIdempotency(handlePhase12JsonPost(req, path, body));
   }
 
   // ==========================================================================
@@ -3025,7 +3046,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (route === 'auth/register') {
     const trackRaw = String(body.track || 'SHIPPER').toUpperCase();
     const track: RegistrationTrack =
-      trackRaw === 'TRUCKER' || trackRaw === 'FLEET' || trackRaw === 'HYBRID'
+      trackRaw === 'TRUCKER' ||
+      trackRaw === 'FLEET' ||
+      trackRaw === 'HYBRID' ||
+      trackRaw === 'SEA_CARRIER_LINE' ||
+      trackRaw === 'AIR_CARRIER_CARGO' ||
+      trackRaw === 'WAREHOUSE_OPERATOR'
         ? (trackRaw as RegistrationTrack)
         : trackRaw === 'NGO_HUMANITARIAN' || trackRaw === 'NGO' || trackRaw === 'UN' || trackRaw === 'HUMANITARIAN'
           ? 'NGO_HUMANITARIAN'
@@ -3135,6 +3161,24 @@ export async function POST(req: NextRequest, context: RouteContext) {
       activeRole = 'CUSTOMS_BROKER';
       availableRoles = ['CUSTOMS_BROKER'];
       primaryColor = '#7c3aed';
+    } else if (track === 'SEA_CARRIER_LINE') {
+      tenantType = 'SEA_CARRIER_LINE';
+      userRole = 'CARRIER_ADMIN';
+      activeRole = 'CARRIER';
+      availableRoles = ['CARRIER'];
+      primaryColor = '#0284c7';
+    } else if (track === 'AIR_CARRIER_CARGO') {
+      tenantType = 'AIR_CARRIER_CARGO';
+      userRole = 'CARRIER_ADMIN';
+      activeRole = 'CARRIER';
+      availableRoles = ['CARRIER'];
+      primaryColor = '#6366f1';
+    } else if (track === 'WAREHOUSE_OPERATOR') {
+      tenantType = 'WAREHOUSE_OPERATOR';
+      userRole = 'WAREHOUSE_MANAGER';
+      activeRole = 'SHIPPER';
+      availableRoles = ['SHIPPER'];
+      primaryColor = '#14b8a6';
     } else {
       tenantType = 'SHIPPER';
       userRole = 'SHIPPER_ADMIN';

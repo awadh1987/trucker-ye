@@ -36,7 +36,16 @@ export type TenantType =
   | 'WAREHOUSE_3PL'
   | 'NGO_HUMANITARIAN'
   | 'CUSTOMS_BROKER'
-  | 'PLATFORM';
+  | 'PLATFORM'
+  | 'SHIPPER_COMMERCIAL'
+  | 'UN_NGO_HUMANITARIAN'
+  | 'CARRIER_FLEET'
+  | 'OWNER_OPERATOR'
+  | 'SEA_CARRIER_LINE'
+  | 'AIR_CARRIER_CARGO'
+  | 'FREIGHT_FORWARDER_3PL'
+  | 'WAREHOUSE_OPERATOR'
+  | 'PLATFORM_SUPER_ADMIN';
 
 export type UserRole =
   | 'SUPER_ADMIN'
@@ -178,7 +187,10 @@ export type RegistrationTrack =
   | 'SHIPPER'
   | 'HYBRID'
   | 'NGO_HUMANITARIAN'
-  | 'CUSTOMS_BROKER';
+  | 'CUSTOMS_BROKER'
+  | 'SEA_CARRIER_LINE'
+  | 'AIR_CARRIER_CARGO'
+  | 'WAREHOUSE_OPERATOR';
 export type ActivePortalRole =
   | 'SHIPPER'
   | 'CARRIER'

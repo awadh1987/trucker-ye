@@ -8,7 +8,9 @@ import {
   Award,
   CheckCircle2,
   ClipboardCheck,
+  Download,
   FileCheck2,
+  FileText,
   Gavel,
   Layers,
   Lock,
@@ -20,19 +22,26 @@ import {
   Sparkles,
   Trash2,
   Truck,
+  Upload,
   XCircle,
 } from 'lucide-react';
 import {
   CURRENCY_CODES,
+  PHASE12_TENDER_DOC_LABELS,
   TENDER_BID_STATUS_LABELS,
   TENDER_ISSUER_LABELS,
   TENDER_SECTOR_LABELS,
   TENDER_STATUS_LABELS,
   TENDER_TYPE_LABELS,
   TRUCK_PRICING_MODE_LABELS,
+  type CargoManifestLine,
   type CurrencyCode,
+  type EquipmentUnitAllocation,
+  type Phase12TenderDocCategory,
+  type PricingRateLine,
   type TenderBidRecord,
   type TenderClusterOrSector,
+  type TenderDocumentAuditItem,
   type TenderEligibilitySnapshot,
   type TenderIssuerType,
   type TenderLotSpec,
@@ -43,6 +52,8 @@ import {
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '@/context/TruckerContext';
 import { canSeePortalPath, isFreeTierCode } from '../lib/portalVisibility';
+import { GlobalPortCombobox } from './GlobalPortCombobox';
+import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
 import { PortalSidebarShell } from './PortalSidebarShell';
 
 type TendersTab = 'UN_NGO_CONTROL' | 'MANAGE_TENDERS' | 'BIDDING_WORKBENCH';
@@ -166,6 +177,54 @@ export function TendersPortalConsole({
       estimated_budget_cents: 2000000,
     },
   ]);
+
+  // Phase 12 4-Step Tender Creation Wizard state
+  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
+  const [formOriginPortCode, setFormOriginPortCode] = useState('OMSLL');
+  const [formDestPortCode, setFormDestPortCode] = useState('YE-SAH-HUB');
+  const [formEquipmentUnits, setFormEquipmentUnits] = useState<EquipmentUnitAllocation[]>([
+    { equipment_code: 'REEFER_40FT', group: 'TRUCK', quantity: 2 },
+  ]);
+  const [formCargoLines, setFormCargoLines] = useState<CargoManifestLine[]>([]);
+  const [formPricingLines, setFormPricingLines] = useState<PricingRateLine[]>([]);
+
+  // Phase 12 Publish Documents & Attachments state (staged + live audit)
+  const [stagedDocuments, setStagedDocuments] = useState<
+    Array<{
+      doc_type: Phase12TenderDocCategory;
+      title: string;
+      file_url: string;
+      file_size_bytes: number;
+      sha256_digest: string;
+      version_no: number;
+      is_public_to_bidders: boolean;
+    }>
+  >([
+    {
+      doc_type: 'RFP_ITB_PACK',
+      title: 'ITB-2026-COTO Solicitation Instructions & Terms.pdf',
+      file_url: '/docs/tenders/itb-2026-coto-pack.pdf',
+      file_size_bytes: 482_140,
+      sha256_digest: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+      version_no: 1,
+      is_public_to_bidders: true,
+    },
+    {
+      doc_type: 'BOQ_RATE_TEMPLATE',
+      title: 'Price List_COTO OS26009 Rate Card Template.xlsx',
+      file_url: '/docs/tenders/price-list-coto-os26009.xlsx',
+      file_size_bytes: 94_720,
+      sha256_digest: '7f83b1657ff1fc53b92dc18148a1d65dfc2d4b1fa3d677284addd200126d9069',
+      version_no: 1,
+      is_public_to_bidders: true,
+    },
+  ]);
+  const [newDocType, setNewDocType] = useState<Phase12TenderDocCategory>('FREIGHT_MANIFEST');
+  const [newDocTitle, setNewDocTitle] = useState('');
+  const [newDocUrl, setNewDocUrl] = useState('');
+  const [newDocSizeBytes, setNewDocSizeBytes] = useState('128400');
+  const [publishedDocsByTender, setPublishedDocsByTender] = useState<Record<string, TenderDocumentAuditItem[]>>({});
+  const [docBusy, setDocBusy] = useState(false);
 
   // Bid Form state (Carrier / 3PL Workbench)
   const [bidTenderId, setBidTenderId] = useState('');
@@ -336,6 +395,127 @@ export function TendersPortalConsole({
     ]);
   };
 
+  const loadTenderDocuments = useCallback(async (tenderId: string) => {
+    if (!tenderId) return;
+    try {
+      const res = await fetch(`/api/v2/phase12/tenders/${encodeURIComponent(tenderId)}/documents`, {
+        cache: 'no-store',
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { documents?: TenderDocumentAuditItem[] };
+      if (Array.isArray(data.documents)) {
+        setPublishedDocsByTender((prev) => ({ ...prev, [tenderId]: data.documents || [] }));
+      }
+    } catch {
+      // Ignore offline fetch failures
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedTender?.id) {
+      void loadTenderDocuments(selectedTender.id);
+    }
+  }, [selectedTender?.id, loadTenderDocuments]);
+
+  const computeBrowserSha256 = async (textOrFile: string | File): Promise<string> => {
+    try {
+      const buf =
+        typeof textOrFile === 'string'
+          ? new TextEncoder().encode(textOrFile)
+          : new Uint8Array(await textOrFile.arrayBuffer());
+      if (typeof crypto !== 'undefined' && crypto.subtle) {
+        const hashBuf = await crypto.subtle.digest('SHA-256', buf);
+        return Array.from(new Uint8Array(hashBuf))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('');
+      }
+    } catch {
+      // Fallback below
+    }
+    return `sha256_${Date.now().toString(16).padEnd(57, '0')}`.slice(0, 64);
+  };
+
+  const handleStageDocument = async (file?: File | null) => {
+    const title = (file ? file.name : newDocTitle).trim();
+    const url = (file ? `/uploads/tenders/${encodeURIComponent(file.name)}` : newDocUrl).trim();
+    if (!title || !url) return;
+    const size = file ? file.size : Math.max(1024, Number(newDocSizeBytes) || 64000);
+    const digest = await computeBrowserSha256(file || `${newDocType}:${title}:${url}:${size}`);
+    const nextVer =
+      stagedDocuments
+        .filter((d) => d.doc_type === newDocType)
+        .reduce((m, d) => Math.max(m, d.version_no), 0) + 1;
+    setStagedDocuments((prev) => [
+      ...prev,
+      {
+        doc_type: newDocType,
+        title,
+        file_url: url,
+        file_size_bytes: size,
+        sha256_digest: digest,
+        version_no: nextVer,
+        is_public_to_bidders: true,
+      },
+    ]);
+    setNewDocTitle('');
+    setNewDocUrl('');
+  };
+
+  const handlePublishDocToTender = async (
+    tenderId: string,
+    doc: {
+      doc_type: Phase12TenderDocCategory;
+      title: string;
+      file_url: string;
+      file_size_bytes: number;
+      sha256_digest?: string;
+      is_public_to_bidders?: boolean;
+    }
+  ) => {
+    setDocBusy(true);
+    try {
+      const res = await fetch(`/api/v2/phase12/tenders/${encodeURIComponent(tenderId)}/documents`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+        body: JSON.stringify(doc),
+      });
+      if (res.ok) {
+        await loadTenderDocuments(tenderId);
+      }
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
+  const handleTrackedDocDownload = async (tenderId: string, doc: TenderDocumentAuditItem) => {
+    setDocBusy(true);
+    try {
+      const res = await fetch(
+        `/api/v2/phase12/tenders/${encodeURIComponent(tenderId)}/documents/${encodeURIComponent(doc.id)}/download`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'fetch' },
+          body: JSON.stringify({
+            bidder_name: user?.full_name_en || user?.email || 'Verified Bidder',
+            bidder_tenant_slug: user?.tenant_slug || overview?.viewer_tenant_slug || '',
+          }),
+        }
+      );
+      if (res.ok) {
+        setFeedback({
+          kind: 'ok',
+          text: t(
+            `Download audited for ${doc.title} (v${doc.version_no} · SHA-256 ${doc.sha256_digest.slice(0, 12)}…).`,
+            `تم تسجيل تحميل المستند ${doc.title} (الإصدار ${doc.version_no}) في سجل التدقيق.`
+          ),
+        });
+        await loadTenderDocuments(tenderId);
+      }
+    } finally {
+      setDocBusy(false);
+    }
+  };
+
   const handleCreateTender = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
@@ -352,6 +532,11 @@ export function TendersPortalConsole({
           donor_or_grant_ref: formDonorRef,
           origin: formOrigin,
           destination: formDestination,
+          origin_port_code: formOriginPortCode,
+          destination_port_code: formDestPortCode,
+          equipment_units: formEquipmentUnits,
+          cargo_lines: formCargoLines,
+          pricing_lines: formPricingLines,
           lots: formLots,
           pricing_mode: formPricingMode,
           currency: formCurrency,
@@ -370,13 +555,20 @@ export function TendersPortalConsole({
         setFeedback({ kind: 'err', text: data.detail || t('Failed to create tender.', 'تعذر إنشاء المناقصة.') });
         return;
       }
+      // Publish all staged Tender Documents with SHA-256 & version metadata
+      if (data.tender?.id && stagedDocuments.length > 0) {
+        for (const doc of stagedDocuments) {
+          await handlePublishDocToTender(data.tender.id, doc);
+        }
+      }
       setFormTitle('');
       setFormDonorRef('');
+      setWizardStep(1);
       setFeedback({
         kind: 'ok',
         text: t(
-          `Tender ${data.tender.tender_number} published and open for qualified bids.`,
-          `تم نشر المناقصة ${data.tender.tender_number} وفتح باب العطاءات للمؤهلين.`
+          `Tender ${data.tender.tender_number} published with ${stagedDocuments.length} audited document(s) and open for qualified bids.`,
+          `تم نشر المناقصة ${data.tender.tender_number} مع ${stagedDocuments.length} مستند موثق وفتح باب العطاءات للمؤهلين.`
         ),
       });
       setSelectedTenderId(data.tender.id);
@@ -674,1490 +866,1741 @@ export function TendersPortalConsole({
   );
 
   const mainContent = (
-      <div className="space-y-6">
-        {!loading && overview && !viewerCanIssue && (
-          <div className="rounded-2xl border border-amber-500/40 bg-amber-500/8 p-4 space-y-3">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 text-xs font-extrabold text-amber-400">
-                  <ShieldAlert className="w-4 h-4 shrink-0" />
-                  <span>
-                    {fleetElig && !fleetElig.eligible
-                      ? t(
-                        `UN/NGO Tender Eligibility Gate: ${fleetElig.certified_trucks_count} / 5 Certified Trucks`,
-                        `شرط أهلية مناقصات الأمم المتحدة والمنظمات: ${fleetElig.certified_trucks_count} / 5 شاحنات معتمدة`
-                      )
-                      : t(
-                        'Carrier Tendering Mode — Bid on Eligible Open Tenders',
-                        'وضع الناقل في المناقصات — تقديم العطاءات على المناقصات المؤهلة'
-                      )}
-                  </span>
-                </div>
-                <p className="text-xs theme-muted max-w-3xl">
+    <div className="space-y-6">
+      {!loading && overview && !viewerCanIssue && (
+        <div className="rounded-2xl border border-amber-500/40 bg-amber-500/8 p-4 space-y-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-400">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>
                   {fleetElig && !fleetElig.eligible
                     ? t(
-                      'UN/NGO humanitarian tenders require a verified fleet of at least 5 certified trucks. You can still bid on commercial shipper tenders that accept single-truck or smaller fleets, and register/certify additional trucks from your Fleet Portal.',
-                      'تتطلب مناقصات الأمم المتحدة والمنظمات الإنسانية أسطولاً موثقاً لا يقل عن 5 شاحنات معتمدة. لا يزال بإمكانك تقديم عطاءات على المناقصات التجارية التي تقبل شاحنة واحدة أو أساطيل أصغر، وتسجيل وتوثيق شاحنات إضافية من بوابة الناقل.'
+                      `UN/NGO Tender Eligibility Gate: ${fleetElig.certified_trucks_count} / 5 Certified Trucks`,
+                      `شرط أهلية مناقصات الأمم المتحدة والمنظمات: ${fleetElig.certified_trucks_count} / 5 شاحنات معتمدة`
                     )
                     : t(
-                      'Tender issuance and UN/NGO award controls are reserved for Shipper, Enterprise, and UN/NGO issuer accounts. Use this workbench to submit and track your carrier bids.',
-                      'إصدار المناقصات ولوحة الترسية مخصصة لحسابات الشاحنين والشركات والمنظمات الأممية. استخدم هذه المنصة لتقديم ومتابعة عطاءات أسطولك.'
+                      'Carrier Tendering Mode — Bid on Eligible Open Tenders',
+                      'وضع الناقل في المناقصات — تقديم العطاءات على المناقصات المؤهلة'
                     )}
-                </p>
-                {fleetElig && !fleetElig.eligible && fleetElig.reasons && fleetElig.reasons.length > 0 && (
-                  <div className="text-[11px] text-amber-300/90 font-semibold">
-                    {(isAr && fleetElig.reasons_ar?.length ? fleetElig.reasons_ar : fleetElig.reasons).join(' · ')}
-                  </div>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <Link
-                  href="/truck-portal"
-                  prefetch={false}
-                  className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
-                >
-                  <Truck className="w-3.5 h-3.5" />
-                  <span>{t('Add & Certify Trucks', 'إضافة وتوثيق الشاحنات')}</span>
-                </Link>
-                {isFreeTier && (
-                  <Link
-                    href="/account"
-                    prefetch={false}
-                    className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" />
-                    <span>{t('Upgrade Fleet Plan', 'ترقية باقة الأسطول')}</span>
-                  </Link>
-                )}
-              </div>
-            </div>
-            {isFreeTier && (
-              <div className="pt-2 border-t border-amber-500/20 text-[11px] theme-muted flex flex-wrap items-center justify-between gap-2">
-                <span>
-                  {t(
-                    `Current Plan: ${feeSchedule.tierNameEn} · ${feeSchedule.upgradeHintEn || 'Upgrade to a Paid Fleet Tier for lower marketplace commission, priority 48h QuickPay, and multi-truck tender operations.'}`,
-                    `الباقة الحالية: ${feeSchedule.tierNameAr} · ${feeSchedule.upgradeHintAr || 'قم بالترقية إلى باقة الأسطول المدفوعة لعمولة سوق أقل، سداد سريع أولوي خلال 48 ساعة، وأدوات مناقصات الأساطيل.'}`
-                  )}
                 </span>
               </div>
-            )}
-          </div>
-        )}
-        {feedback && (
-          <div
-            className={`rounded-2xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${feedback.kind === 'ok'
-              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
-              : 'border-rose-500/40 bg-rose-500/10 text-rose-400'
-              }`}
-          >
-            <div className="flex items-center gap-2">
-              {feedback.kind === 'ok' ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ) : (
-                <AlertTriangle className="w-4 h-4 shrink-0" />
+              <p className="text-xs theme-muted max-w-3xl">
+                {fleetElig && !fleetElig.eligible
+                  ? t(
+                    'UN/NGO humanitarian tenders require a verified fleet of at least 5 certified trucks. You can still bid on commercial shipper tenders that accept single-truck or smaller fleets, and register/certify additional trucks from your Fleet Portal.',
+                    'تتطلب مناقصات الأمم المتحدة والمنظمات الإنسانية أسطولاً موثقاً لا يقل عن 5 شاحنات معتمدة. لا يزال بإمكانك تقديم عطاءات على المناقصات التجارية التي تقبل شاحنة واحدة أو أساطيل أصغر، وتسجيل وتوثيق شاحنات إضافية من بوابة الناقل.'
+                  )
+                  : t(
+                    'Tender issuance and UN/NGO award controls are reserved for Shipper, Enterprise, and UN/NGO issuer accounts. Use this workbench to submit and track your carrier bids.',
+                    'إصدار المناقصات ولوحة الترسية مخصصة لحسابات الشاحنين والشركات والمنظمات الأممية. استخدم هذه المنصة لتقديم ومتابعة عطاءات أسطولك.'
+                  )}
+              </p>
+              {fleetElig && !fleetElig.eligible && fleetElig.reasons && fleetElig.reasons.length > 0 && (
+                <div className="text-[11px] text-amber-300/90 font-semibold">
+                  {(isAr && fleetElig.reasons_ar?.length ? fleetElig.reasons_ar : fleetElig.reasons).join(' · ')}
+                </div>
               )}
-              <span>{feedback.text}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setFeedback(null)}
-              className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
-            >
-              {t('Dismiss', 'إغلاق')}
-            </button>
-          </div>
-        )}
-
-        {/* Top KPI Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-          <div className="lightable-card rounded-2xl p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              {t('Active & Total Tenders', 'إجمالي والمناقصات المفتوحة')}
-            </div>
-            <div className="text-2xl font-extrabold">{stats.total_tenders}</div>
-            <div className="text-xs text-amber-400 font-semibold">
-              {stats.un_ngo_tenders} UN/NGO · {stats.commercial_tenders}{' '}
-              {t('Commercial', 'تجارية')}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Link
+                href="/truck-portal"
+                prefetch={false}
+                className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+              >
+                <Truck className="w-3.5 h-3.5" />
+                <span>{t('Add & Certify Trucks', 'إضافة وتوثيق الشاحنات')}</span>
+              </Link>
+              {isFreeTier && (
+                <Link
+                  href="/account"
+                  prefetch={false}
+                  className="px-3.5 py-2 rounded-xl border border-emerald-500/40 bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{t('Upgrade Fleet Plan', 'ترقية باقة الأسطول')}</span>
+                </Link>
+              )}
             </div>
           </div>
-          <div className="lightable-card rounded-2xl p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              {t('Bidder Vetting Gate (>= 5)', 'تدقيق أهلية العطاءات (5+ شاحنات)')}
-            </div>
-            <div className="text-2xl font-extrabold text-emerald-400">
-              {stats.eligible_bids}{' '}
-              <span className="text-sm text-rose-400 font-bold">
-                / {stats.disqualified_bids} {t('Disqualified', 'مستبعد')}
+          {isFreeTier && (
+            <div className="pt-2 border-t border-amber-500/20 text-[11px] theme-muted flex flex-wrap items-center justify-between gap-2">
+              <span>
+                {t(
+                  `Current Plan: ${feeSchedule.tierNameEn} · ${feeSchedule.upgradeHintEn || 'Upgrade to a Paid Fleet Tier for lower marketplace commission, priority 48h QuickPay, and multi-truck tender operations.'}`,
+                  `الباقة الحالية: ${feeSchedule.tierNameAr} · ${feeSchedule.upgradeHintAr || 'قم بالترقية إلى باقة الأسطول المدفوعة لعمولة سوق أقل، سداد سريع أولوي خلال 48 ساعة، وأدوات مناقصات الأساطيل.'}`
+                )}
               </span>
             </div>
-            <div className="text-xs text-slate-400">
-              {t('Server-enforced fleet & UN/NGO standards', 'تحقق إلزامي من الأسطول ومعايير UN/NGO')}
-            </div>
+          )}
+        </div>
+      )}
+      {feedback && (
+        <div
+          className={`rounded-2xl border px-4 py-3 text-xs font-semibold flex items-center justify-between gap-2 ${feedback.kind === 'ok'
+            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+            : 'border-rose-500/40 bg-rose-500/10 text-rose-400'
+            }`}
+        >
+          <div className="flex items-center gap-2">
+            {feedback.kind === 'ok' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
           </div>
-          <div className="lightable-card rounded-2xl p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              {t('Awarded & Linked Shipments', 'المناقصات المرساة والشحنات')}
-            </div>
-            <div className="text-2xl font-extrabold text-sky-400">{stats.awarded_tenders}</div>
-            <div className="text-xs text-slate-400">
-              {t('Auto-linked to Customs & Sanad settlement', 'متصلة تلقائياً بالجمارك وتسوية السندات')}
-            </div>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-xs underline opacity-80 hover:opacity-100 cursor-pointer"
+          >
+            {t('Dismiss', 'إغلاق')}
+          </button>
+        </div>
+      )}
+
+      {/* Top KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div className="lightable-card rounded-2xl p-4 space-y-1">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+            {t('Active & Total Tenders', 'إجمالي والمناقصات المفتوحة')}
           </div>
-          <div className="lightable-card rounded-2xl p-4 space-y-1">
-            <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
-              {t('Total Tender Portfolio', 'إجمالي ميزانية المناقصات')}
-            </div>
-            <div className="text-2xl font-extrabold">
-              {formatMoney(stats.total_budget_cents)}
-            </div>
-            <div className="text-xs text-slate-400">
-              {t('All 9 platform pricing modes supported', 'يدعم جميع نماذج التسعير الـ 9')}
-            </div>
+          <div className="text-2xl font-extrabold">{stats.total_tenders}</div>
+          <div className="text-xs text-amber-400 font-semibold">
+            {stats.un_ngo_tenders} UN/NGO · {stats.commercial_tenders}{' '}
+            {t('Commercial', 'تجارية')}
           </div>
         </div>
+        <div className="lightable-card rounded-2xl p-4 space-y-1">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+            {t('Bidder Vetting Gate (>= 5)', 'تدقيق أهلية العطاءات (5+ شاحنات)')}
+          </div>
+          <div className="text-2xl font-extrabold text-emerald-400">
+            {stats.eligible_bids}{' '}
+            <span className="text-sm text-rose-400 font-bold">
+              / {stats.disqualified_bids} {t('Disqualified', 'مستبعد')}
+            </span>
+          </div>
+          <div className="text-xs text-slate-400">
+            {t('Server-enforced fleet & UN/NGO standards', 'تحقق إلزامي من الأسطول ومعايير UN/NGO')}
+          </div>
+        </div>
+        <div className="lightable-card rounded-2xl p-4 space-y-1">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+            {t('Awarded & Linked Shipments', 'المناقصات المرساة والشحنات')}
+          </div>
+          <div className="text-2xl font-extrabold text-sky-400">{stats.awarded_tenders}</div>
+          <div className="text-xs text-slate-400">
+            {t('Auto-linked to Customs & Sanad settlement', 'متصلة تلقائياً بالجمارك وتسوية السندات')}
+          </div>
+        </div>
+        <div className="lightable-card rounded-2xl p-4 space-y-1">
+          <div className="text-[11px] uppercase tracking-wider text-slate-400 font-bold">
+            {t('Total Tender Portfolio', 'إجمالي ميزانية المناقصات')}
+          </div>
+          <div className="text-2xl font-extrabold">
+            {formatMoney(stats.total_budget_cents)}
+          </div>
+          <div className="text-xs text-slate-400">
+            {t('All 9 platform pricing modes supported', 'يدعم جميع نماذج التسعير الـ 9')}
+          </div>
+        </div>
+      </div>
 
-        {/* ================================================================ */}
-        {/* TAB 1: UN / NGO TENDERING CONTROL PANEL                          */}
-        {/* ================================================================ */}
-        {activeTab === 'UN_NGO_CONTROL' && (
-          <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2">
-                {(['ALL', 'UN_NGO', 'SHIPPER_COMPANY'] as const).map((kind) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    onClick={() => setIssuerFilter(kind)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${issuerFilter === kind
-                      ? 'border-amber-500 bg-amber-500/15 text-amber-400'
-                      : 'border-[var(--border-subtle)] theme-surface text-slate-400'
-                      }`}
-                  >
-                    {kind === 'ALL'
-                      ? t('All Issuers', 'الكل')
-                      : isAr
-                        ? TENDER_ISSUER_LABELS[kind].ar
-                        : TENDER_ISSUER_LABELS[kind].en}
-                  </button>
-                ))}
-              </div>
-              {overview?.viewer_can_issue && (
+      {/* ================================================================ */}
+      {/* TAB 1: UN / NGO TENDERING CONTROL PANEL                          */}
+      {/* ================================================================ */}
+      {activeTab === 'UN_NGO_CONTROL' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {(['ALL', 'UN_NGO', 'SHIPPER_COMPANY'] as const).map((kind) => (
                 <button
+                  key={kind}
                   type="button"
-                  onClick={() => setActiveTab('MANAGE_TENDERS')}
-                  className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setIssuerFilter(kind)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${issuerFilter === kind
+                    ? 'border-amber-500 bg-amber-500/15 text-amber-400'
+                    : 'border-[var(--border-subtle)] theme-surface text-slate-400'
+                    }`}
                 >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  <span>{t('Create New Tender', 'إصدار مناقصة جديدة')}</span>
+                  {kind === 'ALL'
+                    ? t('All Issuers', 'الكل')
+                    : isAr
+                      ? TENDER_ISSUER_LABELS[kind].ar
+                      : TENDER_ISSUER_LABELS[kind].en}
                 </button>
-              )}
+              ))}
             </div>
+            {overview?.viewer_can_issue && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('MANAGE_TENDERS')}
+                className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>{t('Create New Tender', 'إصدار مناقصة جديدة')}</span>
+              </button>
+            )}
+          </div>
 
-            {filteredTenders.length === 0 ? (
-              <div className="lightable-card rounded-2xl p-8 text-center space-y-3">
-                <Gavel className="w-8 h-8 text-amber-400 mx-auto" />
-                <div className="font-bold text-sm">
-                  {t(
-                    'No tenders published yet for this filter.',
-                    'لا توجد مناقصات منشورة بعد ضمن هذا التصنيف.'
-                  )}
-                </div>
-                <p className="text-xs text-slate-400 max-w-md mx-auto">
-                  {t(
-                    'Create a UN/NGO humanitarian tender (enforcing >= 5 certified trucks and UN/NGO compliance) or a commercial shipper tender from the Create & Manage tab.',
-                    'أنشئ مناقصة إغاثية أممية (تفرض 5+ شاحنات معتمدة ومعايير UN/NGO) أو مناقصة تجارية للشركات من تبويب إنشاء وإدارة المناقصات.'
-                  )}
-                </p>
+          {filteredTenders.length === 0 ? (
+            <div className="lightable-card rounded-2xl p-8 text-center space-y-3">
+              <Gavel className="w-8 h-8 text-amber-400 mx-auto" />
+              <div className="font-bold text-sm">
+                {t(
+                  'No tenders published yet for this filter.',
+                  'لا توجد مناقصات منشورة بعد ضمن هذا التصنيف.'
+                )}
               </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                {/* Left Tender List */}
-                <div className="lg:col-span-4 space-y-2.5">
-                  {filteredTenders.map((td) => {
-                    const active = selectedTender?.id === td.id;
-                    return (
-                      <button
-                        key={td.id}
-                        type="button"
-                        onClick={() => setSelectedTenderId(td.id)}
-                        className={`w-full text-start rounded-2xl border p-3.5 transition cursor-pointer ${active
-                          ? 'border-amber-500 bg-amber-500/10'
-                          : 'border-[var(--border-subtle)] lightable-card hover:border-amber-500/40'
-                          }`}
-                      >
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="font-mono text-[11px] font-bold text-amber-400">
-                            {td.tender_number}
-                          </span>
-                          <span
-                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${td.issuer_type === 'UN_NGO'
-                              ? 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
-                              : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                              }`}
-                          >
-                            {td.issuer_type === 'UN_NGO'
-                              ? 'UN / NGO'
-                              : t('Commercial', 'تجاري')}
-                          </span>
-                        </div>
-                        <div className="font-bold text-sm line-clamp-2">{td.title}</div>
-                        <div className="text-xs text-slate-400 mt-1">
-                          {td.origin} → {td.destination}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-[var(--border-subtle)] text-[11px]">
-                          <span className="font-bold">
-                            {formatMoney(td.estimated_budget_cents)}
-                          </span>
-                          <span className="text-slate-400">
-                            {isAr
-                              ? TENDER_STATUS_LABELS[td.status]?.ar
-                              : TENDER_STATUS_LABELS[td.status]?.en}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
-                          <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 font-semibold">
-                            {t(
-                              `Min ${td.min_certified_trucks} certified trucks`,
-                              `الحد الأدنى ${td.min_certified_trucks} شاحنات معتمدة`
-                            )}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 font-semibold">
-                            {td.eligible_bids_count ?? 0} {t('Qualified', 'مؤهل')}
-                          </span>
-                          {(td.disqualified_bids_count ?? 0) > 0 && (
-                            <span className="px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-300 font-semibold">
-                              {td.disqualified_bids_count} {t('Disqualified', 'مستبعد')}
-                            </span>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {t(
+                  'Create a UN/NGO humanitarian tender (enforcing >= 5 certified trucks and UN/NGO compliance) or a commercial shipper tender from the Create & Manage tab.',
+                  'أنشئ مناقصة إغاثية أممية (تفرض 5+ شاحنات معتمدة ومعايير UN/NGO) أو مناقصة تجارية للشركات من تبويب إنشاء وإدارة المناقصات.'
+                )}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              {/* Left Tender List */}
+              <div className="lg:col-span-4 space-y-2.5">
+                {filteredTenders.map((td) => {
+                  const active = selectedTender?.id === td.id;
+                  return (
+                    <button
+                      key={td.id}
+                      type="button"
+                      onClick={() => setSelectedTenderId(td.id)}
+                      className={`w-full text-start rounded-2xl border p-3.5 transition cursor-pointer ${active
+                        ? 'border-amber-500 bg-amber-500/10'
+                        : 'border-[var(--border-subtle)] lightable-card hover:border-amber-500/40'
+                        }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-mono text-[11px] font-bold text-amber-400">
+                          {td.tender_number}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${td.issuer_type === 'UN_NGO'
+                            ? 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
+                            : 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                            }`}
+                        >
+                          {td.issuer_type === 'UN_NGO'
+                            ? 'UN / NGO'
+                            : t('Commercial', 'تجاري')}
+                        </span>
+                      </div>
+                      <div className="font-bold text-sm line-clamp-2">{td.title}</div>
+                      <div className="text-xs text-slate-400 mt-1">
+                        {td.origin} → {td.destination}
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-[var(--border-subtle)] text-[11px]">
+                        <span className="font-bold">
+                          {formatMoney(td.estimated_budget_cents)}
+                        </span>
+                        <span className="text-slate-400">
+                          {isAr
+                            ? TENDER_STATUS_LABELS[td.status]?.ar
+                            : TENDER_STATUS_LABELS[td.status]?.en}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 mt-2 text-[10px]">
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-300 font-semibold">
+                          {t(
+                            `Min ${td.min_certified_trucks} certified trucks`,
+                            `الحد الأدنى ${td.min_certified_trucks} شاحنات معتمدة`
                           )}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                        </span>
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-300 font-semibold">
+                          {td.eligible_bids_count ?? 0} {t('Qualified', 'مؤهل')}
+                        </span>
+                        {(td.disqualified_bids_count ?? 0) > 0 && (
+                          <span className="px-2 py-0.5 rounded-md bg-rose-500/10 text-rose-300 font-semibold">
+                            {td.disqualified_bids_count} {t('Disqualified', 'مستبعد')}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
 
-                {/* Right UN/NGO Control Panel Detail */}
-                {selectedTender && (
-                  <div className="lg:col-span-8 space-y-4">
-                    <div className="lightable-card rounded-2xl p-5 space-y-4">
-                      <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-mono text-xs font-extrabold text-amber-400">
-                              {selectedTender.tender_number}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">
-                              {isAr
-                                ? TENDER_SECTOR_LABELS[selectedTender.cluster_or_sector]?.ar
-                                : TENDER_SECTOR_LABELS[selectedTender.cluster_or_sector]?.en}
-                            </span>
-                            <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                              {isAr
-                                ? TENDER_STATUS_LABELS[selectedTender.status]?.ar
-                                : TENDER_STATUS_LABELS[selectedTender.status]?.en}
-                            </span>
-                          </div>
-                          <h2 className="text-lg font-extrabold">{selectedTender.title}</h2>
-                          <div className="text-xs text-slate-400">
-                            {selectedTender.origin} → {selectedTender.destination} ·{' '}
+              {/* Right UN/NGO Control Panel Detail */}
+              {selectedTender && (
+                <div className="lg:col-span-8 space-y-4">
+                  <div className="lightable-card rounded-2xl p-5 space-y-4">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono text-xs font-extrabold text-amber-400">
+                            {selectedTender.tender_number}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-sky-500/15 text-sky-400 border border-sky-500/30">
                             {isAr
-                              ? TENDER_TYPE_LABELS[selectedTender.tender_type]?.ar
-                              : TENDER_TYPE_LABELS[selectedTender.tender_type]?.en}
-                            {selectedTender.donor_or_grant_ref
-                              ? ` · ${t('Donor/Ref:', 'المانح/المرجع:')} ${selectedTender.donor_or_grant_ref}`
-                              : ''}
-                          </div>
+                              ? TENDER_SECTOR_LABELS[selectedTender.cluster_or_sector]?.ar
+                              : TENDER_SECTOR_LABELS[selectedTender.cluster_or_sector]?.en}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+                            {isAr
+                              ? TENDER_STATUS_LABELS[selectedTender.status]?.ar
+                              : TENDER_STATUS_LABELS[selectedTender.status]?.en}
+                          </span>
                         </div>
-                        <div className="text-end">
-                          <div className="text-xs text-slate-400">
-                            {t('Estimated Budget', 'الميزانية التقديرية')}
-                          </div>
-                          <div className="text-xl font-extrabold text-amber-400">
-                            {formatMoney(selectedTender.estimated_budget_cents)}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {isAr
-                              ? TRUCK_PRICING_MODE_LABELS[selectedTender.pricing_mode]?.ar
-                              : TRUCK_PRICING_MODE_LABELS[selectedTender.pricing_mode]?.en}
-                          </div>
+                        <h2 className="text-lg font-extrabold">{selectedTender.title}</h2>
+                        <div className="text-xs text-slate-400">
+                          {selectedTender.origin} → {selectedTender.destination} ·{' '}
+                          {isAr
+                            ? TENDER_TYPE_LABELS[selectedTender.tender_type]?.ar
+                            : TENDER_TYPE_LABELS[selectedTender.tender_type]?.en}
+                          {selectedTender.donor_or_grant_ref
+                            ? ` · ${t('Donor/Ref:', 'المانح/المرجع:')} ${selectedTender.donor_or_grant_ref}`
+                            : ''}
                         </div>
                       </div>
-
-                      {/* Compliance & UN/NGO Standards Checklist */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
-                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5">
-                          <div className="text-[10px] text-amber-300 font-bold uppercase">
-                            {t('Fleet Minimum', 'الحد الأدنى للأسطول')}
-                          </div>
-                          <div className="font-extrabold mt-0.5">
-                            &gt;= {selectedTender.min_certified_trucks}{' '}
-                            {t('Certified Trucks', 'شاحنات معتمدة')}
-                          </div>
+                      <div className="text-end">
+                        <div className="text-xs text-slate-400">
+                          {t('Estimated Budget', 'الميزانية التقديرية')}
                         </div>
-                        <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5">
-                          <div className="text-[10px] text-sky-300 font-bold uppercase">
-                            {t('UN/NGO Standards', 'معايير الأمم المتحدة')}
-                          </div>
-                          <div className="font-extrabold mt-0.5">
-                            {selectedTender.require_un_ngo_standards
-                              ? t('Enforced (KYC + No-Commingling)', 'إلزامي (توثيق + عدم خلط)')
-                              : t('Commercial Standard', 'معيار تجاري قياسي')}
-                          </div>
+                        <div className="text-xl font-extrabold text-amber-400">
+                          {formatMoney(selectedTender.estimated_budget_cents)}
                         </div>
-                        <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-2.5">
-                          <div className="text-[10px] text-violet-300 font-bold uppercase">
-                            {t('Customs Clearance', 'التخليص الجمركي')}
-                          </div>
-                          <div className="font-extrabold mt-0.5">
-                            {selectedTender.require_customs_clearance
-                              ? t('Auto-Link /customs-portal', 'ربط تلقائي بالجمارك')
-                              : t('Domestic / Optional', 'داخلي / اختياري')}
-                          </div>
-                        </div>
-                        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
-                          <div className="text-[10px] text-emerald-300 font-bold uppercase">
-                            {t('Standby & Sanad', 'المبيت والسندات')}
-                          </div>
-                          <div className="font-extrabold mt-0.5">
-                            {selectedTender.standby_24h_allowed ? '24h Standby ✓' : 'No Standby'} ·{' '}
-                            {selectedTender.road_sanad_reimbursable ? t('Sanad ✓', 'سندات ✓') : '—'}
-                          </div>
+                        <div className="text-[11px] text-slate-400">
+                          {isAr
+                            ? TRUCK_PRICING_MODE_LABELS[selectedTender.pricing_mode]?.ar
+                            : TRUCK_PRICING_MODE_LABELS[selectedTender.pricing_mode]?.en}
                         </div>
                       </div>
-
-                      {/* Lots Table */}
-                      {selectedTender.lots && selectedTender.lots.length > 0 && (
-                        <div className="space-y-2">
-                          <div className="text-xs font-bold flex items-center gap-1.5">
-                            <Layers className="w-3.5 h-3.5 text-amber-400" />
-                            <span>
-                              {t(
-                                `Convoy / Tender Lots (${selectedTender.lots.length})`,
-                                `حزم وقوافل المناقصة (${selectedTender.lots.length})`
-                              )}
-                            </span>
-                          </div>
-                          <div className="overflow-x-auto">
-                            <table className="w-full text-xs border-collapse">
-                              <thead>
-                                <tr className="border-b border-[var(--border-subtle)] text-slate-400 text-[11px]">
-                                  <th className="py-2 text-start">{t('Lot', 'الحزمة')}</th>
-                                  <th className="py-2 text-start">{t('Corridor', 'المسار')}</th>
-                                  <th className="py-2 text-start">{t('Fleet Req', 'الشاحنات')}</th>
-                                  <th className="py-2 text-start">{t('Budget', 'الميزانية')}</th>
-                                  {canManageSelectedTender && selectedTender.status !== 'AWARDED' && (
-                                    <th className="py-2 text-start">
-                                      {t('Split-Lot Winner', 'ترسية الحزمة')}
-                                    </th>
-                                  )}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {selectedTender.lots.map((lot) => (
-                                  <tr
-                                    key={lot.lot_code}
-                                    className="border-b border-[var(--border-subtle)]/60"
-                                  >
-                                    <td className="py-2 font-mono font-bold text-amber-400">
-                                      {lot.lot_code}
-                                    </td>
-                                    <td className="py-2">
-                                      {lot.origin} → {lot.destination}
-                                    </td>
-                                    <td className="py-2">
-                                      {lot.trucks_required} × {lot.truck_type}
-                                    </td>
-                                    <td className="py-2 font-bold">
-                                      {formatMoney(lot.estimated_budget_cents)}
-                                    </td>
-                                    {canManageSelectedTender &&
-                                      selectedTender.status !== 'AWARDED' && (
-                                        <td className="py-2">
-                                          <select
-                                            value={splitLotSelections[lot.lot_code] || ''}
-                                            onChange={(e) =>
-                                              setSplitLotSelections((prev) => ({
-                                                ...prev,
-                                                [lot.lot_code]: e.target.value,
-                                              }))
-                                            }
-                                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1 text-xs"
-                                          >
-                                            <option value="">
-                                              {t('Select qualified bid...', 'اختر عطاءً مؤهلاً...')}
-                                            </option>
-                                            {selectedTenderBids
-                                              .filter((b) => b.eligibility_snapshot?.eligible)
-                                              .map((b) => (
-                                                <option key={b.id} value={b.id}>
-                                                  {b.bidder_name} ({formatMoney(b.total_bid_cents)})
-                                                </option>
-                                              ))}
-                                          </select>
-                                        </td>
-                                      )}
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
-                          {canManageSelectedTender &&
-                            selectedTender.lots.length > 1 &&
-                            selectedTender.status !== 'AWARDED' &&
-                            selectedTenderBids.some((b) => b.eligibility_snapshot?.eligible) && (
-                              <div className="flex justify-end">
-                                <button
-                                  type="button"
-                                  disabled={submitting}
-                                  onClick={() => void handleSplitLotAward(selectedTender)}
-                                  className="px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                                >
-                                  <Award className="w-3.5 h-3.5" />
-                                  <span>
-                                    {t('Execute Split-Lot Award', 'تنفيذ الترسية المجزأة للحزم')}
-                                  </span>
-                                </button>
-                              </div>
-                            )}
-                        </div>
-                      )}
-
-                      {/* Status Controls for Issuer */}
-                      {canManageSelectedTender && (
-                        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
-                          <span className="text-[11px] font-bold text-slate-400">
-                            {t('Lifecycle:', 'حالة المناقصة:')}
-                          </span>
-                          {(['PUBLISHED', 'BIDDING_OPEN', 'EVALUATION', 'CANCELLED'] as TenderStatus[]).map(
-                            (st) => (
-                              <button
-                                key={st}
-                                type="button"
-                                disabled={submitting || selectedTender.status === st || selectedTender.status === 'AWARDED'}
-                                onClick={() => void handleTenderStatusChange(selectedTender.id, st)}
-                                className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] hover:border-amber-500/60 text-[11px] font-bold disabled:opacity-40 cursor-pointer"
-                              >
-                                {isAr ? TENDER_STATUS_LABELS[st].ar : TENDER_STATUS_LABELS[st].en}
-                              </button>
-                            )
-                          )}
-                        </div>
-                      )}
                     </div>
 
-                    {/* Linked Shipments & Settlement Links after Award */}
-                    {selectedTender.linked_shipments && selectedTender.linked_shipments.length > 0 && (
-                      <div className="lightable-card rounded-2xl p-4 border-emerald-500/40 bg-emerald-500/5 space-y-3">
-                        <div className="text-xs font-extrabold text-emerald-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-4 h-4" />
+                    {/* Compliance & UN/NGO Standards Checklist */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2.5 text-xs">
+                      <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-2.5">
+                        <div className="text-[10px] text-amber-300 font-bold uppercase">
+                          {t('Fleet Minimum', 'الحد الأدنى للأسطول')}
+                        </div>
+                        <div className="font-extrabold mt-0.5">
+                          &gt;= {selectedTender.min_certified_trucks}{' '}
+                          {t('Certified Trucks', 'شاحنات معتمدة')}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-2.5">
+                        <div className="text-[10px] text-sky-300 font-bold uppercase">
+                          {t('UN/NGO Standards', 'معايير الأمم المتحدة')}
+                        </div>
+                        <div className="font-extrabold mt-0.5">
+                          {selectedTender.require_un_ngo_standards
+                            ? t('Enforced (KYC + No-Commingling)', 'إلزامي (توثيق + عدم خلط)')
+                            : t('Commercial Standard', 'معيار تجاري قياسي')}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-violet-500/30 bg-violet-500/10 p-2.5">
+                        <div className="text-[10px] text-violet-300 font-bold uppercase">
+                          {t('Customs Clearance', 'التخليص الجمركي')}
+                        </div>
+                        <div className="font-extrabold mt-0.5">
+                          {selectedTender.require_customs_clearance
+                            ? t('Auto-Link /customs-portal', 'ربط تلقائي بالجمارك')
+                            : t('Domestic / Optional', 'داخلي / اختياري')}
+                        </div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5">
+                        <div className="text-[10px] text-emerald-300 font-bold uppercase">
+                          {t('Standby & Sanad', 'المبيت والسندات')}
+                        </div>
+                        <div className="font-extrabold mt-0.5">
+                          {selectedTender.standby_24h_allowed ? '24h Standby ✓' : 'No Standby'} ·{' '}
+                          {selectedTender.road_sanad_reimbursable ? t('Sanad ✓', 'سندات ✓') : '—'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Lots Table */}
+                    {selectedTender.lots && selectedTender.lots.length > 0 && (
+                      <div className="space-y-2">
+                        <div className="text-xs font-bold flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5 text-amber-400" />
                           <span>
                             {t(
-                              'Awarded Shipments Linked to Customs & Sanad Settlement',
-                              'الشحنات المرساة المرتبطة بالتخليص الجمركي وتسوية السندات'
+                              `Convoy / Tender Lots (${selectedTender.lots.length})`,
+                              `حزم وقوافل المناقصة (${selectedTender.lots.length})`
                             )}
                           </span>
                         </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                          {selectedTender.linked_shipments.map((sh) => (
-                            <div
-                              key={sh.id}
-                              className="rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] p-3 text-xs space-y-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-mono font-extrabold text-emerald-400">
-                                  {sh.ref}
-                                </span>
-                                <span className="font-bold">{formatMoney(sh.rate)}</span>
-                              </div>
-                              <div className="text-slate-400">{sh.route}</div>
-                              {sh.assignedCarrierNameEn && (
-                                <div className="text-[11px]">
-                                  {t('Awarded Carrier:', 'الناقل الفائز:')}{' '}
-                                  <span className="font-bold">{sh.assignedCarrierNameEn}</span>
-                                </div>
-                              )}
-                              <div className="flex flex-wrap gap-2 pt-1">
-                                <Link
-                                  href={`/shipments/${sh.id}`}
-                                  className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 font-bold text-[11px] inline-flex items-center gap-1"
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs border-collapse">
+                            <thead>
+                              <tr className="border-b border-[var(--border-subtle)] text-slate-400 text-[11px]">
+                                <th className="py-2 text-start">{t('Lot', 'الحزمة')}</th>
+                                <th className="py-2 text-start">{t('Corridor', 'المسار')}</th>
+                                <th className="py-2 text-start">{t('Fleet Req', 'الشاحنات')}</th>
+                                <th className="py-2 text-start">{t('Budget', 'الميزانية')}</th>
+                                {canManageSelectedTender && selectedTender.status !== 'AWARDED' && (
+                                  <th className="py-2 text-start">
+                                    {t('Split-Lot Winner', 'ترسية الحزمة')}
+                                  </th>
+                                )}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {selectedTender.lots.map((lot) => (
+                                <tr
+                                  key={lot.lot_code}
+                                  className="border-b border-[var(--border-subtle)]/60"
                                 >
-                                  <Receipt className="w-3 h-3" />
-                                  <span>{t('Sanad & Proof Settlement', 'السندات والإثباتات')}</span>
-                                </Link>
-                                <Link
-                                  href={tenantSlug ? `/${tenantSlug}/customs-portal` : '/customs-portal'}
-                                  className="px-2.5 py-1 rounded-lg bg-violet-500/15 text-violet-300 font-bold text-[11px] inline-flex items-center gap-1"
-                                >
-                                  <FileCheck2 className="w-3 h-3" />
-                                  <span>
-                                    {sh.customsStage
-                                      ? `${t('Customs:', 'الجمارك:')} ${sh.customsStage}`
-                                      : t('Customs Portal', 'بوابة الجمارك')}
-                                  </span>
-                                </Link>
-                              </div>
-                            </div>
-                          ))}
+                                  <td className="py-2 font-mono font-bold text-amber-400">
+                                    {lot.lot_code}
+                                  </td>
+                                  <td className="py-2">
+                                    {lot.origin} → {lot.destination}
+                                  </td>
+                                  <td className="py-2">
+                                    {lot.trucks_required} × {lot.truck_type}
+                                  </td>
+                                  <td className="py-2 font-bold">
+                                    {formatMoney(lot.estimated_budget_cents)}
+                                  </td>
+                                  {canManageSelectedTender &&
+                                    selectedTender.status !== 'AWARDED' && (
+                                      <td className="py-2">
+                                        <select
+                                          value={splitLotSelections[lot.lot_code] || ''}
+                                          onChange={(e) =>
+                                            setSplitLotSelections((prev) => ({
+                                              ...prev,
+                                              [lot.lot_code]: e.target.value,
+                                            }))
+                                          }
+                                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1 text-xs"
+                                        >
+                                          <option value="">
+                                            {t('Select qualified bid...', 'اختر عطاءً مؤهلاً...')}
+                                          </option>
+                                          {selectedTenderBids
+                                            .filter((b) => b.eligibility_snapshot?.eligible)
+                                            .map((b) => (
+                                              <option key={b.id} value={b.id}>
+                                                {b.bidder_name} ({formatMoney(b.total_bid_cents)})
+                                              </option>
+                                            ))}
+                                        </select>
+                                      </td>
+                                    )}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
                         </div>
+                        {canManageSelectedTender &&
+                          selectedTender.lots.length > 1 &&
+                          selectedTender.status !== 'AWARDED' &&
+                          selectedTenderBids.some((b) => b.eligibility_snapshot?.eligible) && (
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={() => void handleSplitLotAward(selectedTender)}
+                                className="px-3.5 py-1.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                <Award className="w-3.5 h-3.5" />
+                                <span>
+                                  {t('Execute Split-Lot Award', 'تنفيذ الترسية المجزأة للحزم')}
+                                </span>
+                              </button>
+                            </div>
+                          )}
                       </div>
                     )}
 
-                    {/* Bid Comparison & Weighted Scoring Table */}
-                    <div className="lightable-card rounded-2xl p-5 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="font-extrabold text-sm flex items-center gap-2">
-                          <ShieldCheck className="w-4 h-4 text-amber-400" />
-                          <span>
-                            {t(
-                              `Submitted Bids & Automated Fleet Vetting (${selectedTenderBids.length})`,
-                              `العطاءات المقدمة وتدقيق الأسطول الآلي (${selectedTenderBids.length})`
-                            )}
-                          </span>
-                        </h3>
-                        <span className="text-[11px] text-slate-400">
+                    {/* Status Controls for Issuer */}
+                    {canManageSelectedTender && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                        <span className="text-[11px] font-bold text-slate-400">
+                          {t('Lifecycle:', 'حالة المناقصة:')}
+                        </span>
+                        {(['PUBLISHED', 'BIDDING_OPEN', 'EVALUATION', 'CANCELLED'] as TenderStatus[]).map(
+                          (st) => (
+                            <button
+                              key={st}
+                              type="button"
+                              disabled={submitting || selectedTender.status === st || selectedTender.status === 'AWARDED'}
+                              onClick={() => void handleTenderStatusChange(selectedTender.id, st)}
+                              className="px-2.5 py-1 rounded-lg border border-[var(--border-subtle)] hover:border-amber-500/60 text-[11px] font-bold disabled:opacity-40 cursor-pointer"
+                            >
+                              {isAr ? TENDER_STATUS_LABELS[st].ar : TENDER_STATUS_LABELS[st].en}
+                            </button>
+                          )
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Linked Shipments & Settlement Links after Award */}
+                  {selectedTender.linked_shipments && selectedTender.linked_shipments.length > 0 && (
+                    <div className="lightable-card rounded-2xl p-4 border-emerald-500/40 bg-emerald-500/5 space-y-3">
+                      <div className="text-xs font-extrabold text-emerald-400 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>
                           {t(
-                            'Weights: Price 40% · Fleet 25% · Compliance 20% · Transit 15%',
-                            'الأوزان: السعر 40% · الأسطول 25% · الامتثال 20% · السرعة 15%'
+                            'Awarded Shipments Linked to Customs & Sanad Settlement',
+                            'الشحنات المرساة المرتبطة بالتخليص الجمركي وتسوية السندات'
                           )}
                         </span>
                       </div>
-
-                      {selectedTenderBids.length === 0 ? (
-                        <div className="text-xs text-slate-400 py-6 text-center">
-                          {t(
-                            'No bids received yet for this tender. Qualified carriers can submit bids from the Carrier / 3PL Bidding Workbench.',
-                            'لم يتم استلام عطاءات بعد لهذه المناقصة. يمكن للناقلين المؤهلين تقديم العطاءات من منصة الناقلين.'
-                          )}
-                        </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {selectedTenderBids.map((bid) => {
-                            const snap = bid.eligibility_snapshot;
-                            const eligible = Boolean(snap?.eligible);
-                            return (
-                              <div
-                                key={bid.id}
-                                className={`rounded-2xl border p-4 space-y-3 ${bid.status === 'AWARDED'
-                                  ? 'border-emerald-500/60 bg-emerald-500/10'
-                                  : !eligible || bid.status === 'DISQUALIFIED'
-                                    ? 'border-rose-500/40 bg-rose-500/5'
-                                    : 'border-[var(--border-subtle)] bg-[var(--glass-input-bg)]/50'
-                                  }`}
-                              >
-                                <div className="flex flex-wrap items-start justify-between gap-3">
-                                  <div className="space-y-1">
-                                    <div className="flex flex-wrap items-center gap-2">
-                                      <span className="font-extrabold text-sm">
-                                        {bid.bidder_name}
-                                      </span>
-                                      <span className="font-mono text-[11px] text-slate-400">
-                                        @{bid.bidder_tenant_slug}
-                                      </span>
-                                      <span
-                                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 ${eligible
-                                          ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                                          : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                                          }`}
-                                      >
-                                        {eligible ? (
-                                          <CheckCircle2 className="w-3 h-3" />
-                                        ) : (
-                                          <XCircle className="w-3 h-3" />
-                                        )}
-                                        <span>
-                                          {snap?.certified_trucks_count ?? 0} /{' '}
-                                          {snap?.min_required_trucks ?? 5}+{' '}
-                                          {t('Certified Trucks', 'شاحنات معتمدة')}
-                                        </span>
-                                      </span>
-                                      <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/15 text-amber-400">
-                                        {isAr
-                                          ? TENDER_BID_STATUS_LABELS[bid.status]?.ar
-                                          : TENDER_BID_STATUS_LABELS[bid.status]?.en}
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-                                      <span>
-                                        {t('Offered Fleet:', 'الشاحنات المعروضة:')}{' '}
-                                        <strong className="text-[var(--text-primary)]">
-                                          {bid.offered_trucks_count}
-                                        </strong>
-                                      </span>
-                                      <span>
-                                        {t('Transit:', 'المدة:')}{' '}
-                                        <strong className="text-[var(--text-primary)]">
-                                          {bid.transit_days} {t('days', 'أيام')}
-                                        </strong>
-                                      </span>
-                                      <span>
-                                        {t('24h Standby:', 'مبيت 24س:')}{' '}
-                                        <strong className="text-[var(--text-primary)]">
-                                          {formatMoney(bid.standby_24h_cents)}
-                                        </strong>
-                                      </span>
-                                      <span>
-                                        {bid.no_commingling_attested
-                                          ? t('No-Commingling ✓', 'عدم الخلط ✓')
-                                          : t('No-Commingling ✗', 'عدم الخلط ✗')}
-                                      </span>
-                                      <span>
-                                        {bid.deconfliction_ready
-                                          ? t('Deconfliction ✓', 'فض الاشتباك ✓')
-                                          : t('Deconfliction ✗', 'فض الاشتباك ✗')}
-                                      </span>
-                                    </div>
-                                  </div>
-
-                                  <div className="text-end">
-                                    <div className="text-lg font-extrabold text-amber-400">
-                                      {formatMoney(bid.total_bid_cents)}
-                                    </div>
-                                    <div className="text-xs font-bold text-sky-400">
-                                      {t('Weighted Score:', 'النتيجة المرجحة:')}{' '}
-                                      {bid.score_breakdown?.weighted_total ?? 0}/100
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {snap && snap.reasons && snap.reasons.length > 0 && (
-                                  <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300 space-y-1">
-                                    <div className="font-bold">
-                                      {t('Eligibility Disqualification Reasons:', 'أسباب عدم الأهلية:')}
-                                    </div>
-                                    {(isAr && snap.reasons_ar?.length ? snap.reasons_ar : snap.reasons).map(
-                                      (reason, idx) => (
-                                        <div key={idx}>• {reason}</div>
-                                      )
-                                    )}
-                                  </div>
-                                )}
-
-                                <div className="grid grid-cols-4 gap-2 text-[11px] text-center">
-                                  <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
-                                    <div className="text-slate-400">{t('Price', 'السعر')}</div>
-                                    <div className="font-extrabold">
-                                      {bid.score_breakdown?.price_score ?? 0}
-                                    </div>
-                                  </div>
-                                  <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
-                                    <div className="text-slate-400">{t('Fleet', 'الأسطول')}</div>
-                                    <div className="font-extrabold">
-                                      {bid.score_breakdown?.fleet_readiness_score ?? 0}
-                                    </div>
-                                  </div>
-                                  <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
-                                    <div className="text-slate-400">{t('UN/NGO', 'الامتثال')}</div>
-                                    <div className="font-extrabold">
-                                      {bid.score_breakdown?.compliance_score ?? 0}
-                                    </div>
-                                  </div>
-                                  <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
-                                    <div className="text-slate-400">{t('Transit', 'السرعة')}</div>
-                                    <div className="font-extrabold">
-                                      {bid.score_breakdown?.transit_score ?? 0}
-                                    </div>
-                                  </div>
-                                </div>
-
-                                {canManageSelectedTender && selectedTender.status !== 'AWARDED' && (
-                                  <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
-                                    <input
-                                      type="text"
-                                      value={evalNotesByBid[bid.id] ?? bid.score_breakdown?.notes ?? ''}
-                                      onChange={(e) =>
-                                        setEvalNotesByBid((prev) => ({
-                                          ...prev,
-                                          [bid.id]: e.target.value,
-                                        }))
-                                      }
-                                      placeholder={t(
-                                        'Committee evaluation note...',
-                                        'ملاحظة لجنة التقييم...'
-                                      )}
-                                      className="flex-1 min-w-[180px] rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-1.5 text-xs"
-                                    />
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <button
-                                        type="button"
-                                        disabled={submitting || !eligible}
-                                        onClick={() =>
-                                          void handleEvaluateBid(selectedTender.id, bid, 'SHORTLISTED')
-                                        }
-                                        className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
-                                      >
-                                        {t('Shortlist', 'قائمة مختصرة')}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={submitting}
-                                        onClick={() =>
-                                          void handleEvaluateBid(selectedTender.id, bid, 'DISQUALIFIED')
-                                        }
-                                        className="px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
-                                      >
-                                        {t('Disqualify', 'استبعاد')}
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={submitting || !eligible}
-                                        onClick={() =>
-                                          void handleAwardTender(selectedTender.id, bid.id)
-                                        }
-                                        className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
-                                      >
-                                        <Award className="w-3.5 h-3.5" />
-                                        <span>{t('Award Full Tender', 'ترسية كاملة')}</span>
-                                      </button>
-                                    </div>
-                                  </div>
-                                )}
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {selectedTender.linked_shipments.map((sh) => (
+                          <div
+                            key={sh.id}
+                            className="rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] p-3 text-xs space-y-1.5"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-extrabold text-emerald-400">
+                                {sh.ref}
+                              </span>
+                              <span className="font-bold">{formatMoney(sh.rate)}</span>
+                            </div>
+                            <div className="text-slate-400">{sh.route}</div>
+                            {sh.assignedCarrierNameEn && (
+                              <div className="text-[11px]">
+                                {t('Awarded Carrier:', 'الناقل الفائز:')}{' '}
+                                <span className="font-bold">{sh.assignedCarrierNameEn}</span>
                               </div>
-                            );
-                          })}
-                        </div>
-                      )}
+                            )}
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              <Link
+                                href={`/shipments/${sh.id}`}
+                                className="px-2.5 py-1 rounded-lg bg-sky-500/15 text-sky-400 font-bold text-[11px] inline-flex items-center gap-1"
+                              >
+                                <Receipt className="w-3 h-3" />
+                                <span>{t('Sanad & Proof Settlement', 'السندات والإثباتات')}</span>
+                              </Link>
+                              <Link
+                                href={tenantSlug ? `/${tenantSlug}/customs-portal` : '/customs-portal'}
+                                className="px-2.5 py-1 rounded-lg bg-violet-500/15 text-violet-300 font-bold text-[11px] inline-flex items-center gap-1"
+                              >
+                                <FileCheck2 className="w-3 h-3" />
+                                <span>
+                                  {sh.customsStage
+                                    ? `${t('Customs:', 'الجمارك:')} ${sh.customsStage}`
+                                    : t('Customs Portal', 'بوابة الجمارك')}
+                                </span>
+                              </Link>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
+                  )}
 
-        {/* ================================================================ */}
-        {/* TAB 2: CREATE & MANAGE TENDERS                                   */}
-        {/* ================================================================ */}
-        {activeTab === 'MANAGE_TENDERS' && (
-          <div className="space-y-5">
-            {!overview?.viewer_can_issue ? (
-              <div className="lightable-card rounded-2xl p-6 flex items-start gap-3 border-amber-500/40">
-                <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs">
-                  <div className="font-extrabold text-sm">
-                    {t(
-                      'Tender Issuance Restricted to UN/NGOs, Shippers & Enterprises',
-                      'إصدار المناقصات مقتصر على المنظمات الأممية والشاحنين والشركات'
+                  {/* Phase 12 Published Tender Document Pack & Bidder Download Audit */}
+                  <div className="rounded-2xl border border-amber-500/25 bg-slate-950/80 p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-extrabold text-sm text-amber-300 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400" />
+                        <span>
+                          {t(
+                            `Published Document Pack & Bidder Download Audit (${(publishedDocsByTender[selectedTender.id] || []).length})`,
+                            `حزمة مستندات المناقصة وسجل تحميل المتقدمين (${(publishedDocsByTender[selectedTender.id] || []).length})`
+                          )}
+                        </span>
+                      </h3>
+                      <span className="text-[10px] font-mono text-emerald-400">
+                        SHA-256 · VERSIONED · AUDIT LOGGED
+                      </span>
+                    </div>
+
+                    {(publishedDocsByTender[selectedTender.id] || []).length === 0 ? (
+                      <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-3 text-xs text-slate-400">
+                        {t(
+                          'No solicitation attachments published yet for this tender. Use Step 4 of Create & Manage Tenders or publish below.',
+                          'لم يتم نشر مرفقات لهذه المناقصة بعد.'
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {(publishedDocsByTender[selectedTender.id] || []).map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                          >
+                            <div className="space-y-1 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">
+                                  {doc.doc_type}
+                                </span>
+                                <span className="font-bold text-slate-100">{doc.title}</span>
+                                <span className="font-mono text-[10px] text-sky-400">v{doc.version_no}</span>
+                              </div>
+                              <div className="font-mono text-[10px] text-slate-400 flex flex-wrap gap-3" dir="ltr">
+                                <span>SHA-256: {doc.sha256_digest.slice(0, 16)}…</span>
+                                <span>Size: {(doc.file_size_bytes / 1024).toFixed(1)} KB</span>
+                                <span className="text-emerald-400">
+                                  Downloads: {doc.download_count}
+                                </span>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={docBusy}
+                              onClick={() => void handleTrackedDocDownload(selectedTender.id, doc)}
+                              className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>{t('Download (Audited)', 'تحميل موثق')}</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     )}
                   </div>
-                  <p className="text-slate-400">
+
+                  {/* Bid Comparison & Weighted Scoring Table */}
+                  <div className="lightable-card rounded-2xl p-5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="font-extrabold text-sm flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-amber-400" />
+                        <span>
+                          {t(
+                            `Submitted Bids & Automated Fleet Vetting (${selectedTenderBids.length})`,
+                            `العطاءات المقدمة وتدقيق الأسطول الآلي (${selectedTenderBids.length})`
+                          )}
+                        </span>
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        {t(
+                          'Weights: Price 40% · Fleet 25% · Compliance 20% · Transit 15%',
+                          'الأوزان: السعر 40% · الأسطول 25% · الامتثال 20% · السرعة 15%'
+                        )}
+                      </span>
+                    </div>
+
+                    {selectedTenderBids.length === 0 ? (
+                      <div className="text-xs text-slate-400 py-6 text-center">
+                        {t(
+                          'No bids received yet for this tender. Qualified carriers can submit bids from the Carrier / 3PL Bidding Workbench.',
+                          'لم يتم استلام عطاءات بعد لهذه المناقصة. يمكن للناقلين المؤهلين تقديم العطاءات من منصة الناقلين.'
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-3">
+                        {selectedTenderBids.map((bid) => {
+                          const snap = bid.eligibility_snapshot;
+                          const eligible = Boolean(snap?.eligible);
+                          return (
+                            <div
+                              key={bid.id}
+                              className={`rounded-2xl border p-4 space-y-3 ${bid.status === 'AWARDED'
+                                ? 'border-emerald-500/60 bg-emerald-500/10'
+                                : !eligible || bid.status === 'DISQUALIFIED'
+                                  ? 'border-rose-500/40 bg-rose-500/5'
+                                  : 'border-[var(--border-subtle)] bg-[var(--glass-input-bg)]/50'
+                                }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-3">
+                                <div className="space-y-1">
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="font-extrabold text-sm">
+                                      {bid.bidder_name}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-400">
+                                      @{bid.bidder_tenant_slug}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 ${eligible
+                                        ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                        : 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
+                                        }`}
+                                    >
+                                      {eligible ? (
+                                        <CheckCircle2 className="w-3 h-3" />
+                                      ) : (
+                                        <XCircle className="w-3 h-3" />
+                                      )}
+                                      <span>
+                                        {snap?.certified_trucks_count ?? 0} /{' '}
+                                        {snap?.min_required_trucks ?? 5}+{' '}
+                                        {t('Certified Trucks', 'شاحنات معتمدة')}
+                                      </span>
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-amber-500/15 text-amber-400">
+                                      {isAr
+                                        ? TENDER_BID_STATUS_LABELS[bid.status]?.ar
+                                        : TENDER_BID_STATUS_LABELS[bid.status]?.en}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
+                                    <span>
+                                      {t('Offered Fleet:', 'الشاحنات المعروضة:')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {bid.offered_trucks_count}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      {t('Transit:', 'المدة:')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {bid.transit_days} {t('days', 'أيام')}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      {t('24h Standby:', 'مبيت 24س:')}{' '}
+                                      <strong className="text-[var(--text-primary)]">
+                                        {formatMoney(bid.standby_24h_cents)}
+                                      </strong>
+                                    </span>
+                                    <span>
+                                      {bid.no_commingling_attested
+                                        ? t('No-Commingling ✓', 'عدم الخلط ✓')
+                                        : t('No-Commingling ✗', 'عدم الخلط ✗')}
+                                    </span>
+                                    <span>
+                                      {bid.deconfliction_ready
+                                        ? t('Deconfliction ✓', 'فض الاشتباك ✓')
+                                        : t('Deconfliction ✗', 'فض الاشتباك ✗')}
+                                    </span>
+                                  </div>
+                                </div>
+
+                                <div className="text-end">
+                                  <div className="text-lg font-extrabold text-amber-400">
+                                    {formatMoney(bid.total_bid_cents)}
+                                  </div>
+                                  <div className="text-xs font-bold text-sky-400">
+                                    {t('Weighted Score:', 'النتيجة المرجحة:')}{' '}
+                                    {bid.score_breakdown?.weighted_total ?? 0}/100
+                                  </div>
+                                </div>
+                              </div>
+
+                              {snap && snap.reasons && snap.reasons.length > 0 && (
+                                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300 space-y-1">
+                                  <div className="font-bold">
+                                    {t('Eligibility Disqualification Reasons:', 'أسباب عدم الأهلية:')}
+                                  </div>
+                                  {(isAr && snap.reasons_ar?.length ? snap.reasons_ar : snap.reasons).map(
+                                    (reason, idx) => (
+                                      <div key={idx}>• {reason}</div>
+                                    )
+                                  )}
+                                </div>
+                              )}
+
+                              <div className="grid grid-cols-4 gap-2 text-[11px] text-center">
+                                <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
+                                  <div className="text-slate-400">{t('Price', 'السعر')}</div>
+                                  <div className="font-extrabold">
+                                    {bid.score_breakdown?.price_score ?? 0}
+                                  </div>
+                                </div>
+                                <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
+                                  <div className="text-slate-400">{t('Fleet', 'الأسطول')}</div>
+                                  <div className="font-extrabold">
+                                    {bid.score_breakdown?.fleet_readiness_score ?? 0}
+                                  </div>
+                                </div>
+                                <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
+                                  <div className="text-slate-400">{t('UN/NGO', 'الامتثال')}</div>
+                                  <div className="font-extrabold">
+                                    {bid.score_breakdown?.compliance_score ?? 0}
+                                  </div>
+                                </div>
+                                <div className="rounded-lg border border-[var(--border-subtle)] p-1.5">
+                                  <div className="text-slate-400">{t('Transit', 'السرعة')}</div>
+                                  <div className="font-extrabold">
+                                    {bid.score_breakdown?.transit_score ?? 0}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {canManageSelectedTender && selectedTender.status !== 'AWARDED' && (
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
+                                  <input
+                                    type="text"
+                                    value={evalNotesByBid[bid.id] ?? bid.score_breakdown?.notes ?? ''}
+                                    onChange={(e) =>
+                                      setEvalNotesByBid((prev) => ({
+                                        ...prev,
+                                        [bid.id]: e.target.value,
+                                      }))
+                                    }
+                                    placeholder={t(
+                                      'Committee evaluation note...',
+                                      'ملاحظة لجنة التقييم...'
+                                    )}
+                                    className="flex-1 min-w-[180px] rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-1.5 text-xs"
+                                  />
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={submitting || !eligible}
+                                      onClick={() =>
+                                        void handleEvaluateBid(selectedTender.id, bid, 'SHORTLISTED')
+                                      }
+                                      className="px-3 py-1.5 rounded-xl border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                                    >
+                                      {t('Shortlist', 'قائمة مختصرة')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={submitting}
+                                      onClick={() =>
+                                        void handleEvaluateBid(selectedTender.id, bid, 'DISQUALIFIED')
+                                      }
+                                      className="px-3 py-1.5 rounded-xl border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-xs font-bold disabled:opacity-40 cursor-pointer"
+                                    >
+                                      {t('Disqualify', 'استبعاد')}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={submitting || !eligible}
+                                      onClick={() =>
+                                        void handleAwardTender(selectedTender.id, bid.id)
+                                      }
+                                      className="px-3.5 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1 disabled:opacity-40 cursor-pointer"
+                                    >
+                                      <Award className="w-3.5 h-3.5" />
+                                      <span>{t('Award Full Tender', 'ترسية كاملة')}</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* TAB 2: CREATE & MANAGE TENDERS                                   */}
+      {/* ================================================================ */}
+      {activeTab === 'MANAGE_TENDERS' && (
+        <div className="space-y-5">
+          {!overview?.viewer_can_issue ? (
+            <div className="lightable-card rounded-2xl p-6 flex items-start gap-3 border-amber-500/40">
+              <Lock className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs">
+                <div className="font-extrabold text-sm">
+                  {t(
+                    'Tender Issuance Restricted to UN/NGOs, Shippers & Enterprises',
+                    'إصدار المناقصات مقتصر على المنظمات الأممية والشاحنين والشركات'
+                  )}
+                </div>
+                <p className="text-slate-400">
+                  {t(
+                    'Your account is scoped as a carrier/vendor. Switch to the Carrier / 3PL Bidding Workbench to check your >= 5 certified trucks eligibility and submit structured bids.',
+                    'حسابك مصنف كناقل/مورد. انتقل إلى منصة تقديم العطاءات للناقلين للتحقق من أهلية أسطولك (5+ شاحنات معتمدة) وتقديم العطاءات.'
+                  )}
+                </p>
+              </div>
+            </div>
+          ) : (
+            <form
+              onSubmit={handleCreateTender}
+              className="lightable-card rounded-2xl p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-base font-extrabold text-amber-300">
+                    {t('Issue New Freight / Humanitarian Tender (4-Step Wizard)', 'إصدار مناقصة نقل أو إغاثة جديدة (معالج من 4 خطوات)')}
+                  </h2>
+                  <p className="text-xs text-slate-400">
                     {t(
-                      'Your account is scoped as a carrier/vendor. Switch to the Carrier / 3PL Bidding Workbench to check your >= 5 certified trucks eligibility and submit structured bids.',
-                      'حسابك مصنف كناقل/مورد. انتقل إلى منصة تقديم العطاءات للناقلين للتحقق من أهلية أسطولك (5+ شاحنات معتمدة) وتقديم العطاءات.'
+                      'UN/NGO tenders enforce >= 5 certified trucks and 0% platform fee automatically. Complete all 4 steps including Publish Documents & Attachments.',
+                      'تفرض مناقصات UN/NGO تلقائياً حد >= 5 شاحنات معتمدة وعمولة 0%. أكمل الخطوات الأربع بما فيها نشر المستندات والمرفقات.'
                     )}
                   </p>
                 </div>
               </div>
-            ) : (
-              <form
-                onSubmit={handleCreateTender}
-                className="lightable-card rounded-2xl p-5 space-y-5"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-extrabold">
-                      {t('Issue New Freight / Humanitarian Tender', 'إصدار مناقصة نقل أو إغاثة جديدة')}
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      {t(
-                        'UN/NGO tenders enforce >= 5 certified trucks and UN/NGO compliance automatically. Commercial shippers may configure 0–50 minimum certified trucks.',
-                        'تفرض مناقصات UN/NGO تلقائياً حد >= 5 شاحنات معتمدة ومعايير الامتثال الأممي، بينما يمكن للشركات التجارية تخصيص الحد من 0 إلى 50 شاحنة.'
-                      )}
-                    </p>
-                  </div>
-                </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
-                    <select
-                      value={formIssuerType}
-                      disabled={!isGlobalAdmin}
-                      onChange={(e) => handleIssuerTypeChange(e.target.value as TenderIssuerType)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    >
-                      <option value="UN_NGO">
-                        {isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en}
-                      </option>
-                      <option value="SHIPPER_COMPANY">
-                        {isAr
-                          ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
-                          : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
-                      </option>
-                    </select>
-                  </label>
+              {/* Phase 12 4-Step Obsidian/Amber Wizard Stepper */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+                {(
+                  [
+                    { n: 1, en: '1. Mode & Origin/Dest', ar: '1. النمط والموانئ' },
+                    { n: 2, en: '2. Cargo / Units / Manifest', ar: '2. الشحنة ومنافيست FM' },
+                    { n: 3, en: '3. Rate Card & Exemptions', ar: '3. بطاقة الأسعار والأهلية' },
+                    { n: 4, en: '4. Publish Documents & Attachments', ar: '4. نشر المستندات والمرفقات' },
+                  ] as const
+                ).map((st) => (
+                  <button
+                    key={st.n}
+                    type="button"
+                    onClick={() => setWizardStep(st.n)}
+                    className={`rounded-xl border px-3 py-2.5 text-start font-extrabold cursor-pointer transition-colors ${wizardStep === st.n
+                      ? 'border-amber-400 bg-amber-500 text-slate-950'
+                      : wizardStep > st.n
+                        ? 'border-emerald-500/40 bg-emerald-950/40 text-emerald-300'
+                        : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-amber-500/40'
+                      }`}
+                  >
+                    {t(st.en, st.ar)}
+                  </button>
+                ))}
+              </div>
 
-                  <label className="space-y-1 text-xs md:col-span-2">
-                    <span className="font-bold">{t('Tender Title', 'عنوان المناقصة')}</span>
-                    <input
-                      type="text"
-                      required
-                      value={formTitle}
-                      onChange={(e) => setFormTitle(e.target.value)}
-                      placeholder={t(
-                        'e.g. WFP Emergency Food Basket Convoy — Aden Port to Sanaa & Taiz',
-                        'مثال: مناقصة نقل سلال غذائية إغاثية — ميناء عدن إلى صنعاء وتعز'
-                      )}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
-
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Tender Type', 'نوع المناقصة')}</span>
-                    <select
-                      value={formTenderType}
-                      onChange={(e) => setFormTenderType(e.target.value as TenderType)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    >
-                      {TENDER_TYPES.map((tt) => (
-                        <option key={tt} value={tt}>
-                          {isAr ? TENDER_TYPE_LABELS[tt].ar : TENDER_TYPE_LABELS[tt].en}
+              {wizardStep === 1 && (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Issuer Track', 'فئة الجهة المصدرة')}</span>
+                      <select
+                        value={formIssuerType}
+                        disabled={!isGlobalAdmin}
+                        onChange={(e) => handleIssuerTypeChange(e.target.value as TenderIssuerType)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      >
+                        <option value="UN_NGO">
+                          {isAr ? TENDER_ISSUER_LABELS.UN_NGO.ar : TENDER_ISSUER_LABELS.UN_NGO.en}
                         </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Cluster / Sector', 'القطاع / الكتلة')}</span>
-                    <select
-                      value={formSector}
-                      onChange={(e) => setFormSector(e.target.value as TenderClusterOrSector)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    >
-                      {TENDER_SECTORS.map((sec) => (
-                        <option key={sec} value={sec}>
-                          {isAr ? TENDER_SECTOR_LABELS[sec].ar : TENDER_SECTOR_LABELS[sec].en}
+                        <option value="SHIPPER_COMPANY">
+                          {isAr
+                            ? TENDER_ISSUER_LABELS.SHIPPER_COMPANY.ar
+                            : TENDER_ISSUER_LABELS.SHIPPER_COMPANY.en}
                         </option>
-                      ))}
-                    </select>
-                  </label>
+                      </select>
+                    </label>
 
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">
-                      {t('Donor / Grant / Cost Center Ref', 'مرجع المانح / المنحة / مركز التكلفة')}
-                    </span>
-                    <input
-                      type="text"
-                      value={formDonorRef}
-                      onChange={(e) => setFormDonorRef(e.target.value)}
-                      placeholder="ECHO-2026-YE / CC-401"
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
+                    <label className="space-y-1 text-xs md:col-span-2">
+                      <span className="font-bold">{t('Tender Title', 'عنوان المناقصة')}</span>
+                      <input
+                        type="text"
+                        required
+                        value={formTitle}
+                        onChange={(e) => setFormTitle(e.target.value)}
+                        placeholder={t(
+                          'e.g. WFP Emergency Food Basket Convoy — Aden Port to Sanaa & Taiz',
+                          'مثال: مناقصة نقل سلال غذائية إغاثية — ميناء عدن إلى صنعاء وتعز'
+                        )}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      />
+                    </label>
 
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Origin Hub / Port', 'نقطة الانطلاق / الميناء')}</span>
-                    <input
-                      type="text"
-                      required
-                      value={formOrigin}
-                      onChange={(e) => setFormOrigin(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Tender Type', 'نوع المناقصة')}</span>
+                      <select
+                        value={formTenderType}
+                        onChange={(e) => setFormTenderType(e.target.value as TenderType)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      >
+                        {TENDER_TYPES.map((tt) => (
+                          <option key={tt} value={tt}>
+                            {isAr ? TENDER_TYPE_LABELS[tt].ar : TENDER_TYPE_LABELS[tt].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Destination Hub', 'الوجهة الرئيسية')}</span>
-                    <input
-                      type="text"
-                      required
-                      value={formDestination}
-                      onChange={(e) => setFormDestination(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Cluster / Sector', 'القطاع / الكتلة')}</span>
+                      <select
+                        value={formSector}
+                        onChange={(e) => setFormSector(e.target.value as TenderClusterOrSector)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      >
+                        {TENDER_SECTORS.map((sec) => (
+                          <option key={sec} value={sec}>
+                            {isAr ? TENDER_SECTOR_LABELS[sec].ar : TENDER_SECTOR_LABELS[sec].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
 
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Submission Deadline', 'آخر موعد للعطاءات')}</span>
-                    <input
-                      type="date"
-                      value={formDeadline}
-                      onChange={(e) => setFormDeadline(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
-
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Pricing Mode (All 9 Modes)', 'نموذج التسعير (9 نماذج)')}</span>
-                    <select
-                      value={formPricingMode}
-                      onChange={(e) => setFormPricingMode(e.target.value as TruckPricingMode)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    >
-                      {PRICING_MODES.map((m) => (
-                        <option key={m} value={m}>
-                          {isAr ? TRUCK_PRICING_MODE_LABELS[m].ar : TRUCK_PRICING_MODE_LABELS[m].en}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Currency', 'العملة')}</span>
-                    <select
-                      value={formCurrency}
-                      onChange={(e) => setFormCurrency(e.target.value as CurrencyCode)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    >
-                      {CURRENCY_CODES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-
-                  <label className="space-y-1 text-xs">
-                    <span className="font-bold">{t('Estimated Budget (USD)', 'الميزانية التقديرية ($)')}</span>
-                    <input
-                      type="number"
-                      min={100}
-                      value={formBudgetUsd}
-                      onChange={(e) => setFormBudgetUsd(e.target.value)}
-                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
-                    />
-                  </label>
-                </div>
-
-                {/* Bidder Eligibility & Rules */}
-                <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3">
-                  <div className="text-xs font-extrabold text-amber-400">
-                    {t(
-                      'Bidder Eligibility Gate & Expense Rules',
-                      'شروط أهلية المتقدمين وقواعد المصروفات والسندات'
-                    )}
-                  </div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                    <label className="space-y-1">
+                    <label className="space-y-1 text-xs">
                       <span className="font-bold">
-                        {t('Min Certified Fleet Trucks', 'الحد الأدنى للشاحنات المعتمدة')}
+                        {t('Donor / Grant / Cost Center Ref', 'مرجع المانح / المنحة / مركز التكلفة')}
                       </span>
+                      <input
+                        type="text"
+                        value={formDonorRef}
+                        onChange={(e) => setFormDonorRef(e.target.value)}
+                        placeholder="ECHO-2026-YE / CC-401"
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      />
+                    </label>
+
+                    <div>
+                      <GlobalPortCombobox
+                        value={formOriginPortCode}
+                        onChange={(code, port) => {
+                          setFormOriginPortCode(code);
+                          if (port) setFormOrigin(isAr ? port.name_ar : port.name_en);
+                        }}
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Origin Port / Airport / Border *', 'ميناء / مطار / منفذ الانطلاق *')}
+                        compact
+                      />
+                    </div>
+
+                    <div>
+                      <GlobalPortCombobox
+                        value={formDestPortCode}
+                        onChange={(code, port) => {
+                          setFormDestPortCode(code);
+                          if (port) setFormDestination(isAr ? port.name_ar : port.name_en);
+                        }}
+                        locale={isAr ? 'ar' : 'en'}
+                        label={t('Destination Port / Airport / Checkpoint *', 'ميناء / مطار / نقطة التسليم *')}
+                        compact
+                      />
+                    </div>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Submission Deadline', 'آخر موعد للعطاءات')}</span>
+                      <input
+                        type="date"
+                        value={formDeadline}
+                        onChange={(e) => setFormDeadline(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      />
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Pricing Mode (All 9 Modes)', 'نموذج التسعير (9 نماذج)')}</span>
+                      <select
+                        value={formPricingMode}
+                        onChange={(e) => setFormPricingMode(e.target.value as TruckPricingMode)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      >
+                        {PRICING_MODES.map((m) => (
+                          <option key={m} value={m}>
+                            {isAr ? TRUCK_PRICING_MODE_LABELS[m].ar : TRUCK_PRICING_MODE_LABELS[m].en}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Currency', 'العملة')}</span>
+                      <select
+                        value={formCurrency}
+                        onChange={(e) => setFormCurrency(e.target.value as CurrencyCode)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
+                      >
+                        {CURRENCY_CODES.map((c) => (
+                          <option key={c} value={c}>
+                            {c}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <label className="space-y-1 text-xs">
+                      <span className="font-bold">{t('Estimated Budget (USD)', 'الميزانية التقديرية ($)')}</span>
                       <input
                         type="number"
-                        min={formIssuerType === 'UN_NGO' || formRequireUnNgoStandards ? 5 : 0}
-                        max={50}
-                        value={formMinCertifiedTrucks}
-                        onChange={(e) => setFormMinCertifiedTrucks(e.target.value)}
-                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-1.5 text-xs"
+                        min={100}
+                        value={formBudgetUsd}
+                        onChange={(e) => setFormBudgetUsd(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2 text-xs"
                       />
                     </label>
+                  </div>
 
-                    <label className="flex items-center gap-2 pt-4 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={formRequireUnNgoStandards}
-                        disabled={formIssuerType === 'UN_NGO'}
-                        onChange={(e) => {
-                          setFormRequireUnNgoStandards(e.target.checked);
-                          if (e.target.checked && Number(formMinCertifiedTrucks) < 5) {
-                            setFormMinCertifiedTrucks('5');
-                          }
-                        }}
-                      />
-                      <span className="font-bold">
-                        {t('Require UN/NGO Standards', 'إلزام معايير UN/NGO')}
+                  {/* Multi-Lot Convoy Breakdown Builder (Step 1) */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-extrabold">
+                        {t('Multi-Lot Convoy Breakdown', 'تفصيل الحزم والقوافل (Lots)')}
                       </span>
-                    </label>
+                      <button
+                        type="button"
+                        onClick={handleAddLot}
+                        className="px-3 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <PlusCircle className="w-3.5 h-3.5" />
+                        <span>{t('Add Lot', 'إضافة حزمة')}</span>
+                      </button>
+                    </div>
+                    <div className="space-y-2">
+                      {formLots.map((lot, idx) => (
+                        <div
+                          key={idx}
+                          className="grid grid-cols-1 md:grid-cols-6 gap-2 rounded-xl border border-[var(--border-subtle)] p-2.5 text-xs items-center"
+                        >
+                          <input
+                            type="text"
+                            value={lot.lot_code}
+                            onChange={(e) =>
+                              setFormLots((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, lot_code: e.target.value } : x))
+                              )
+                            }
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5 font-mono"
+                          />
+                          <input
+                            type="text"
+                            value={lot.origin}
+                            onChange={(e) =>
+                              setFormLots((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, origin: e.target.value } : x))
+                              )
+                            }
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
+                          />
+                          <input
+                            type="text"
+                            value={lot.destination}
+                            onChange={(e) =>
+                              setFormLots((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, destination: e.target.value } : x
+                                )
+                              )
+                            }
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
+                          />
+                          <input
+                            type="number"
+                            min={1}
+                            value={lot.trucks_required}
+                            onChange={(e) =>
+                              setFormLots((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? { ...x, trucks_required: Math.max(1, Number(e.target.value || 1)) }
+                                    : x
+                                )
+                              )
+                            }
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={Math.round(lot.estimated_budget_cents / 100)}
+                            onChange={(e) =>
+                              setFormLots((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? { ...x, estimated_budget_cents: Math.round(Number(e.target.value || 0) * 100) }
+                                    : x
+                                )
+                              )
+                            }
+                            className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
+                          />
+                          <div className="flex justify-end">
+                            {formLots.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setFormLots((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
 
-                    <label className="flex items-center gap-2 pt-4 cursor-pointer">
+              {/* STEP 2: CARGO / MULTI-UNIT EQUIPMENT & FREIGHT MANIFEST (FM-Sheet) */}
+              {wizardStep === 2 && (
+                <ManifestAndRateCardBuilder
+                  locale={isAr ? 'ar' : 'en'}
+                  isUnNgoZeroFee={formIssuerType === 'UN_NGO'}
+                  equipmentUnits={formEquipmentUnits}
+                  onEquipmentUnitsChange={setFormEquipmentUnits}
+                  cargoLines={formCargoLines}
+                  onCargoLinesChange={(lines) => setFormCargoLines(lines)}
+                  pricingLines={formPricingLines}
+                  onPricingLinesChange={setFormPricingLines}
+                  section="CARGO_MANIFEST"
+                  showStickyCalculator
+                />
+              )}
+
+              {/* STEP 3: MULTI-LINE RATE CARD & BIDDER ELIGIBILITY / EXEMPTIONS */}
+              {wizardStep === 3 && (
+                <div className="space-y-4">
+                  <ManifestAndRateCardBuilder
+                    locale={isAr ? 'ar' : 'en'}
+                    isUnNgoZeroFee={formIssuerType === 'UN_NGO'}
+                    equipmentUnits={formEquipmentUnits}
+                    onEquipmentUnitsChange={setFormEquipmentUnits}
+                    cargoLines={formCargoLines}
+                    onCargoLinesChange={(lines) => setFormCargoLines(lines)}
+                    pricingLines={formPricingLines}
+                    onPricingLinesChange={setFormPricingLines}
+                    section="RATE_CARD"
+                    showStickyCalculator
+                  />
+
+                  {/* Bidder Eligibility & Rules */}
+                  <div className="rounded-2xl border border-amber-500/30 bg-slate-950/70 p-4 space-y-3">
+                    <div className="text-xs font-extrabold text-amber-400">
+                      {t(
+                        'Bidder Eligibility Gate & Expense Rules',
+                        'شروط أهلية المتقدمين وقواعد المصروفات والسندات'
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <label className="space-y-1">
+                        <span className="font-bold">
+                          {t('Min Certified Fleet Trucks', 'الحد الأدنى للشاحنات المعتمدة')}
+                        </span>
+                        <input
+                          type="number"
+                          min={formIssuerType === 'UN_NGO' || formRequireUnNgoStandards ? 5 : 0}
+                          max={50}
+                          value={formMinCertifiedTrucks}
+                          onChange={(e) => setFormMinCertifiedTrucks(e.target.value)}
+                          className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs"
+                        />
+                      </label>
+
+                      <label className="flex items-center gap-2 pt-4 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={formRequireUnNgoStandards}
+                          disabled={formIssuerType === 'UN_NGO'}
+                          onChange={(e) => {
+                            setFormRequireUnNgoStandards(e.target.checked);
+                            if (e.target.checked && Number(formMinCertifiedTrucks) < 5) {
+                              setFormMinCertifiedTrucks('5');
+                            }
+                          }}
+                        />
+                        <span className="font-bold">
+                          {t('Require UN/NGO Standards', 'إلزام معايير UN/NGO')}
+                        </span>
+                      </label>
+
+                      <label className="flex items-center gap-2 pt-4 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={formStandbyAllowed}
+                          onChange={(e) => setFormStandbyAllowed(e.target.checked)}
+                        />
+                        <span className="font-bold">
+                          {t('Optional 24h Standby Rate', 'السماح بأجر المبيت 24 ساعة')}
+                        </span>
+                      </label>
+
+                      <label className="flex items-center gap-2 pt-4 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={formSanadReimbursable}
+                          onChange={(e) => setFormSanadReimbursable(e.target.checked)}
+                        />
+                        <span className="font-bold">
+                          {t('Road Sanad Reimbursable', 'تعويض مصروفات الطريق بسند')}
+                        </span>
+                      </label>
+                    </div>
+                    <label className="flex items-center gap-2 text-xs cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={formStandbyAllowed}
-                        onChange={(e) => setFormStandbyAllowed(e.target.checked)}
+                        checked={formRequireCustoms}
+                        onChange={(e) => setFormRequireCustoms(e.target.checked)}
                       />
                       <span className="font-bold">
-                        {t('Optional 24h Standby Rate', 'السماح بأجر المبيت 24 ساعة')}
-                      </span>
-                    </label>
-
-                    <label className="flex items-center gap-2 pt-4 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={formSanadReimbursable}
-                        onChange={(e) => setFormSanadReimbursable(e.target.checked)}
-                      />
-                      <span className="font-bold">
-                        {t('Road Sanad Reimbursable', 'تعويض مصروفات الطريق بسند')}
+                        {t(
+                          'Require Customs Clearance (Auto-create /customs-portal file on award)',
+                          'يتطلب تخليص جمركي (إنشاء ملف جمركي تلقائياً عند الترسية)'
+                        )}
                       </span>
                     </label>
                   </div>
-                  <label className="flex items-center gap-2 text-xs cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formRequireCustoms}
-                      onChange={(e) => setFormRequireCustoms(e.target.checked)}
-                    />
-                    <span className="font-bold">
-                      {t(
-                        'Require Customs Clearance (Auto-create /customs-portal file on award)',
-                        'يتطلب تخليص جمركي (إنشاء ملف جمركي تلقائياً عند الترسية)'
-                      )}
-                    </span>
-                  </label>
                 </div>
+              )}
 
-                {/* Multi-Lot Convoy Breakdown Builder */}
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold">
-                      {t('Multi-Lot Convoy Breakdown', 'تفصيل الحزم والقوافل (Lots)')}
-                    </span>
+              {/* STEP 4: PUBLISH DOCUMENTS & ATTACHMENTS (VERSIONED + SHA-256 + BIDDER DOWNLOAD AUDIT) */}
+              {wizardStep === 4 && (
+                <div className="rounded-2xl border border-amber-500/30 bg-slate-950/80 p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-extrabold text-amber-300 flex items-center gap-2">
+                        <FileText className="w-4 h-4 text-amber-400" />
+                        <span>
+                          {t(
+                            'Publish Documents & Attachments (Public / Bidder Document Pack)',
+                            'نشر مستندات ومرفقات المناقصة (حزمة وثائق المتقدمين)'
+                          )}
+                        </span>
+                      </h3>
+                      <p className="text-xs text-slate-400">
+                        {t(
+                          'Attach versioned RFP_ITB_PACK, BOQ_RATE_TEMPLATE, FREIGHT_MANIFEST, EXEMPTION_CERT, or ADDENDUM files with automatic SHA-256 digest & bidder download tracking.',
+                          'أرفق وثائق المناقصة المؤرخة (RFP/ITB، جدول الأسعار، منافيست الشحن، شهادة الإعفاء، الملاحق) مع بصمة SHA-256 وسجل تحميل المتقدمين.'
+                        )}
+                      </p>
+                    </div>
+                    <label className="rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-extrabold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{t('Compute SHA-256 from File', 'رفع وحساب SHA-256')}</span>
+                      <input
+                        type="file"
+                        className="hidden"
+                        onChange={(e) => void handleStageDocument(e.target.files?.[0] || null)}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-2.5 text-xs">
+                    <select
+                      value={newDocType}
+                      onChange={(e) => setNewDocType(e.target.value as Phase12TenderDocCategory)}
+                      className="md:col-span-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-amber-300 font-bold"
+                    >
+                      {(Object.keys(PHASE12_TENDER_DOC_LABELS) as Phase12TenderDocCategory[]).map((dt) => (
+                        <option key={dt} value={dt}>
+                          {isAr ? PHASE12_TENDER_DOC_LABELS[dt].ar : PHASE12_TENDER_DOC_LABELS[dt].en}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="text"
+                      value={newDocTitle}
+                      onChange={(e) => setNewDocTitle(e.target.value)}
+                      placeholder={t('Document Title (e.g. FM COTO OA26009.xlsx)', 'عنوان المستند...')}
+                      className="md:col-span-4 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-slate-100"
+                    />
+                    <input
+                      type="text"
+                      value={newDocUrl}
+                      onChange={(e) => setNewDocUrl(e.target.value)}
+                      placeholder="/docs/tenders/attachment.xlsx"
+                      dir="ltr"
+                      className="md:col-span-3 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-slate-200"
+                    />
                     <button
                       type="button"
-                      onClick={handleAddLot}
-                      className="px-3 py-1 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                      onClick={() => void handleStageDocument(null)}
+                      className="md:col-span-2 rounded-xl border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 font-extrabold py-2 cursor-pointer"
                     >
-                      <PlusCircle className="w-3.5 h-3.5" />
-                      <span>{t('Add Lot', 'إضافة حزمة')}</span>
+                      {t('+ Stage Doc', '+ إضافة مستند')}
                     </button>
                   </div>
+
                   <div className="space-y-2">
-                    {formLots.map((lot, idx) => (
+                    {stagedDocuments.map((doc, idx) => (
                       <div
-                        key={idx}
-                        className="grid grid-cols-1 md:grid-cols-6 gap-2 rounded-xl border border-[var(--border-subtle)] p-2.5 text-xs items-center"
+                        key={`${doc.doc_type}-${idx}`}
+                        className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
                       >
-                        <input
-                          type="text"
-                          value={lot.lot_code}
-                          onChange={(e) =>
-                            setFormLots((prev) =>
-                              prev.map((x, i) => (i === idx ? { ...x, lot_code: e.target.value } : x))
-                            )
-                          }
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5 font-mono"
-                        />
-                        <input
-                          type="text"
-                          value={lot.origin}
-                          onChange={(e) =>
-                            setFormLots((prev) =>
-                              prev.map((x, i) => (i === idx ? { ...x, origin: e.target.value } : x))
-                            )
-                          }
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
-                        />
-                        <input
-                          type="text"
-                          value={lot.destination}
-                          onChange={(e) =>
-                            setFormLots((prev) =>
-                              prev.map((x, i) =>
-                                i === idx ? { ...x, destination: e.target.value } : x
-                              )
-                            )
-                          }
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
-                        />
-                        <input
-                          type="number"
-                          min={1}
-                          value={lot.trucks_required}
-                          onChange={(e) =>
-                            setFormLots((prev) =>
-                              prev.map((x, i) =>
-                                i === idx
-                                  ? { ...x, trucks_required: Math.max(1, Number(e.target.value || 1)) }
-                                  : x
-                              )
-                            )
-                          }
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
-                        />
-                        <input
-                          type="number"
-                          min={0}
-                          value={Math.round(lot.estimated_budget_cents / 100)}
-                          onChange={(e) =>
-                            setFormLots((prev) =>
-                              prev.map((x, i) =>
-                                i === idx
-                                  ? { ...x, estimated_budget_cents: Math.round(Number(e.target.value || 0) * 100) }
-                                  : x
-                              )
-                            )
-                          }
-                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-2 py-1.5"
-                        />
-                        <div className="flex justify-end">
-                          {formLots.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormLots((prev) => prev.filter((_, i) => i !== idx))
-                              }
-                              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 font-mono text-[10px] font-bold">
+                              {doc.doc_type}
+                            </span>
+                            <span className="font-bold text-slate-100">{doc.title}</span>
+                            <span className="font-mono text-[10px] text-sky-400">v{doc.version_no}</span>
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400 flex flex-wrap gap-3" dir="ltr">
+                            <span>SHA-256: {doc.sha256_digest.slice(0, 20)}…</span>
+                            <span>Size: {(doc.file_size_bytes / 1024).toFixed(1)} KB</span>
+                            <span className="text-emerald-400">Bidder Download Tracking: Enabled</span>
+                          </div>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => setStagedDocuments((prev) => prev.filter((_, i) => i !== idx))}
+                          className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     ))}
                   </div>
                 </div>
+              )}
 
-                <div className="flex justify-end">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
-                  >
-                    <Gavel className="w-4 h-4" />
-                    <span>
-                      {submitting
-                        ? t('Publishing Tender...', 'جاري نشر المناقصة...')
-                        : t('Publish & Open Bidding', 'نشر المناقصة وفتح العطاءات')}
-                    </span>
-                  </button>
-                </div>
-              </form>
-            )}
-          </div>
-        )}
-
-        {/* ================================================================ */}
-        {/* TAB 3: CARRIER / 3PL BIDDING WORKBENCH                           */}
-        {/* ================================================================ */}
-        {activeTab === 'BIDDING_WORKBENCH' && (
-          <div className="space-y-5">
-            {/* Fleet Certification Status Banner */}
-            {fleetElig && (
-              <div
-                className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${fleetElig.eligible
-                  ? 'border-emerald-500/40 bg-emerald-500/10'
-                  : 'border-rose-500/40 bg-rose-500/10'
-                  }`}
-              >
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 font-extrabold text-sm">
-                    {fleetElig.eligible ? (
-                      <ShieldCheck className="w-5 h-5 text-emerald-400" />
-                    ) : (
-                      <ShieldAlert className="w-5 h-5 text-rose-400" />
-                    )}
-                    <span>
-                      {t(
-                        `Your Registered Fleet: ${fleetElig.certified_trucks_count} / 5+ Certified Trucks (${fleetElig.total_fleet_trucks} active)`,
-                        `أسطولك المسجل: ${fleetElig.certified_trucks_count} / 5+ شاحنات معتمدة (${fleetElig.total_fleet_trucks} نشطة)`
-                      )}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-300">
-                    {fleetElig.eligible
-                      ? t(
-                        'Your organization meets the UN/NGO >= 5 certified fleet trucks and compliance threshold to bid on all UN/NGO & commercial tenders.',
-                        'منظمتك تستوفي شرط >= 5 شاحنات معتمدة ومعايير UN/NGO لتقديم العطاءات على جميع مناقصات الأمم المتحدة والشركات.'
-                      )
-                      : (isAr && fleetElig.reasons_ar?.length
-                        ? fleetElig.reasons_ar
-                        : fleetElig.reasons
-                      ).join(' · ')}
-                  </div>
-                </div>
-                {!fleetElig.eligible && (
-                  <div className="flex flex-wrap gap-2">
-                    <Link
-                      href="/truck-portal"
-                      className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                <div className="flex items-center gap-2">
+                  {wizardStep > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4) : s))}
+                      className="px-4 py-2 rounded-xl border border-slate-700 bg-slate-900 text-slate-200 font-bold text-xs cursor-pointer hover:border-amber-500/50"
                     >
-                      <Truck className="w-3.5 h-3.5" />
-                      <span>{t('Register & Certify More Trucks', 'تسجيل وتوثيق شاحنات إضافية')}</span>
-                    </Link>
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              {/* Open Tenders Selector */}
-              <div className="lg:col-span-5 space-y-2.5">
-                <div className="text-xs font-extrabold text-slate-400 uppercase">
-                  {t('Open Tenders Board', 'المناقصات المفتوحة للعطاءات')}
+                      {t('← Previous Step', 'الخطوة السابقة →')}
+                    </button>
+                  )}
+                  {wizardStep < 4 && (
+                    <button
+                      type="button"
+                      onClick={() => setWizardStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
+                      className="px-4 py-2 rounded-xl border border-amber-500/50 bg-amber-500/15 text-amber-300 font-extrabold text-xs cursor-pointer hover:bg-amber-500/25"
+                    >
+                      {t('Next Step →', '← الخطوة التالية')}
+                    </button>
+                  )}
                 </div>
-                {tenders.filter((td) => td.status === 'PUBLISHED' || td.status === 'BIDDING_OPEN')
-                  .length === 0 ? (
-                  <div className="lightable-card rounded-2xl p-6 text-xs text-slate-400 text-center">
-                    {t('No open tenders accepting bids right now.', 'لا توجد مناقصات مفتوحة حالياً.')}
-                  </div>
-                ) : (
-                  tenders
-                    .filter((td) => td.status === 'PUBLISHED' || td.status === 'BIDDING_OPEN')
-                    .map((td) => {
-                      const elig = overview?.eligibility_by_tender_id[td.id];
-                      const active = bidTenderId === td.id;
-                      return (
-                        <button
-                          key={td.id}
-                          type="button"
-                          onClick={() => {
-                            setBidTenderId(td.id);
-                            setBidSelectedLots(td.lots.map((l) => l.lot_code));
-                          }}
-                          className={`w-full text-start rounded-2xl border p-3.5 cursor-pointer ${active
-                            ? 'border-amber-500 bg-amber-500/10'
-                            : 'border-[var(--border-subtle)] lightable-card hover:border-amber-500/40'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[11px] font-bold text-amber-400">
-                              {td.tender_number}
-                            </span>
-                            <span
-                              className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${elig?.eligible
-                                ? 'bg-emerald-500/15 text-emerald-400'
-                                : 'bg-rose-500/15 text-rose-400'
-                                }`}
-                            >
-                              {elig?.eligible
-                                ? t('Eligible to Bid', 'مؤهل لتقديم العطاء')
-                                : t('Blocked: Ineligible', 'محظور: غير مستوفٍ للشروط')}
-                            </span>
-                          </div>
-                          <div className="font-bold text-sm mt-1">{td.title}</div>
-                          <div className="text-xs text-slate-400 mt-0.5">
-                            {td.origin} → {td.destination} · {formatMoney(td.estimated_budget_cents)}
-                          </div>
-                          <div className="text-[11px] text-amber-300 mt-1.5 font-semibold">
-                            {t(
-                              `Requires >= ${td.min_certified_trucks} certified trucks`,
-                              `يتطلب >= ${td.min_certified_trucks} شاحنات معتمدة`
-                            )}
-                            {td.require_un_ngo_standards
-                              ? t(' + UN/NGO Standards', ' + معايير UN/NGO')
-                              : ''}
-                          </div>
-                        </button>
-                      );
-                    })
-                )}
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                >
+                  <Gavel className="w-4 h-4" />
+                  <span>
+                    {submitting
+                      ? t('Publishing Tender...', 'جاري نشر المناقصة...')
+                      : t('Publish Tender & Document Pack', 'نشر المناقصة وحزمة المستندات')}
+                  </span>
+                </button>
               </div>
+            </form>
+          )}
+        </div>
+      )}
 
-              {/* Structured Bid Form */}
-              <div className="lg:col-span-7">
-                {bidTargetTender ? (
-                  <form
-                    onSubmit={handleSubmitBid}
-                    className="lightable-card rounded-2xl p-5 space-y-4"
+      {/* ================================================================ */}
+      {/* TAB 3: CARRIER / 3PL BIDDING WORKBENCH                           */}
+      {/* ================================================================ */}
+      {activeTab === 'BIDDING_WORKBENCH' && (
+        <div className="space-y-5">
+          {/* Fleet Certification Status Banner */}
+          {fleetElig && (
+            <div
+              className={`rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-4 ${fleetElig.eligible
+                ? 'border-emerald-500/40 bg-emerald-500/10'
+                : 'border-rose-500/40 bg-rose-500/10'
+                }`}
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2 font-extrabold text-sm">
+                  {fleetElig.eligible ? (
+                    <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                  ) : (
+                    <ShieldAlert className="w-5 h-5 text-rose-400" />
+                  )}
+                  <span>
+                    {t(
+                      `Your Registered Fleet: ${fleetElig.certified_trucks_count} / 5+ Certified Trucks (${fleetElig.total_fleet_trucks} active)`,
+                      `أسطولك المسجل: ${fleetElig.certified_trucks_count} / 5+ شاحنات معتمدة (${fleetElig.total_fleet_trucks} نشطة)`
+                    )}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-300">
+                  {fleetElig.eligible
+                    ? t(
+                      'Your organization meets the UN/NGO >= 5 certified fleet trucks and compliance threshold to bid on all UN/NGO & commercial tenders.',
+                      'منظمتك تستوفي شرط >= 5 شاحنات معتمدة ومعايير UN/NGO لتقديم العطاءات على جميع مناقصات الأمم المتحدة والشركات.'
+                    )
+                    : (isAr && fleetElig.reasons_ar?.length
+                      ? fleetElig.reasons_ar
+                      : fleetElig.reasons
+                    ).join(' · ')}
+                </div>
+              </div>
+              {!fleetElig.eligible && (
+                <div className="flex flex-wrap gap-2">
+                  <Link
+                    href="/truck-portal"
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="font-mono text-xs text-amber-400 font-bold">
-                          {bidTargetTender.tender_number}
-                        </div>
-                        <h3 className="text-base font-extrabold">{bidTargetTender.title}</h3>
-                      </div>
-                      <span className="text-xs font-bold text-slate-400">
-                        {t('Budget:', 'الميزانية:')}{' '}
-                        {formatMoney(bidTargetTender.estimated_budget_cents)}
-                      </span>
-                    </div>
+                    <Truck className="w-3.5 h-3.5" />
+                    <span>{t('Register & Certify More Trucks', 'تسجيل وتوثيق شاحنات إضافية')}</span>
+                  </Link>
+                </div>
+              )}
+            </div>
+          )}
 
-                    {bidTargetEligibility && !bidTargetEligibility.eligible && (
-                      <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-300 space-y-1.5">
-                        <div className="font-extrabold flex items-center gap-1.5">
-                          <Lock className="w-4 h-4" />
-                          <span>
-                            {t(
-                              'Bid Submission Blocked by UN/NGO Fleet Eligibility Gate',
-                              'تم حظر تقديم العطاء بواسطة بوابة أهلية أسطول UN/NGO'
-                            )}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Open Tenders Selector */}
+            <div className="lg:col-span-5 space-y-2.5">
+              <div className="text-xs font-extrabold text-slate-400 uppercase">
+                {t('Open Tenders Board', 'المناقصات المفتوحة للعطاءات')}
+              </div>
+              {tenders.filter((td) => td.status === 'PUBLISHED' || td.status === 'BIDDING_OPEN')
+                .length === 0 ? (
+                <div className="lightable-card rounded-2xl p-6 text-xs text-slate-400 text-center">
+                  {t('No open tenders accepting bids right now.', 'لا توجد مناقصات مفتوحة حالياً.')}
+                </div>
+              ) : (
+                tenders
+                  .filter((td) => td.status === 'PUBLISHED' || td.status === 'BIDDING_OPEN')
+                  .map((td) => {
+                    const elig = overview?.eligibility_by_tender_id[td.id];
+                    const active = bidTenderId === td.id;
+                    return (
+                      <button
+                        key={td.id}
+                        type="button"
+                        onClick={() => {
+                          setBidTenderId(td.id);
+                          setBidSelectedLots(td.lots.map((l) => l.lot_code));
+                        }}
+                        className={`w-full text-start rounded-2xl border p-3.5 cursor-pointer ${active
+                          ? 'border-amber-500 bg-amber-500/10'
+                          : 'border-[var(--border-subtle)] lightable-card hover:border-amber-500/40'
+                          }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[11px] font-bold text-amber-400">
+                            {td.tender_number}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold ${elig?.eligible
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
+                              }`}
+                          >
+                            {elig?.eligible
+                              ? t('Eligible to Bid', 'مؤهل لتقديم العطاء')
+                              : t('Blocked: Ineligible', 'محظور: غير مستوفٍ للشروط')}
                           </span>
                         </div>
-                        {(isAr && bidTargetEligibility.reasons_ar?.length
-                          ? bidTargetEligibility.reasons_ar
-                          : bidTargetEligibility.reasons
-                        ).map((r, i) => (
-                          <div key={i}>• {r}</div>
-                        ))}
-                        <div className="pt-1">
-                          <Link
-                            href="/truck-admin"
-                            className="underline font-bold text-amber-300"
-                          >
-                            {t(
-                              'Go to Fleet Admin to register and certify >= 5 trucks →',
-                              'انتقل إلى إدارة الأسطول لتسجيل وتوثيق 5+ شاحنات ←'
-                            )}
-                          </Link>
+                        <div className="font-bold text-sm mt-1">{td.title}</div>
+                        <div className="text-xs text-slate-400 mt-0.5">
+                          {td.origin} → {td.destination} · {formatMoney(td.estimated_budget_cents)}
                         </div>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                      <label className="space-y-1">
-                        <span className="font-bold">
-                          {t('Unit Rate (USD)', 'سعر الوحدة ($)')}
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={bidUnitRateUsd}
-                          onChange={(e) => setBidUnitRateUsd(e.target.value)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="font-bold">
-                          {t('Total Bid Amount (USD)', 'إجمالي قيمة العطاء ($)')}
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={bidTotalUsd}
-                          onChange={(e) => setBidTotalUsd(e.target.value)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="font-bold">
-                          {t('Offered Trucks Count', 'عدد الشاحنات المعروضة')}
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={bidOfferedTrucks}
-                          onChange={(e) => setBidOfferedTrucks(e.target.value)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
-                        />
-                      </label>
-                      <label className="space-y-1">
-                        <span className="font-bold">
-                          {t('Transit Time (Days)', 'مدة التوصيل (أيام)')}
-                        </span>
-                        <input
-                          type="number"
-                          min={1}
-                          required
-                          value={bidTransitDays}
-                          onChange={(e) => setBidTransitDays(e.target.value)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
-                        />
-                      </label>
-                      <label className="space-y-1 sm:col-span-2">
-                        <span className="font-bold">
-                          {t('Optional 24h Standby Rate (USD/24h)', 'أجر المبيت الاختياري (دولار/24 ساعة)')}
-                        </span>
-                        <input
-                          type="number"
-                          min={0}
-                          value={bidStandby24hUsd}
-                          onChange={(e) => setBidStandby24hUsd(e.target.value)}
-                          className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Assign Certified Trucks */}
-                    {overview && overview.viewer_trucks.length > 0 && (
-                      <div className="space-y-1.5 text-xs">
-                        <div className="font-bold">
-                          {t('Assign Registered Certified Trucks', 'تعيين الشاحنات المسجلة المعتمدة')}
-                        </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
-                          {overview.viewer_trucks.map((tr) => {
-                            const checked = bidAssignedTruckIds.includes(tr.id);
-                            return (
-                              <label
-                                key={tr.id}
-                                className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 cursor-pointer"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={(e) =>
-                                    setBidAssignedTruckIds((prev) =>
-                                      e.target.checked
-                                        ? [...prev, tr.id]
-                                        : prev.filter((id) => id !== tr.id)
-                                    )
-                                  }
-                                />
-                                <span className="font-mono font-bold">{tr.plate}</span>
-                                <span className="text-slate-400 truncate">{tr.type}</span>
-                                {tr.certified && (
-                                  <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 ms-auto" />
-                                )}
-                              </label>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* UN/NGO Compliance Attestations */}
-                    <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-xs">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={bidNoCommingling}
-                          onChange={(e) => setBidNoCommingling(e.target.checked)}
-                        />
-                        <span className="font-bold">
+                        <div className="text-[11px] text-amber-300 mt-1.5 font-semibold">
                           {t(
-                            'Dedicated Humanitarian Cargo Attestation (No commercial commingling)',
-                            'التعهد بتخصيص الشاحنات للإغاثة الإنسانية (عدم خلط البضائع التجارية)'
+                            `Requires >= ${td.min_certified_trucks} certified trucks`,
+                            `يتطلب >= ${td.min_certified_trucks} شاحنات معتمدة`
+                          )}
+                          {td.require_un_ngo_standards
+                            ? t(' + UN/NGO Standards', ' + معايير UN/NGO')
+                            : ''}
+                        </div>
+                      </button>
+                    );
+                  })
+              )}
+            </div>
+
+            {/* Structured Bid Form */}
+            <div className="lg:col-span-7">
+              {bidTargetTender ? (
+                <form
+                  onSubmit={handleSubmitBid}
+                  className="lightable-card rounded-2xl p-5 space-y-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="font-mono text-xs text-amber-400 font-bold">
+                        {bidTargetTender.tender_number}
+                      </div>
+                      <h3 className="text-base font-extrabold">{bidTargetTender.title}</h3>
+                    </div>
+                    <span className="text-xs font-bold text-slate-400">
+                      {t('Budget:', 'الميزانية:')}{' '}
+                      {formatMoney(bidTargetTender.estimated_budget_cents)}
+                    </span>
+                  </div>
+
+                  {bidTargetEligibility && !bidTargetEligibility.eligible && (
+                    <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3.5 text-xs text-rose-300 space-y-1.5">
+                      <div className="font-extrabold flex items-center gap-1.5">
+                        <Lock className="w-4 h-4" />
+                        <span>
+                          {t(
+                            'Bid Submission Blocked by UN/NGO Fleet Eligibility Gate',
+                            'تم حظر تقديم العطاء بواسطة بوابة أهلية أسطول UN/NGO'
                           )}
                         </span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={bidDeconfliction}
-                          onChange={(e) => setBidDeconfliction(e.target.checked)}
-                        />
-                        <span className="font-bold">
+                      </div>
+                      {(isAr && bidTargetEligibility.reasons_ar?.length
+                        ? bidTargetEligibility.reasons_ar
+                        : bidTargetEligibility.reasons
+                      ).map((r, i) => (
+                        <div key={i}>• {r}</div>
+                      ))}
+                      <div className="pt-1">
+                        <Link
+                          href="/truck-admin"
+                          className="underline font-bold text-amber-300"
+                        >
                           {t(
-                            'Humanitarian Corridor Deconfliction & GPS Safety Telemetry Ready',
-                            'جاهزية تصاريح فض الاشتباك والتتبع المباشر عبر GPS ومعايير السلامة'
+                            'Go to Fleet Admin to register and certify >= 5 trucks →',
+                            'انتقل إلى إدارة الأسطول لتسجيل وتوثيق 5+ شاحنات ←'
                           )}
-                        </span>
-                      </label>
+                        </Link>
+                      </div>
                     </div>
+                  )}
 
-                    <label className="block space-y-1 text-xs">
-                      <span className="font-bold">{t('Technical Proposal Notes', 'ملاحظات العرض الفني')}</span>
-                      <textarea
-                        rows={2}
-                        value={bidNotes}
-                        onChange={(e) => setBidNotes(e.target.value)}
-                        placeholder={t(
-                          'Fleet dispatch schedule, cold-chain backup, border readiness...',
-                          'خطة الانطلاق، تجهيز سلسلة التبريد، الجاهزية الحدودية...'
-                        )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                    <label className="space-y-1">
+                      <span className="font-bold">
+                        {t('Unit Rate (USD)', 'سعر الوحدة ($)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={bidUnitRateUsd}
+                        onChange={(e) => setBidUnitRateUsd(e.target.value)}
                         className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
                       />
                     </label>
-
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={submitting || Boolean(bidTargetEligibility && !bidTargetEligibility.eligible)}
-                        className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-40"
-                      >
-                        <Gavel className="w-4 h-4" />
-                        <span>
-                          {submitting
-                            ? t('Submitting Bid...', 'جاري تقديم العطاء...')
-                            : t('Submit Qualified Bid', 'تقديم العطاء المؤهل')}
-                        </span>
-                      </button>
-                    </div>
-                  </form>
-                ) : (
-                  <div className="lightable-card rounded-2xl p-8 text-center text-xs text-slate-400">
-                    {t(
-                      'Select an open tender from the left panel to review eligibility and submit a bid.',
-                      'اختر مناقصة مفتوحة من القائمة الجانبية للتحقق من الأهلية وتقديم عطائك.'
-                    )}
+                    <label className="space-y-1">
+                      <span className="font-bold">
+                        {t('Total Bid Amount (USD)', 'إجمالي قيمة العطاء ($)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={bidTotalUsd}
+                        onChange={(e) => setBidTotalUsd(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold">
+                        {t('Offered Trucks Count', 'عدد الشاحنات المعروضة')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={bidOfferedTrucks}
+                        onChange={(e) => setBidOfferedTrucks(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="font-bold">
+                        {t('Transit Time (Days)', 'مدة التوصيل (أيام)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={bidTransitDays}
+                        onChange={(e) => setBidTransitDays(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
+                      />
+                    </label>
+                    <label className="space-y-1 sm:col-span-2">
+                      <span className="font-bold">
+                        {t('Optional 24h Standby Rate (USD/24h)', 'أجر المبيت الاختياري (دولار/24 ساعة)')}
+                      </span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={bidStandby24hUsd}
+                        onChange={(e) => setBidStandby24hUsd(e.target.value)}
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
+                      />
+                    </label>
                   </div>
-                )}
-              </div>
+
+                  {/* Assign Certified Trucks */}
+                  {overview && overview.viewer_trucks.length > 0 && (
+                    <div className="space-y-1.5 text-xs">
+                      <div className="font-bold">
+                        {t('Assign Registered Certified Trucks', 'تعيين الشاحنات المسجلة المعتمدة')}
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+                        {overview.viewer_trucks.map((tr) => {
+                          const checked = bidAssignedTruckIds.includes(tr.id);
+                          return (
+                            <label
+                              key={tr.id}
+                              className="flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] px-2.5 py-1.5 cursor-pointer"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setBidAssignedTruckIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, tr.id]
+                                      : prev.filter((id) => id !== tr.id)
+                                  )
+                                }
+                              />
+                              <span className="font-mono font-bold">{tr.plate}</span>
+                              <span className="text-slate-400 truncate">{tr.type}</span>
+                              {tr.certified && (
+                                <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0 ms-auto" />
+                              )}
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* UN/NGO Compliance Attestations */}
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-500/5 p-3 space-y-2 text-xs">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bidNoCommingling}
+                        onChange={(e) => setBidNoCommingling(e.target.checked)}
+                      />
+                      <span className="font-bold">
+                        {t(
+                          'Dedicated Humanitarian Cargo Attestation (No commercial commingling)',
+                          'التعهد بتخصيص الشاحنات للإغاثة الإنسانية (عدم خلط البضائع التجارية)'
+                        )}
+                      </span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={bidDeconfliction}
+                        onChange={(e) => setBidDeconfliction(e.target.checked)}
+                      />
+                      <span className="font-bold">
+                        {t(
+                          'Humanitarian Corridor Deconfliction & GPS Safety Telemetry Ready',
+                          'جاهزية تصاريح فض الاشتباك والتتبع المباشر عبر GPS ومعايير السلامة'
+                        )}
+                      </span>
+                    </label>
+                  </div>
+
+                  <label className="block space-y-1 text-xs">
+                    <span className="font-bold">{t('Technical Proposal Notes', 'ملاحظات العرض الفني')}</span>
+                    <textarea
+                      rows={2}
+                      value={bidNotes}
+                      onChange={(e) => setBidNotes(e.target.value)}
+                      placeholder={t(
+                        'Fleet dispatch schedule, cold-chain backup, border readiness...',
+                        'خطة الانطلاق، تجهيز سلسلة التبريد، الجاهزية الحدودية...'
+                      )}
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--glass-input-bg)] px-3 py-2"
+                    />
+                  </label>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={submitting || Boolean(bidTargetEligibility && !bidTargetEligibility.eligible)}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer disabled:opacity-40"
+                    >
+                      <Gavel className="w-4 h-4" />
+                      <span>
+                        {submitting
+                          ? t('Submitting Bid...', 'جاري تقديم العطاء...')
+                          : t('Submit Qualified Bid', 'تقديم العطاء المؤهل')}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              ) : (
+                <div className="lightable-card rounded-2xl p-8 text-center text-xs text-slate-400">
+                  {t(
+                    'Select an open tender from the left panel to review eligibility and submit a bid.',
+                    'اختر مناقصة مفتوحة من القائمة الجانبية للتحقق من الأهلية وتقديم عطائك.'
+                  )}
+                </div>
+              )}
             </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
+    </div>
   );
 
   if (embedded) {
@@ -2171,22 +2614,22 @@ export function TendersPortalConsole({
                 <span>
                   {viewerCanIssue
                     ? t(
-                        'Tenant Tendering & Multi-Lot Convoys',
-                        'المناقصات والعطاءات والقوافل متعددة الدفعات'
-                      )
+                      'Tenant Tendering & Multi-Lot Convoys',
+                      'المناقصات والعطاءات والقوافل متعددة الدفعات'
+                    )
                     : t('Carrier Tendering & Qualified Bidding', 'المناقصات وتقديم العطاءات المؤهلة')}
                 </span>
               </h2>
               <p className="text-xs theme-muted">
                 {!viewerCanIssue
                   ? t(
-                      'Bid on eligible commercial & UN/NGO freight tenders backed by your tenant fleet (>= 5 certified trucks required for UN/NGO tenders).',
-                      'قدّم عطاءاتك على المناقصات التجارية والإغاثية المؤهلة باستخدام شاحنات أسطولك (يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات).'
-                    )
+                    'Bid on eligible commercial & UN/NGO freight tenders backed by your tenant fleet (>= 5 certified trucks required for UN/NGO tenders).',
+                    'قدّم عطاءاتك على المناقصات التجارية والإغاثية المؤهلة باستخدام شاحنات أسطولك (يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات).'
+                  )
                   : t(
-                      'Issue commercial or UN/NGO multi-lot tenders, enforce >= 5 certified trucks eligibility, evaluate sealed bids, and convert awards to trips.',
-                      'أصدر المناقصات التجارية أو الإغاثية متعددة الدفعات، طبّق شرط 5+ شاحنات معتمدة، قيّم العروض وحوّل الترسية مباشرة إلى رحلات.'
-                    )}
+                    'Issue commercial or UN/NGO multi-lot tenders, enforce >= 5 certified trucks eligibility, evaluate sealed bids, and convert awards to trips.',
+                    'أصدر المناقصات التجارية أو الإغاثية متعددة الدفعات، طبّق شرط 5+ شاحنات معتمدة، قيّم العروض وحوّل الترسية مباشرة إلى رحلات.'
+                  )}
               </p>
             </div>
             {headerActionsNode}
@@ -2199,11 +2642,10 @@ export function TendersPortalConsole({
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id as TendersTab)}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border cursor-pointer transition-colors ${
-                    isAct
-                      ? 'bg-amber-500 text-slate-950 border-amber-500'
-                      : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
-                  }`}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 border cursor-pointer transition-colors ${isAct
+                    ? 'bg-amber-500 text-slate-950 border-amber-500'
+                    : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
+                    }`}
                 >
                   {item.icon}
                   <span>{item.label}</span>
@@ -2228,21 +2670,21 @@ export function TendersPortalConsole({
       portalTitle={
         viewerCanIssue
           ? t(
-              'Tendering Portal & UN/NGO Control Panel',
-              'بوابة المناقصات ولوحة تحكم مناقصات الأمم المتحدة والمنظمات'
-            )
+            'Tendering Portal & UN/NGO Control Panel',
+            'بوابة المناقصات ولوحة تحكم مناقصات الأمم المتحدة والمنظمات'
+          )
           : t('Carrier Tendering & Bidding', 'المناقصات وتقديم العطاءات للناقلين')
       }
       portalSubtitle={
         !viewerCanIssue
           ? t(
-              'Bid on eligible commercial & UN/NGO freight tenders · >= 5 certified trucks required for UN/NGO tenders',
-              'تقديم العطاءات على المناقصات التجارية والإغاثية المؤهلة · يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات'
-            )
+            'Bid on eligible commercial & UN/NGO freight tenders · >= 5 certified trucks required for UN/NGO tenders',
+            'تقديم العطاءات على المناقصات التجارية والإغاثية المؤهلة · يتطلب 5+ شاحنات معتمدة لمناقصات المنظمات'
+          )
           : t(
-              'UN/NGO & Enterprise Freight Tendering, >= 5 Certified Fleet Eligibility Enforcement, Weighted Scoring & Award-to-Shipment',
-              'مناقصات المنظمات الأممية والشركات، التحقق الإلزامي من >= 5 شاحنات معتمدة، التقييم المرجح والترسية المباشرة للشحنات'
-            )
+            'UN/NGO & Enterprise Freight Tendering, >= 5 Certified Fleet Eligibility Enforcement, Weighted Scoring & Award-to-Shipment',
+            'مناقصات المنظمات الأممية والشركات، التحقق الإلزامي من >= 5 شاحنات معتمدة، التقييم المرجح والترسية المباشرة للشحنات'
+          )
       }
       portalIcon={<Gavel className="w-5 h-5 text-amber-400" />}
       activeTab={activeTab}

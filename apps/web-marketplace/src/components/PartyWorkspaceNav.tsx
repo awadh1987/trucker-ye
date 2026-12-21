@@ -52,6 +52,9 @@ export interface PartyWorkspaceNavProps {
   maxActiveTrucks: number;
   tierNameEn: string;
   tierNameAr: string;
+  showsFleetWidgets?: boolean;
+  capabilityBadgeEn?: string;
+  capabilityBadgeAr?: string;
   dbRouting?: TenantDbRoutingPublic | null;
   isolatedDbName?: string | null;
 }
@@ -82,6 +85,9 @@ export function PartyWorkspaceNav({
   maxActiveTrucks,
   tierNameEn,
   tierNameAr,
+  showsFleetWidgets = true,
+  capabilityBadgeEn,
+  capabilityBadgeAr,
   dbRouting,
   isolatedDbName,
 }: PartyWorkspaceNavProps) {
@@ -130,32 +136,41 @@ export function PartyWorkspaceNav({
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             <span>
               {kybApproved
-                ? t(
-                    `Qualified (${certifiedTrucksCount}/5 UNGM)`,
-                    `مؤهل (${certifiedTrucksCount}/5 مناقصات)`
-                  )
+                ? showsFleetWidgets
+                  ? t(
+                      `Qualified (${certifiedTrucksCount}/5 UNGM)`,
+                      `مؤهل (${certifiedTrucksCount}/5 مناقصات)`
+                    )
+                  : t('KYB Verified Organization', 'مؤسسة موثقة قانونياً (KYB)')
                 : t('Qualification Pending (KYB)', 'التأهيل القانوني معلق')}
             </span>
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenBillingGate}
-          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer ${
-            quotaReached
-              ? 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400'
-              : 'border-amber-500/35 bg-slate-900 text-amber-300 hover:bg-amber-500/15'
-          }`}
-        >
-          <CreditCard className="w-3.5 h-3.5 shrink-0" />
-          <span>
-            {t(tierNameEn, tierNameAr)} ·{' '}
-            {maxActiveTrucks === -1
-              ? t(`${activeTrucksCount} / Unlimited`, `${activeTrucksCount} / غير محدود`)
-              : `${activeTrucksCount}/${maxActiveTrucks}`}
+        {showsFleetWidgets ? (
+          <button
+            type="button"
+            onClick={onOpenBillingGate}
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[11px] font-extrabold transition-colors cursor-pointer ${
+              quotaReached
+                ? 'border-amber-400 bg-amber-500 text-slate-950 hover:bg-amber-400'
+                : 'border-amber-500/35 bg-slate-900 text-amber-300 hover:bg-amber-500/15'
+            }`}
+          >
+            <CreditCard className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {t(tierNameEn, tierNameAr)} ·{' '}
+              {maxActiveTrucks === -1
+                ? t(`${activeTrucksCount} / Unlimited`, `${activeTrucksCount} / غير محدود`)
+                : `${activeTrucksCount}/${maxActiveTrucks}`}
+            </span>
+          </button>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/35 bg-slate-900 px-3 py-1.5 text-[11px] font-extrabold text-amber-300">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <span>{t(capabilityBadgeEn || tierNameEn, capabilityBadgeAr || tierNameAr)}</span>
           </span>
-        </button>
+        )}
       </div>
 
       {/* Primary Workspace Tabs */}
