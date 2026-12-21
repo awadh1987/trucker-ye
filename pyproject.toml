@@ -53,6 +53,7 @@ packages = ["apps/api_python"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+pythonpath = ["."]
 testpaths = ["apps/api_python"]
 python_files = ["test_*.py"]
 addopts = "-ra --strict-markers"

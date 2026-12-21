@@ -235,6 +235,7 @@ async def post_manual_ledger_adjustment(
             description_en=body.description_en,
             description_ar=body.description_ar,
             created_by_user_id=actor.user_id,
+            allow_control_account_posting=False,
             lines=journal_lines,
         )
         await session.commit()

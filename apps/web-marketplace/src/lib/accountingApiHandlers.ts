@@ -18,10 +18,13 @@ export const CANONICAL_CHART_OF_ACCOUNTS: CanonicalGlAccount[] = [
   { code: '1010', category: 'ASSET', nameEn: 'Escrow Trust Cash Account', nameAr: 'حساب أمانة الضمان المالي' },
   { code: '1100', category: 'ASSET', nameEn: 'Accounts Receivable — Shippers', nameAr: 'ذمم مدينة - الشاحنون' },
   { code: '1150', category: 'ASSET', nameEn: 'Carrier Fuel Advances Receivable (40% Cap)', nameAr: 'سلف وقود الناقلين المدينة (سقف 40%)' },
+  { code: '1190', category: 'ASSET', nameEn: 'Allowance for Expected Credit Losses (ECL)', nameAr: 'مخصص خسائر الائتمان المتوقعة' },
   { code: '2000', category: 'LIABILITY', nameEn: 'Accounts Payable — Carriers & Drivers', nameAr: 'ذمم دائنة - الناقلون والسائقون' },
   { code: '2100', category: 'LIABILITY', nameEn: 'Shipper Escrow Deposit Liability', nameAr: 'التزام ودائع ضمان الشاحنين' },
   { code: '2150', category: 'LIABILITY', nameEn: 'Escrow Hold & Dispute Reserve Liability', nameAr: 'احتياطي تجميد الضمان ومراجعة النزاعات' },
   { code: '2200', category: 'LIABILITY', nameEn: 'VAT & Customs Clearing Payable', nameAr: 'ضريبة القيمة المضافة والتخليص الجمركي' },
+  { code: '2210', category: 'LIABILITY', nameEn: 'Withholding Tax (WHT) Payable', nameAr: 'ضريبة الاستقطاع المستحقة' },
+  { code: '2300', category: 'LIABILITY', nameEn: 'Deferred Subscription Revenue', nameAr: 'إيرادات الاشتراكات المؤجلة' },
   { code: '3000', category: 'EQUITY', nameEn: 'Owner Equity & Retained Earnings', nameAr: 'حقوق الملكية والأرباح المبقاة' },
   { code: '4010', category: 'REVENUE', nameEn: 'Managed Brokerage Gross Revenue', nameAr: 'إيرادات الوساطة المدارة الإجمالية' },
   { code: '4020', category: 'REVENUE', nameEn: 'Marketplace Freight Commission Revenue', nameAr: 'إيرادات عمولة سوق الشحن' },
@@ -29,6 +32,7 @@ export const CANONICAL_CHART_OF_ACCOUNTS: CanonicalGlAccount[] = [
   { code: '4030', category: 'REVENUE', nameEn: 'QuickPay Instant Settlement Fee Revenue (2.5%)', nameAr: 'إيرادات رسوم السداد السريع 2.5%' },
   { code: '4035', category: 'REVENUE', nameEn: 'WMS Storage & Fulfillment Revenue', nameAr: 'إيرادات التخزين وإدارة المستودعات' },
   { code: '4040', category: 'REVENUE', nameEn: 'SaaS & White-Label Subscription Revenue', nameAr: 'إيرادات اشتراكات المنصة والعلامة البيضاء' },
+  { code: '4100', category: 'REVENUE', nameEn: 'Realized & Unrealized FX Gain', nameAr: 'أرباح فروقات العملة المحققة وغير المحققة' },
   { code: '5010', category: 'EXPENSE', nameEn: 'Carrier Linehaul Settlement Cost', nameAr: 'تكلفة تسوية النقل للناقلين' },
   { code: '5100', category: 'EXPENSE', nameEn: 'FX Conversion & Treasury Spread Expense', nameAr: 'مصروفات فروقات العملة والتحويل' },
   { code: '6100', category: 'EXPENSE', nameEn: 'Payment Gateway & Operations Expense', nameAr: 'مصروفات بوابات الدفع والعمليات' },
@@ -51,12 +55,91 @@ const ACCOUNTING_POST_ROLES = new Set([
   'ACCOUNTANT',
 ]);
 
+const TREASURY_ADMIN_ROLES = new Set(['SUPER_ADMIN', 'FINANCE_CONTROLLER']);
+
 export function hasAccountingReadRole(role: string | undefined): boolean {
   return ACCOUNTING_READ_ROLES.has((role || '').trim().toUpperCase());
 }
 
 export function hasAccountingPostRole(role: string | undefined): boolean {
   return ACCOUNTING_POST_ROLES.has((role || '').trim().toUpperCase());
+}
+
+export function hasTreasuryAdminRole(role: string | undefined): boolean {
+  return TREASURY_ADMIN_ROLES.has((role || '').trim().toUpperCase());
+}
+
+function mintInternalAccountingJwt(user: {
+  id: string;
+  email: string;
+  role: string;
+  tenant_id?: string | null;
+  tenant_slug?: string | null;
+}): string {
+  const secret = (process.env.JWT_SECRET_KEY || '').trim();
+  if (secret.length < 16) {
+    throw new Error('JWT_SECRET_KEY is required for internal accounting bridge.');
+  }
+  const now = Math.floor(Date.now() / 1000);
+  const b64url = (obj: Record<string, unknown>) =>
+    Buffer.from(JSON.stringify(obj), 'utf8').toString('base64url');
+  const header = b64url({ alg: 'HS256', typ: 'JWT' });
+  const isUuid = (s: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
+  const sub = isUuid(user.id) ? user.id : crypto.randomUUID();
+  const tid = user.tenant_id && isUuid(user.tenant_id) ? user.tenant_id : null;
+  const payload = b64url({
+    sub,
+    role: (user.role || '').toUpperCase(),
+    email: user.email,
+    tenant_id: tid,
+    tenant_slug: (user.tenant_slug || '').toLowerCase(),
+    mfa: false,
+    iat: now,
+    exp: now + 180,
+  });
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${payload}`).digest('base64url');
+  return `${header}.${payload}.${sig}`;
+}
+
+async function proxyPhase2AccountingToFastApi(
+  req: NextRequest,
+  sub: string,
+  method: 'GET' | 'POST',
+  user: { id: string; email: string; role: string; tenant_id?: string | null; tenant_slug?: string | null },
+  body?: Record<string, unknown>
+): Promise<NextResponse> {
+  try {
+    const base = (
+      process.env.INTERNAL_PYTHON_API_URL?.trim() ||
+      process.env.TRUCKER_API_INTERNAL_URL?.trim() ||
+      'http://127.0.0.1:18040'
+    ).replace(/\/+$/, '');
+    const qs = req.nextUrl.search || '';
+    const jwtToken = mintInternalAccountingJwt(user);
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${jwtToken}`,
+    };
+    if (user.role !== 'SUPER_ADMIN' && user.tenant_slug) {
+      headers['X-Tenant-Slug'] = user.tenant_slug;
+    }
+    if (method === 'POST') {
+      headers['Content-Type'] = 'application/json';
+    }
+    const res = await fetch(`${base}/api/v2/accounting/${sub}${qs}`, {
+      method,
+      headers,
+      body: method === 'POST' ? JSON.stringify(body || {}) : undefined,
+      cache: 'no-store',
+      signal: AbortSignal.timeout(8000),
+    });
+    const json = await res.json().catch(() => ({}));
+    return NextResponse.json(json, { status: res.status });
+  } catch (err) {
+    return NextResponse.json(
+      { detail: err instanceof Error ? err.message : 'Accounting backend unreachable.' },
+      { status: 503 }
+    );
+  }
 }
 
 function resolveAccountMeta(code: string): CanonicalGlAccount | null {
@@ -357,6 +440,16 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     return NextResponse.json(pg.data);
   }
 
+  if (
+    sub.startsWith('ar/') ||
+    sub.startsWith('ap/') ||
+    sub.startsWith('bank/') ||
+    sub.startsWith('fx/') ||
+    sub.startsWith('tax/')
+  ) {
+    return proxyPhase2AccountingToFastApi(req, sub, 'GET', user);
+  }
+
   return NextResponse.json(
     { detail: `Unknown accounting GET route: /api/v2/${path.join('/')}` },
     { status: 404 }
@@ -569,6 +662,28 @@ export async function handleAccountingPost(
     });
 
     return NextResponse.json(pg.data, { status: 201 });
+  }
+
+  if (
+    sub.startsWith('ar/') ||
+    sub.startsWith('ap/') ||
+    sub.startsWith('bank/') ||
+    sub.startsWith('fx/') ||
+    sub.startsWith('tax/')
+  ) {
+    const treasuryOnly =
+      sub === 'bank/accounts' ||
+      sub === 'bank/transfers' ||
+      sub === 'bank/reconciliations/finalize' ||
+      sub === 'fx/revaluation/post' ||
+      sub === 'tax/codes';
+    if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${user.role}' requires SUPER_ADMIN or FINANCE_CONTROLLER.` },
+        { status: 403 }
+      );
+    }
+    return proxyPhase2AccountingToFastApi(req, sub, 'POST', user, body);
   }
 
   return NextResponse.json(

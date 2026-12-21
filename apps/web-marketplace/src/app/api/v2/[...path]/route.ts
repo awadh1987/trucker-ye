@@ -1495,7 +1495,12 @@ export async function GET(req: NextRequest, context: RouteContext) {
   if (
     route === 'accounting/overview' ||
     route === 'accounting/chart-of-accounts' ||
-    route === 'accounting/trial-balance'
+    route === 'accounting/trial-balance' ||
+    route.startsWith('accounting/ar/') ||
+    route.startsWith('accounting/ap/') ||
+    route.startsWith('accounting/bank/') ||
+    route.startsWith('accounting/fx/') ||
+    route.startsWith('accounting/tax/')
   ) {
     return handleAccountingGet(req, path);
   }
@@ -2319,7 +2324,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (
     route === 'accounting/journals/validate' ||
     route === 'accounting/journals/post' ||
-    route === 'accounting/actions'
+    route === 'accounting/actions' ||
+    route.startsWith('accounting/ar/') ||
+    route.startsWith('accounting/ap/') ||
+    route.startsWith('accounting/bank/') ||
+    route.startsWith('accounting/fx/') ||
+    route.startsWith('accounting/tax/')
   ) {
     return withIdempotency(handleAccountingPost(req, path, body));
   }

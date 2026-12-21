@@ -62,12 +62,21 @@ jobs:
       - name: Run Ruff static analysis
         run: ruff check apps/api_python
 
-      - name: Run pytest-asyncio GAAP, Marketplace & Integration Suite
+      - name: Verify Alembic migration chain on live PostgreSQL/PostGIS
+        working-directory: apps/api_python
+        env:
+          DATABASE_URL: postgresql+asyncpg://trucker_ci:trucker_ci_password@localhost:5432/trucker_os_test
+          PYTHONPATH: ${{ github.workspace }}
+        run: alembic upgrade head && alembic current
+
+      - name: Run pytest-asyncio GAAP, Marketplace & PostGIS Integration Suite
         env:
           DATABASE_URL: postgresql+asyncpg://trucker_ci:trucker_ci_password@localhost:5432/trucker_os_test
           TEST_DATABASE_URL: postgresql+asyncpg://trucker_ci:trucker_ci_password@localhost:5432/trucker_os_test
           REDIS_URL: redis://localhost:6379/0
-        run: pytest -v --cov=apps/api_python --cov-report=term-missing
+          JWT_SECRET_KEY: ci-test-jwt-secret-key-0123456789abcdef
+          TRUCKER_INTERNAL_API_KEY: ci-test-internal-bridge-key-0123456789
+        run: pytest -v -rs --cov=apps/api_python --cov-report=term-missing
 
   web-marketplace-build:
     name: Next.js 15 Web Marketplace Typecheck & Build
@@ -85,6 +94,11 @@ jobs:
       - name: Install web dependencies
         working-directory: apps/web-marketplace
         run: npm install
+
+      - name: Run Frontend Accounting Critical & Phase 2 Tests
+        run: |
+          ./node_modules/.bin/jiti apps/web-marketplace/src/lib/__tests__/accountingCritical.test.ts
+          ./node_modules/.bin/jiti apps/web-marketplace/src/lib/__tests__/accountingPhase2.test.ts
 
       - name: TypeScript typecheck & Next.js production build
         working-directory: apps/web-marketplace

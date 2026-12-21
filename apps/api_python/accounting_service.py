@@ -53,10 +53,13 @@ GL_OPERATING_CASH: Final[str] = "1000"
 GL_ESCROW_TRUST_CASH: Final[str] = "1010"
 GL_ACCOUNTS_RECEIVABLE: Final[str] = "1100"
 GL_FUEL_ADVANCES_RECEIVABLE: Final[str] = "1150"
+GL_ALLOWANCE_ECL: Final[str] = "1190"
 GL_CARRIER_PAYABLES: Final[str] = "2000"
 GL_SHIPPER_ESCROW_LIABILITY: Final[str] = "2100"
 GL_ESCROW_HOLD_RESERVE: Final[str] = "2150"
 GL_VAT_CUSTOMS_PAYABLE: Final[str] = "2200"
+GL_WHT_PAYABLE: Final[str] = "2210"
+GL_DEFERRED_SUBSCRIPTION_REVENUE: Final[str] = "2300"
 GL_RETAINED_EARNINGS: Final[str] = "3000"
 GL_MANAGED_BROKERAGE_REVENUE: Final[str] = "4010"
 GL_FREIGHT_COMMISSION_REVENUE: Final[str] = "4020"
@@ -64,6 +67,7 @@ GL_TRUCK_RENTAL_REVENUE: Final[str] = "4025"
 GL_QUICKPAY_FEE_REVENUE: Final[str] = "4030"
 GL_WMS_STORAGE_REVENUE: Final[str] = "4035"
 GL_SAAS_SUBSCRIPTION_REVENUE: Final[str] = "4040"
+GL_FX_GAIN_REVENUE: Final[str] = "4100"
 GL_CARRIER_LINEHAUL_COST: Final[str] = "5010"
 GL_FX_CONVERSION_EXPENSE: Final[str] = "5100"
 GL_PAYMENT_GATEWAY_OPS_EXPENSE: Final[str] = "6100"
@@ -102,6 +106,10 @@ class AccountNotFoundError(AccountingError):
 
 class PeriodClosedError(AccountingError):
     """Raised when attempting to post or reverse a journal in a SOFT_CLOSED or LOCKED period."""
+
+
+class ControlAccountPostingError(AccountingError):
+    """Raised when a manual journal attempts direct posting to a protected control account."""
 
 
 # ==============================================================================
@@ -514,8 +522,11 @@ class AccountingService:
         created_by_user_id: uuid.UUID | None = None,
         entry_date: date | None = None,
         tenant_id: uuid.UUID | None = None,
+        allow_control_account_posting: bool = True,
+        override_fx_rate_to_usd: Decimal | None = None,
+        override_original_amounts_minor: list[int] | None = None,
     ) -> JournalEntryDTO:
-        """Validate, period-check, balance-check, and persist an immutable US GAAP double-entry journal."""
+        """Validate, period-check, control-check, balance-check, and persist an immutable US GAAP journal."""
         existing = await session.scalar(
             select(JournalEntry).where(JournalEntry.idempotency_key == idempotency_key)
         )
@@ -547,9 +558,23 @@ class AccountingService:
         gl_accounts = await cls._resolve_gl_accounts(
             session, {line.account_code for line in lines}
         )
-        fx_snapshot = await MultiCurrencyFxService.get_latest_rate_snapshot(
-            session, original_currency
-        )
+        if not allow_control_account_posting:
+            blocked = sorted(
+                acc.account_code for acc in gl_accounts.values() if acc.is_control_account
+            )
+            if blocked:
+                raise ControlAccountPostingError(
+                    f"Direct manual posting to control accounts {blocked} is blocked; "
+                    "post through the AR/AP/Escrow subledger instead."
+                )
+
+        if override_fx_rate_to_usd is not None:
+            effective_fx_rate = override_fx_rate_to_usd
+        else:
+            fx_snapshot = await MultiCurrencyFxService.get_latest_rate_snapshot(
+                session, original_currency
+            )
+            effective_fx_rate = fx_snapshot.rate_per_usd
 
         entry = JournalEntry(
             entry_number=_generate_doc_number("JE"),
@@ -569,11 +594,14 @@ class AccountingService:
         session.add(entry)
         await session.flush()
 
-        for line in lines:
+        for idx, line in enumerate(lines):
             usd_amount = line.debit_cents if line.debit_cents > 0 else line.credit_cents
-            local_minor = usd_cents_to_local_minor(
-                usd_amount, original_currency, fx_snapshot.rate_per_usd
-            )
+            if override_original_amounts_minor is not None and idx < len(override_original_amounts_minor):
+                local_minor = override_original_amounts_minor[idx]
+            else:
+                local_minor = usd_cents_to_local_minor(
+                    usd_amount, original_currency, effective_fx_rate
+                )
             session.add(
                 JournalLine(
                     journal_entry_id=entry.id,
@@ -583,7 +611,7 @@ class AccountingService:
                     credit_cents=line.credit_cents,
                     original_currency=original_currency,
                     original_amount_minor=local_minor,
-                    fx_rate_to_usd=fx_snapshot.rate_per_usd,
+                    fx_rate_to_usd=effective_fx_rate,
                     memo=line.memo,
                 )
             )
@@ -996,6 +1024,10 @@ class AccountingService:
         currency = (
             original.lines[0].original_currency if original.lines else CurrencyCode.USD
         )
+        historical_fx_rate = (
+            original.lines[0].fx_rate_to_usd if original.lines else Decimal("1.000000")
+        )
+        historical_local_amounts = [line.original_amount_minor for line in original.lines]
 
         reversal_dto = await cls.post_journal_entry(
             session,
@@ -1007,6 +1039,9 @@ class AccountingService:
             original_currency=currency,
             created_by_user_id=actor_user_id,
             entry_date=original.entry_date,
+            allow_control_account_posting=True,
+            override_fx_rate_to_usd=historical_fx_rate,
+            override_original_amounts_minor=historical_local_amounts,
             lines=mirror_lines,
         )
 

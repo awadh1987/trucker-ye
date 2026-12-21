@@ -1095,6 +1095,9 @@ class GlAccount(Base, TimestampMixin):
         SAEnum(NormalBalance, name="normal_balance_enum"), nullable=False
     )
     is_system_account: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_control_account: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
 
@@ -1289,6 +1292,406 @@ class CarrierSettlement(Base, TimestampMixin):
     payout_amount_local_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
     is_paid: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+# ==============================================================================
+# 6a. Phase 2 — Tax Engine, AR/AP Subledgers, Bank Reconciliation & FX Revaluation
+# ==============================================================================
+
+
+class TaxCode(Base, TimestampMixin):
+    """Yemen & GCC VAT / GST / Withholding Tax code definition."""
+
+    __tablename__ = "tax_codes"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "code", name="uq_tax_codes_tenant_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    tax_type: Mapped[str] = mapped_column(String(24), nullable=False)  # VAT_OUTPUT, VAT_INPUT, WHT, EXEMPT, ZERO_RATED
+    country_iso2: Mapped[str] = mapped_column(String(2), default="YE", nullable=False, index=True)
+    gl_account_code: Mapped[str] = mapped_column(String(16), default="2200", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    rates: Mapped[list[TaxRate]] = relationship(back_populates="tax_code", cascade="all, delete-orphan")
+
+
+class TaxRate(Base, TimestampMixin):
+    """Effective-dated tax rate in integer basis points (e.g., 1500 = 15.00%)."""
+
+    __tablename__ = "tax_rates"
+    __table_args__ = (
+        CheckConstraint("rate_bps >= 0 AND rate_bps <= 5000", name="ck_tax_rate_bps_range"),
+        Index("ix_tax_rates_code_effective", "tax_code_id", "effective_from"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tax_code_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tax_codes.id", ondelete="CASCADE"), nullable=False
+    )
+    rate_bps: Mapped[int] = mapped_column(Integer, nullable=False)
+    effective_from: Mapped[date] = mapped_column(Date, nullable=False)
+    effective_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    tax_code: Mapped[TaxCode] = relationship(back_populates="rates")
+
+
+class TaxLedgerEntry(Base):
+    """Immutable statutory tax audit entry linking source invoice/bill to posted GL journal."""
+
+    __tablename__ = "tax_ledger_entries"
+    __table_args__ = (
+        Index("ix_tax_ledger_country_date", "country_iso2", "tax_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tax_code_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tax_codes.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    journal_entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False, index=True)
+    taxable_base_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_date: Mapped[date] = mapped_column(Date, nullable=False)
+    country_iso2: Mapped[str] = mapped_column(String(2), default="YE", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class ArInvoice(Base, TimestampMixin):
+    """Accounts Receivable invoice / credit note / debit note linked to GL 1100."""
+
+    __tablename__ = "ar_invoices"
+    __table_args__ = (
+        CheckConstraint("subtotal_cents >= 0 AND tax_cents >= 0 AND total_cents > 0", name="ck_ar_inv_amounts"),
+        CheckConstraint("paid_cents >= 0 AND paid_cents <= total_cents", name="ck_ar_inv_paid_bounds"),
+        Index("ix_ar_invoices_tenant_status_due", "tenant_id", "status", "due_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    customer_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    shipment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shipments.id", ondelete="SET NULL"), nullable=True
+    )
+    invoice_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    doc_type: Mapped[str] = mapped_column(String(16), default="INVOICE", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", nullable=False, index=True)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    fx_rate_to_usd: Mapped[Decimal] = mapped_column(Numeric(18, 6), default=Decimal("1.000000"), nullable=False)
+    issue_date: Mapped[date] = mapped_column(Date, nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    subtotal_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_local_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    paid_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    paid_local_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+
+    lines: Mapped[list[ArInvoiceLine]] = relationship(back_populates="invoice", cascade="all, delete-orphan")
+
+
+class ArInvoiceLine(Base):
+    """Line item on an AR invoice."""
+
+    __tablename__ = "ar_invoice_lines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    invoice_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ar_invoices.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    description_en: Mapped[str] = mapped_column(String(240), nullable=False)
+    description_ar: Mapped[str] = mapped_column(String(240), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal("1.000"), nullable=False)
+    unit_price_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_code_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tax_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    tax_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    line_total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    revenue_account_code: Mapped[str] = mapped_column(String(16), default="4020", nullable=False)
+
+    invoice: Mapped[ArInvoice] = relationship(back_populates="lines")
+
+
+class ApBill(Base, TimestampMixin):
+    """Accounts Payable vendor/carrier bill with duplicate detection & 3-way PO/GRN matching."""
+
+    __tablename__ = "ap_bills"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "vendor_tenant_id", "vendor_invoice_number", name="uq_ap_bills_vendor_inv_no"),
+        CheckConstraint("subtotal_cents >= 0 AND tax_cents >= 0 AND wht_cents >= 0 AND total_cents > 0", name="ck_ap_bill_amounts"),
+        CheckConstraint("paid_cents >= 0 AND paid_cents <= total_cents", name="ck_ap_bill_paid_bounds"),
+        Index("ix_ap_bills_tenant_status_due", "tenant_id", "status", "due_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    vendor_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    procurement_order_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("procurement_orders.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    shipment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shipments.id", ondelete="SET NULL"), nullable=True
+    )
+    vendor_invoice_number: Mapped[str] = mapped_column(String(80), nullable=False)
+    bill_number: Mapped[str] = mapped_column(String(48), unique=True, nullable=False, index=True)
+    doc_type: Mapped[str] = mapped_column(String(16), default="BILL", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", nullable=False, index=True)
+    three_way_match_status: Mapped[str] = mapped_column(String(24), default="NOT_REQUIRED", nullable=False)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    fx_rate_to_usd: Mapped[Decimal] = mapped_column(Numeric(18, 6), default=Decimal("1.000000"), nullable=False)
+    bill_date: Mapped[date] = mapped_column(Date, nullable=False)
+    due_date: Mapped[date] = mapped_column(Date, nullable=False)
+    subtotal_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    wht_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    total_local_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    paid_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    paid_local_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+
+    lines: Mapped[list[ApBillLine]] = relationship(back_populates="bill", cascade="all, delete-orphan")
+
+
+class ApBillLine(Base):
+    """Line item on an AP bill."""
+
+    __tablename__ = "ap_bill_lines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    bill_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ap_bills.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    description_en: Mapped[str] = mapped_column(String(240), nullable=False)
+    description_ar: Mapped[str] = mapped_column(String(240), nullable=False)
+    quantity: Mapped[Decimal] = mapped_column(Numeric(12, 3), default=Decimal("1.000"), nullable=False)
+    unit_cost_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    tax_code_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tax_codes.id", ondelete="SET NULL"), nullable=True
+    )
+    tax_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    wht_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    line_total_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    expense_account_code: Mapped[str] = mapped_column(String(16), default="5010", nullable=False)
+
+    bill: Mapped[ApBill] = relationship(back_populates="lines")
+
+
+class PaymentAllocation(Base):
+    """AR receipt / AP payment allocation with realized FX gain/loss tracking."""
+
+    __tablename__ = "payment_allocations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    direction: Mapped[str] = mapped_column(String(16), nullable=False)  # AR_RECEIPT or AP_PAYMENT
+    ar_invoice_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ar_invoices.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    ap_bill_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ap_bills.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    payment_journal_entry_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=False
+    )
+    allocated_usd_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    allocated_local_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    settlement_fx_rate: Mapped[Decimal] = mapped_column(Numeric(18, 6), default=Decimal("1.000000"), nullable=False)
+    realized_fx_gain_loss_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    allocated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BankAccount(Base, TimestampMixin):
+    """Bank / treasury account mapped to a cash GL account (1000 / 1010)."""
+
+    __tablename__ = "bank_accounts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    gl_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("gl_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    bank_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    account_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    iban_masked: Mapped[str] = mapped_column(String(64), nullable=False)
+    swift_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    is_escrow_trust: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class BankStatementImport(Base):
+    """Imported bank statement batch (CSV/OFX/MT940) with SHA-256 deduplication."""
+
+    __tablename__ = "bank_statement_imports"
+    __table_args__ = (
+        UniqueConstraint("bank_account_id", "file_sha256", name="uq_bank_stmt_import_sha"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    bank_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    format: Mapped[str] = mapped_column(String(16), default="CSV", nullable=False)
+    file_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    statement_from: Mapped[date] = mapped_column(Date, nullable=False)
+    statement_to: Mapped[date] = mapped_column(Date, nullable=False)
+    opening_balance_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    closing_balance_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    imported_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class BankReconciliation(Base, TimestampMixin):
+    """Period-end bank reconciliation header enforcing zero unreconciled difference on finalize."""
+
+    __tablename__ = "bank_reconciliations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    bank_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    accounting_period_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounting_periods.id", ondelete="RESTRICT"), nullable=True
+    )
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    statement_ending_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    gl_ending_balance_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    unreconciled_diff_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="DRAFT", nullable=False)
+    reconciled_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    reconciled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BankStatementLine(Base):
+    """Individual bank transaction line matched against GL journal_lines."""
+
+    __tablename__ = "bank_statement_lines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    import_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_statement_imports.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    bank_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    value_date: Mapped[date] = mapped_column(Date, nullable=False)
+    booking_date: Mapped[date] = mapped_column(Date, nullable=False)
+    amount_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    counterparty: Mapped[str] = mapped_column(String(180), default="", nullable=False)
+    reference: Mapped[str] = mapped_column(String(180), default="", nullable=False)
+    match_status: Mapped[str] = mapped_column(String(24), default="UNMATCHED", nullable=False, index=True)
+    matched_journal_line_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_lines.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    reconciliation_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_reconciliations.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class FxRevaluationRun(Base, TimestampMixin):
+    """IAS 21 period-end unrealized FX revaluation run."""
+
+    __tablename__ = "fx_revaluation_runs"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    accounting_period_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounting_periods.id", ondelete="RESTRICT"), nullable=True
+    )
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PREVIEW", nullable=False)
+    total_unrealized_gain_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_unrealized_loss_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    reversal_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="RESTRICT"), nullable=True
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+
+    lines: Mapped[list[FxRevaluationLine]] = relationship(back_populates="run", cascade="all, delete-orphan")
+
+
+class FxRevaluationLine(Base):
+    """Item-level unrealized FX gain/loss detail for an IAS 21 revaluation run."""
+
+    __tablename__ = "fx_revaluation_lines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    run_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fx_revaluation_runs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    source_type: Mapped[str] = mapped_column(String(24), nullable=False)
+    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    gl_account_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), nullable=False
+    )
+    open_local_minor: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    book_usd_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    closing_fx_rate: Mapped[Decimal] = mapped_column(Numeric(18, 6), nullable=False)
+    revalued_usd_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    unrealized_diff_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+    run: Mapped[FxRevaluationRun] = relationship(back_populates="lines")
 
 
 # ==============================================================================
@@ -1586,15 +1989,20 @@ YEMEN_GCC_HUBS_SEED: list[dict[str, Any]] = [
     },
 ]
 
+CONTROL_ACCOUNT_CODES: frozenset[str] = frozenset({"1100", "2000", "2100"})
+
 GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("1000", "Operating Cash — USD Treasury", "النقد التشغيلي - الخزينة بالدولار", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1010", "Escrow Trust Cash Account", "حساب أمانة الضمان المالي", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1100", "Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1190", "Allowance for Expected Credit Losses (ECL)", "مخصص خسائر الائتمان المتوقعة", AccountCategory.ASSET, NormalBalance.CREDIT),
     ("2000", "Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2100", "Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2150", "Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2200", "VAT & Customs Clearing Payable", "ضريبة القيمة المضافة والتخليص الجمركي", AccountCategory.LIABILITY, NormalBalance.CREDIT),
+    ("2210", "Withholding Tax (WHT) Payable", "ضريبة الاستقطاع المستحقة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
+    ("2300", "Deferred Subscription Revenue", "إيرادات الاشتراكات المؤجلة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("3000", "Owner Equity & Retained Earnings", "حقوق الملكية والأرباح المبقاة", AccountCategory.EQUITY, NormalBalance.CREDIT),
     ("4010", "Managed Brokerage Gross Revenue", "إيرادات الوساطة المدارة الإجمالية", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4020", "Marketplace Freight Commission Revenue", "إيرادات عمولة سوق الشحن", AccountCategory.REVENUE, NormalBalance.CREDIT),
@@ -1602,9 +2010,19 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("4030", "QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4035", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4040", "SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4100", "Realized & Unrealized FX Gain", "أرباح فروقات العملة المحققة وغير المحققة", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("5010", "Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5100", "FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6100", "Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+]
+
+DEFAULT_TAX_CODES_SEED: list[tuple[str, str, str, str, str, str, int]] = [
+    ("SA_VAT_15", "Saudi Arabia Standard VAT (15%)", "ضريبة القيمة المضافة السعودية (15%)", "VAT_OUTPUT", "SA", "2200", 1500),
+    ("AE_VAT_5", "UAE Standard VAT (5%)", "ضريبة القيمة المضافة الإماراتية (5%)", "VAT_OUTPUT", "AE", "2200", 500),
+    ("OM_VAT_5", "Oman Standard VAT (5%)", "ضريبة القيمة المضافة العمانية (5%)", "VAT_OUTPUT", "OM", "2200", 500),
+    ("YE_GST_5", "Yemen General Sales Tax (5%)", "الضريبة العامة على المبيعات - اليمن (5%)", "VAT_OUTPUT", "YE", "2200", 500),
+    ("YE_EXEMPT_0", "Yemen Humanitarian / Export Exempt (0%)", "معفى من الضريبة - إغاثة / تصدير (0%)", "EXEMPT", "YE", "2200", 0),
+    ("WHT_CARRIER_5", "Carrier Withholding Tax (5%)", "ضريبة استقطاع الناقلين (5%)", "WHT", "YE", "2210", 500),
 ]
 
 
@@ -1620,6 +2038,7 @@ async def seed_accounting_defaults(
         acc.account_code: acc for acc in (await session.scalars(select(GlAccount))).all()
     }
     for code, name_en, name_ar, category, normal_bal in GAAP_COA_SEED:
+        is_ctrl = code in CONTROL_ACCOUNT_CODES
         if code not in existing_accounts:
             session.add(
                 GlAccount(
@@ -1629,6 +2048,7 @@ async def seed_accounting_defaults(
                     category=category,
                     normal_balance=normal_bal,
                     is_system_account=True,
+                    is_control_account=is_ctrl,
                     is_active=True,
                 )
             )
@@ -1638,6 +2058,7 @@ async def seed_accounting_defaults(
             acc.name_ar = name_ar
             acc.category = category
             acc.normal_balance = normal_bal
+            acc.is_control_account = is_ctrl
 
     existing_fx = await session.scalar(select(FxRateSnapshot.id).limit(1))
     if existing_fx is None:
@@ -1682,6 +2103,33 @@ async def seed_accounting_defaults(
                     start_date=date(year, month, 1),
                     end_date=date(year, month, last_day),
                     status=PeriodStatus.OPEN,
+                )
+            )
+    # Seed default Yemen & GCC tax codes + effective-dated rates idempotently
+    existing_tax = {
+        tc.code: tc
+        for tc in (await session.scalars(select(TaxCode).where(TaxCode.tenant_id.is_(None)))).all()
+    }
+    for code, name_en, name_ar, tax_type, country, gl_code, rate_bps in DEFAULT_TAX_CODES_SEED:
+        if code not in existing_tax:
+            tc = TaxCode(
+                tenant_id=None,
+                code=code,
+                name_en=name_en,
+                name_ar=name_ar,
+                tax_type=tax_type,
+                country_iso2=country,
+                gl_account_code=gl_code,
+                is_active=True,
+            )
+            session.add(tc)
+            await session.flush()
+            session.add(
+                TaxRate(
+                    tax_code_id=tc.id,
+                    rate_bps=rate_bps,
+                    effective_from=date(2025, 1, 1),
+                    effective_to=None,
                 )
             )
     await session.flush()

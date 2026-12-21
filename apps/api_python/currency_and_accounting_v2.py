@@ -12,12 +12,12 @@ from __future__ import annotations
 import os
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import Select, desc, func, select
+from sqlalchemy import Select, and_, desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from apps.api_python.models import (
@@ -270,10 +270,13 @@ GAAP_ACCOUNT_CATALOG: Final[dict[str, tuple[str, str]]] = {
     "1010": ("Escrow Trust Cash Account", "حساب أمانة الضمان المالي"),
     "1100": ("Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون"),
     "1150": ("Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)"),
+    "1190": ("Allowance for Expected Credit Losses (ECL)", "مخصص خسائر الائتمان المتوقعة"),
     "2000": ("Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون"),
     "2100": ("Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين"),
     "2150": ("Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات"),
     "2200": ("VAT & Customs Clearing Payable", "ضريبة القيمة المضافة والتخليص الجمركي"),
+    "2210": ("Withholding Tax (WHT) Payable", "ضريبة الاستقطاع المستحقة"),
+    "2300": ("Deferred Subscription Revenue", "إيرادات الاشتراكات المؤجلة"),
     "3000": ("Owner Equity & Retained Earnings", "حقوق الملكية والأرباح المبقاة"),
     "4010": ("Managed Brokerage Gross Revenue", "إيرادات الوساطة المدارة الإجمالية"),
     "4020": ("Marketplace Freight Commission Revenue", "إيرادات عمولة سوق الشحن"),
@@ -281,6 +284,7 @@ GAAP_ACCOUNT_CATALOG: Final[dict[str, tuple[str, str]]] = {
     "4030": ("QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%"),
     "4035": ("WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات"),
     "4040": ("SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء"),
+    "4100": ("Realized & Unrealized FX Gain", "أرباح فروقات العملة المحققة وغير المحققة"),
     "5010": ("Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين"),
     "5100": ("FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل"),
     "6100": ("Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات"),
@@ -476,37 +480,8 @@ class MultiCurrencyFxService:
         session: AsyncSession,
         currency: CurrencyCode,
     ) -> FxRateDTO:
-        """Fetch latest FX snapshot for a currency from DB with PG-enum safety and env fallback."""
+        """Fetch latest FX snapshot for any of the 16 supported currencies from DB with env fallback."""
         spec = CURRENCY_SPECS[currency]
-        if _is_postgres_session(session) and currency not in PG_LEGACY_ENUM_CURRENCIES:
-            override = _EXTENDED_FX_OVERRIDES.get(currency)
-            if override is not None:
-                rate_val, src_val, eff_at = override
-                return FxRateDTO(
-                    currency_code=currency,
-                    group=spec.group,
-                    rate_per_usd=rate_val,
-                    symbol_en=spec.symbol_en,
-                    symbol_ar=spec.symbol_ar,
-                    name_en=spec.name_en,
-                    name_ar=spec.name_ar,
-                    minor_unit_decimals=spec.minor_unit_decimals,
-                    source=src_val,
-                    effective_at=eff_at,
-                )
-            return FxRateDTO(
-                currency_code=currency,
-                group=spec.group,
-                rate_per_usd=get_env_fallback_rate(currency),
-                symbol_en=spec.symbol_en,
-                symbol_ar=spec.symbol_ar,
-                name_en=spec.name_en,
-                name_ar=spec.name_ar,
-                minor_unit_decimals=spec.minor_unit_decimals,
-                source="ENV_FALLBACK",
-                effective_at=datetime.now(timezone.utc),
-            )
-
         stmt = (
             select(FxRateSnapshot)
             .where(FxRateSnapshot.currency_code == currency)
@@ -568,21 +543,6 @@ class MultiCurrencyFxService:
         clean_source = source.strip() or "TREASURY_MANUAL_DESK"
         spec = CURRENCY_SPECS[currency]
 
-        if _is_postgres_session(session) and currency not in PG_LEGACY_ENUM_CURRENCIES:
-            _EXTENDED_FX_OVERRIDES[currency] = (effective_rate, clean_source, now_utc)
-            return FxRateDTO(
-                currency_code=currency,
-                group=spec.group,
-                rate_per_usd=effective_rate,
-                symbol_en=spec.symbol_en,
-                symbol_ar=spec.symbol_ar,
-                name_en=spec.name_en,
-                name_ar=spec.name_ar,
-                minor_unit_decimals=spec.minor_unit_decimals,
-                source=clean_source,
-                effective_at=now_utc,
-            )
-
         snapshot = FxRateSnapshot(
             currency_code=currency,
             rate_per_usd=effective_rate,
@@ -635,29 +595,40 @@ class MultiCurrencyFxService:
         display_currency: CurrencyCode = CurrencyCode.USD,
         locale: LocaleCode = LocaleCode.EN,
         tenant_id: uuid.UUID | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
     ) -> TrialBalanceReportDTO:
-        """Compute live US GAAP Trial Balance over all posted double-entry journal lines."""
+        """Compute live US GAAP Trial Balance with proper outer-join tenant & date-range scoping."""
         rate_dto = await MultiCurrencyFxService.get_latest_rate_snapshot(session, display_currency)
 
-        # US GAAP immutable ledger: reversals post an offsetting mirror entry, so summing all
-        # posted & reversed lines nets reversed transactions cleanly to zero while preserving auditability.
-        stmt: Select[tuple[GlAccount, int, int]] = (
+        # Build filtered subquery of posted/reversed lines first so GlAccount outer-join
+        # ALWAYS retains zero-balance accounts even when other tenants have lines on them.
+        jl_sub = (
             select(
-                GlAccount,
+                JournalLine.gl_account_id.label("gl_account_id"),
                 func.coalesce(func.sum(JournalLine.debit_cents), 0).label("sum_debit"),
                 func.coalesce(func.sum(JournalLine.credit_cents), 0).label("sum_credit"),
             )
-            .outerjoin(JournalLine, JournalLine.gl_account_id == GlAccount.id)
-            .outerjoin(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
-            .where(
-                (JournalEntry.id.is_(None))
-                | (JournalEntry.status.in_([JournalStatus.POSTED, JournalStatus.REVERSED]))
-            )
-            .group_by(GlAccount.id)
-            .order_by(GlAccount.account_code.asc())
+            .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+            .where(JournalEntry.status.in_([JournalStatus.POSTED, JournalStatus.REVERSED]))
         )
         if tenant_id is not None:
-            stmt = stmt.where((JournalLine.tenant_id == tenant_id) | (JournalLine.id.is_(None)))
+            jl_sub = jl_sub.where(JournalLine.tenant_id == tenant_id)
+        if from_date is not None:
+            jl_sub = jl_sub.where(JournalEntry.entry_date >= from_date)
+        if to_date is not None:
+            jl_sub = jl_sub.where(JournalEntry.entry_date <= to_date)
+        jl_agg = jl_sub.group_by(JournalLine.gl_account_id).subquery()
+
+        stmt: Select[tuple[GlAccount, int, int]] = (
+            select(
+                GlAccount,
+                func.coalesce(jl_agg.c.sum_debit, 0).label("sum_debit"),
+                func.coalesce(jl_agg.c.sum_credit, 0).label("sum_credit"),
+            )
+            .outerjoin(jl_agg, jl_agg.c.gl_account_id == GlAccount.id)
+            .order_by(GlAccount.account_code.asc())
+        )
 
         result = await session.execute(stmt)
         rows: list[TrialBalanceRowDTO] = []
@@ -718,12 +689,18 @@ class MultiCurrencyFxService:
         session: AsyncSession,
         display_currency: CurrencyCode = CurrencyCode.USD,
         locale: LocaleCode = LocaleCode.EN,
+        tenant_id: uuid.UUID | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
     ) -> IncomeStatementReportDTO:
         """Compute bilingual US GAAP Income Statement (Revenue - Expenses) from posted journals."""
         trial_balance = await MultiCurrencyFxService.build_trial_balance(
             session=session,
             display_currency=display_currency,
             locale=locale,
+            tenant_id=tenant_id,
+            from_date=from_date,
+            to_date=to_date,
         )
         revenue_lines: list[IncomeStatementLineDTO] = []
         expense_lines: list[IncomeStatementLineDTO] = []

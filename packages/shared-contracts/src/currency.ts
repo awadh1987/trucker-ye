@@ -346,10 +346,13 @@ export const GAAP_ACCOUNTS = {
   ESCROW_TRUST_CASH: { code: '1010', en: 'Escrow Trust Cash Account', ar: 'حساب أمانة الضمان المالي' },
   ACCOUNTS_RECEIVABLE: { code: '1100', en: 'Accounts Receivable — Shippers', ar: 'ذمم مدينة - الشاحنون' },
   FUEL_ADVANCES_RECEIVABLE: { code: '1150', en: 'Carrier Fuel Advances Receivable (40% Cap)', ar: 'سلف وقود الناقلين المدينة (سقف 40%)' },
+  ALLOWANCE_ECL: { code: '1190', en: 'Allowance for Expected Credit Losses (ECL)', ar: 'مخصص خسائر الائتمان المتوقعة' },
   CARRIER_PAYABLES: { code: '2000', en: 'Accounts Payable — Carriers & Drivers', ar: 'ذمم دائنة - الناقلون والسائقون' },
   SHIPPER_ESCROW_LIABILITY: { code: '2100', en: 'Shipper Escrow Deposit Liability', ar: 'التزام ودائع ضمان الشاحنين' },
   ESCROW_HOLD_RESERVE: { code: '2150', en: 'Escrow Hold & Dispute Reserve Liability', ar: 'احتياطي تجميد الضمان ومراجعة النزاعات' },
   VAT_CUSTOMS_PAYABLE: { code: '2200', en: 'VAT & Customs Clearing Payable', ar: 'ضريبة القيمة المضافة والتخليص الجمركي' },
+  WHT_PAYABLE: { code: '2210', en: 'Withholding Tax (WHT) Payable', ar: 'ضريبة الاستقطاع المستحقة' },
+  DEFERRED_SUBSCRIPTION_REVENUE: { code: '2300', en: 'Deferred Subscription Revenue', ar: 'إيرادات الاشتراكات المؤجلة' },
   RETAINED_EARNINGS: { code: '3000', en: 'Owner Equity & Retained Earnings', ar: 'حقوق الملكية والأرباح المبقاة' },
   MANAGED_BROKERAGE_REVENUE: { code: '4010', en: 'Managed Brokerage Gross Revenue', ar: 'إيرادات الوساطة المدارة الإجمالية' },
   FREIGHT_COMMISSION_REVENUE: { code: '4020', en: 'Marketplace Freight Commission Revenue', ar: 'إيرادات عمولة سوق الشحن' },
@@ -357,6 +360,7 @@ export const GAAP_ACCOUNTS = {
   QUICKPAY_FEE_REVENUE: { code: '4030', en: 'QuickPay Instant Settlement Fee Revenue (2.5%)', ar: 'إيرادات رسوم السداد السريع 2.5%' },
   WMS_STORAGE_REVENUE: { code: '4035', en: 'WMS Storage & Fulfillment Revenue', ar: 'إيرادات التخزين وإدارة المستودعات' },
   SAAS_SUBSCRIPTION_REVENUE: { code: '4040', en: 'SaaS & White-Label Subscription Revenue', ar: 'إيرادات اشتراكات المنصة والعلامة البيضاء' },
+  FX_GAIN_REVENUE: { code: '4100', en: 'Realized & Unrealized FX Gain', ar: 'أرباح فروقات العملة المحققة وغير المحققة' },
   CARRIER_LINEHAUL_COST: { code: '5010', en: 'Carrier Linehaul Settlement Cost', ar: 'تكلفة تسوية النقل للناقلين' },
   FX_CONVERSION_EXPENSE: { code: '5100', en: 'FX Conversion & Treasury Spread Expense', ar: 'مصروفات فروقات العملة والتحويل' },
   PAYMENT_GATEWAY_OPS_EXPENSE: { code: '6100', en: 'Payment Gateway & Operations Expense', ar: 'مصروفات بوابات الدفع والعمليات' },
@@ -865,5 +869,22 @@ export function computeDetentionCents(dwellSeconds: number): {
     billableDetentionCents,
     isDetentionActive: true,
   };
+}
+
+/**
+ * Deterministic integer-cent VAT / WHT calculation using half-up rounding,
+ * mirroring `calculate_line_tax_cents` in `apps/api_python/tax_engine_service.py`.
+ */
+export function calculateLineTaxCents(baseCents: number, rateBps: number): number {
+  const safeBase = assertSafeIntegerCents(Math.round(baseCents), 'baseCents');
+  if (safeBase < 0) {
+    throw new RangeError('baseCents cannot be negative.');
+  }
+  if (!Number.isSafeInteger(rateBps) || rateBps < 0 || rateBps > 5000) {
+    throw new RangeError('rateBps must be an integer between 0 and 5000 (50%).');
+  }
+  if (safeBase === 0 || rateBps === 0) return 0;
+  // Exact integer half-up rounding: floor((base * bps + 5000) / 10000)
+  return assertSafeIntegerCents(Math.floor((safeBase * rateBps + 5000) / 10_000), 'taxCents');
 }
 

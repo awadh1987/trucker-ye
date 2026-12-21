@@ -16,7 +16,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
@@ -637,6 +637,8 @@ async def get_trial_balance(
     currency: CurrencyCode = Query(default=CurrencyCode.USD),
     locale: LocaleCode = Query(default=LocaleCode.EN),
     tenant_id: uuid.UUID | None = Query(default=None),
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> TrialBalanceReportDTO:
@@ -647,6 +649,8 @@ async def get_trial_balance(
         display_currency=currency,
         locale=locale,
         tenant_id=scoped_tenant_id,
+        from_date=from_date,
+        to_date=to_date,
     )
 
 
@@ -654,15 +658,21 @@ async def get_trial_balance(
 async def get_income_statement(
     currency: CurrencyCode = Query(default=CurrencyCode.USD),
     locale: LocaleCode = Query(default=LocaleCode.EN),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
     actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> IncomeStatementReportDTO:
     """Return bilingual US GAAP Income Statement (P&L) in integer USD cents and regional currency."""
-    enforce_tenant_scope(actor, None)
+    scoped_tenant_id = enforce_tenant_scope(actor, tenant_id)
     return await MultiCurrencyFxService.build_income_statement(
         session=session,
         display_currency=currency,
         locale=locale,
+        tenant_id=scoped_tenant_id,
+        from_date=from_date,
+        to_date=to_date,
     )
 
 
@@ -671,10 +681,13 @@ CANONICAL_GAAP_CHART: list[dict[str, str]] = [
     {"code": "1010", "category": "ASSET", "name_en": "Escrow Trust Cash Account", "name_ar": "حساب أمانة الضمان المالي"},
     {"code": "1100", "category": "ASSET", "name_en": "Accounts Receivable — Shippers", "name_ar": "ذمم مدينة - الشاحنون"},
     {"code": "1150", "category": "ASSET", "name_en": "Carrier Fuel Advances Receivable (40% Cap)", "name_ar": "سلف وقود الناقلين المدينة (سقف 40%)"},
+    {"code": "1190", "category": "ASSET", "name_en": "Allowance for Expected Credit Losses (ECL)", "name_ar": "مخصص خسائر الائتمان المتوقعة"},
     {"code": "2000", "category": "LIABILITY", "name_en": "Accounts Payable — Carriers & Drivers", "name_ar": "ذمم دائنة - الناقلون والسائقون"},
     {"code": "2100", "category": "LIABILITY", "name_en": "Shipper Escrow Deposit Liability", "name_ar": "التزام ودائع ضمان الشاحنين"},
     {"code": "2150", "category": "LIABILITY", "name_en": "Escrow Hold & Dispute Reserve Liability", "name_ar": "احتياطي تجميد الضمان ومراجعة النزاعات"},
     {"code": "2200", "category": "LIABILITY", "name_en": "VAT & Customs Clearing Payable", "name_ar": "ضريبة القيمة المضافة والتخليص الجمركي"},
+    {"code": "2210", "category": "LIABILITY", "name_en": "Withholding Tax (WHT) Payable", "name_ar": "ضريبة الاستقطاع المستحقة"},
+    {"code": "2300", "category": "LIABILITY", "name_en": "Deferred Subscription Revenue", "name_ar": "إيرادات الاشتراكات المؤجلة"},
     {"code": "3000", "category": "EQUITY", "name_en": "Owner Equity & Retained Earnings", "name_ar": "حقوق الملكية والأرباح المبقاة"},
     {"code": "4010", "category": "REVENUE", "name_en": "Managed Brokerage Gross Revenue", "name_ar": "إيرادات الوساطة المدارة الإجمالية"},
     {"code": "4020", "category": "REVENUE", "name_en": "Marketplace Freight Commission Revenue", "name_ar": "إيرادات عمولة سوق الشحن"},
@@ -682,6 +695,7 @@ CANONICAL_GAAP_CHART: list[dict[str, str]] = [
     {"code": "4030", "category": "REVENUE", "name_en": "QuickPay Instant Settlement Fee Revenue (2.5%)", "name_ar": "إيرادات رسوم السداد السريع 2.5%"},
     {"code": "4035", "category": "REVENUE", "name_en": "WMS Storage & Fulfillment Revenue", "name_ar": "إيرادات التخزين وإدارة المستودعات"},
     {"code": "4040", "category": "REVENUE", "name_en": "SaaS & White-Label Subscription Revenue", "name_ar": "إيرادات اشتراكات المنصة والعلامة البيضاء"},
+    {"code": "4100", "category": "REVENUE", "name_en": "Realized & Unrealized FX Gain", "name_ar": "أرباح فروقات العملة المحققة وغير المحققة"},
     {"code": "5010", "category": "EXPENSE", "name_en": "Carrier Linehaul Settlement Cost", "name_ar": "تكلفة تسوية النقل للناقلين"},
     {"code": "5100", "category": "EXPENSE", "name_en": "FX Conversion & Treasury Spread Expense", "name_ar": "مصروفات فروقات العملة والتحويل"},
     {"code": "6100", "category": "EXPENSE", "name_en": "Payment Gateway & Operations Expense", "name_ar": "مصروفات بوابات الدفع والعمليات"},
@@ -935,3 +949,6 @@ app.include_router(pg_platform_router)
 
 from apps.api_python.workspace_webhooks_domains_router import router as workspace_webhooks_domains_router
 app.include_router(workspace_webhooks_domains_router)
+
+from apps.api_python.accounting_phase2_router import router as accounting_phase2_router
+app.include_router(accounting_phase2_router)
