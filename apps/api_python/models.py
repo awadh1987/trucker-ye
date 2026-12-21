@@ -2914,6 +2914,130 @@ class TenderDocument(Base, TimestampMixin):
     )
 
 
+class ScopedChatThread(Base, TimestampMixin):
+    """Tenant-Scoped Operational Chat Thread (adapted from trading-ye, strict tenant_id isolation)."""
+
+    __tablename__ = "scoped_chat_threads"
+    __table_args__ = (
+        CheckConstraint(
+            "channel_type IN ('SHIPMENT', 'TENDER', 'RFQ', 'PO', 'CUSTOMS', 'DISPATCH')",
+            name="ck_scoped_chat_threads_channel",
+        ),
+        CheckConstraint(
+            "status IN ('OPEN', 'LOCKED', 'ARCHIVED')",
+            name="ck_scoped_chat_threads_status",
+        ),
+        Index(
+            "ix_scoped_chat_threads_tenant_entity",
+            "tenant_id",
+            "linked_entity_type",
+            "linked_entity_id",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    thread_code: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    channel_type: Mapped[str] = mapped_column(
+        String(24), default="SHIPMENT", server_default=text("'SHIPMENT'"), nullable=False
+    )
+    linked_entity_type: Mapped[str] = mapped_column(
+        String(32), default="SHIPMENT", server_default=text("'SHIPMENT'"), nullable=False
+    )
+    linked_entity_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    linked_entity_ref: Mapped[str] = mapped_column(String(80), nullable=False)
+    title_en: Mapped[str] = mapped_column(String(200), nullable=False)
+    title_ar: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="OPEN", server_default=text("'OPEN'"), nullable=False
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class ScopedChatMessage(Base):
+    """Immutable Tenant-Scoped Chat Message with Inline Quote/PO Cards and SHA-256 Audit Reference."""
+
+    __tablename__ = "scoped_chat_messages"
+    __table_args__ = (
+        CheckConstraint(
+            "message_type IN ('TEXT', 'QUOTE_CARD', 'PO_CARD', 'APPROVAL_CARD', 'SYSTEM_AUDIT')",
+            name="ck_scoped_chat_messages_type",
+        ),
+        Index("ix_scoped_chat_messages_thread_created", "thread_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("scoped_chat_threads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    sender_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    sender_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    sender_role: Mapped[str] = mapped_column(String(40), nullable=False)
+    message_type: Mapped[str] = mapped_column(
+        String(24), default="TEXT", server_default=text("'TEXT'"), nullable=False
+    )
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    card_payload_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    audit_ref_sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
+class ScopedChatAttachment(Base):
+    """SHA-256 Checksummed Attachment Bound to a Scoped Chat Thread & Message."""
+
+    __tablename__ = "scoped_chat_attachments"
+    __table_args__ = (
+        CheckConstraint(
+            "file_size_bytes > 0 AND file_size_bytes <= 10485760",
+            name="ck_scoped_chat_att_size",
+        ),
+        CheckConstraint(
+            "attachment_kind IN ('IMAGE', 'PDF', 'SPREADSHEET', 'DOC')",
+            name="ck_scoped_chat_att_kind",
+        ),
+        Index("ix_scoped_chat_att_thread_msg", "thread_id", "message_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    message_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("scoped_chat_messages.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    thread_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("scoped_chat_threads.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    file_name: Mapped[str] = mapped_column(String(240), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    file_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    attachment_kind: Mapped[str] = mapped_column(
+        String(24), default="PDF", server_default=text("'PDF'"), nullable=False
+    )
+    sha256_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    storage_url: Mapped[str] = mapped_column(String(512), nullable=False)
+    uploaded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
+    )
+
+
 # ==============================================================================
 # 7. Built-In Seed Data (Yemen & GCC Hubs + US GAAP Chart of Accounts + FX)
 # ==============================================================================

@@ -50,6 +50,7 @@ import { MultimodalUngmControlPanel } from './MultimodalUngmControlPanel';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
 import { PartyWorkspaceNav, type PartyWorkspaceTabId } from './PartyWorkspaceNav';
 import { ProcurementSupplyChainConsole } from './ProcurementSupplyChainConsole';
+import { ScopedChatAndSolverPanel } from './ScopedChatAndSolverPanel';
 import { TenantKybVerificationPanel } from './TenantKybVerificationPanel';
 import { TenantStandaloneShell } from './TenantStandaloneShell';
 import { TendersPortalConsole } from './TendersPortalConsole';
@@ -1807,6 +1808,10 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {activeTab === 'CHAT' && (
           <section className="space-y-4">
+            <ScopedChatAndSolverPanel
+              locale={locale === 'ar' ? 'ar' : 'en'}
+              tenantSlug={tenant.slug}
+            />
             <OperationCommunicationHub
               operationId={`tenant-${tenant.slug}`}
               operationRef={tenant.slug.toUpperCase()}

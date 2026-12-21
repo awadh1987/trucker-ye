@@ -42,6 +42,7 @@ from apps.api_python.models import (
     TenderBidDbRecord,
     TenderDbRecord,
     TenderQaBroadcast,
+    Tenant,
     TenantDbConfig,
     User,
 )
@@ -524,6 +525,15 @@ async def _resolve_local_user_id(
     return await session.scalar(select(User.id).where(User.id == user_id))
 
 
+async def _resolve_local_tenant_id(
+    session: AsyncSession, tenant_id: uuid.UUID | None
+) -> uuid.UUID | None:
+    """Return tenant_id if present in the active DB's tenants table, else None."""
+    if tenant_id is None:
+        return None
+    return await session.scalar(select(Tenant.id).where(Tenant.id == tenant_id))
+
+
 async def _mint_voice_ephemeral_session(
     body: IssueVoiceEphemeralTokenRequest,
     actor: VerifiedAccountingActor,
@@ -624,20 +634,61 @@ async def run_ai_logistics_solver(
     except ValueError:
         req_tid = actor.tenant_id
     scoped_tid = enforce_tenant_scope(actor, req_tid)
+    local_tid = await _resolve_local_tenant_id(session, scoped_tid)
+    local_uid = await _resolve_local_user_id(session, actor.user_id)
     result = solve_logistics_problem(body)
     redacted_args = _redact_sensitive_args(
-        {"role": body.role, "locale": body.locale, "context_refs": body.context_refs}
+        {
+            "role": body.role,
+            "locale": body.locale,
+            "context_refs": body.context_refs,
+            "constraint_violations": result.constraint_violations,
+        }
     )
+
+    approval_id: uuid.UUID | None = None
+    outcome = "LOGGED"
+    if body.create_maker_checker_draft and result.proposed_actions:
+        mc_action_type = (
+            "ESCROW_RELEASE"
+            if "ESCROW_1010_DIRECT_MUTATION_BLOCKED" in result.constraint_violations
+            else "JOURNAL_POST"
+        )
+        draft_payload = {
+            "proposed_actions": [a.model_dump() for a in result.proposed_actions],
+            "constraint_violations": result.constraint_violations,
+        }
+        proposal = MakerCheckerApproval(
+            tenant_id=local_tid,
+            tenant_slug=actor.tenant_slug,
+            action_type=mc_action_type,
+            resource_type="SOLVER_PROPOSAL",
+            resource_id=f"slv-{uuid.uuid4().hex[:10]}",
+            initiated_by_ai=True,
+            ai_agent_name="LOGISTICS_SOLVER",
+            maker_user_id=actor.user_id,
+            status="PENDING_CHECKER",
+            payload_json=draft_payload,
+            payload_sha256=_canonical_sha256(draft_payload),
+            maker_note=result.summary[:320],
+        )
+        session.add(proposal)
+        await session.flush()
+        approval_id = proposal.id
+        result.maker_checker_approval_id = str(proposal.id)
+        outcome = "PENDING_APPROVAL"
+
     session.add(
         AiToolProvenanceLog(
-            tenant_id=scoped_tid,
+            tenant_id=local_tid,
             tenant_slug=actor.tenant_slug,
-            actor_user_id=actor.user_id,
+            actor_user_id=local_uid,
             agent_name="LOGISTICS_SOLVER",
             tool_name="solve_logistics_problem",
             args_sha256=_canonical_sha256(redacted_args),
             redacted_args_json=redacted_args,
-            outcome_status="LOGGED",
+            approval_id=approval_id,
+            outcome_status=outcome,
         )
     )
     await session.commit()
