@@ -892,16 +892,16 @@ export function buildHybridRevenueLedgerBreakdown(
   const byCode = (code: string) =>
     trialBalance.accounts.find((a) => a.accountCode === code)?.netBalanceCents ?? 0;
 
-  const stream1Saas4040Cents = Math.max(0, byCode('4040'));
-  const stream2Marketplace4020Cents = Math.max(0, byCode('4020'));
-  const stream3BrokerageGross4010Cents = Math.max(0, byCode('4010'));
-  const stream3BrokerageCost5010Cents = Math.max(0, byCode('5010'));
-  const stream3BrokerageNetSpreadCents = Math.max(
-    0,
-    stream3BrokerageGross4010Cents - stream3BrokerageCost5010Cents
-  );
-  const stream4FintechQuickpay4030Cents = Math.max(0, byCode('4030'));
-  const fuelAdvancesActive1150Cents = Math.max(0, byCode('1150'));
+  // Preserve exact signed balances (never clamp with Math.max(0, ...)) so refunds,
+  // contra-revenue adjustments, and negative brokerage spreads are never masked.
+  const stream1Saas4040Cents = byCode('4040');
+  const stream2Marketplace4020Cents = byCode('4020');
+  const stream3BrokerageGross4010Cents = byCode('4010');
+  const stream3BrokerageCost5010Cents = byCode('5010');
+  const stream3BrokerageNetSpreadCents =
+    stream3BrokerageGross4010Cents - stream3BrokerageCost5010Cents;
+  const stream4FintechQuickpay4030Cents = byCode('4030');
+  const fuelAdvancesActive1150Cents = byCode('1150');
 
   const totalGrossRevenueCents =
     stream1Saas4040Cents +

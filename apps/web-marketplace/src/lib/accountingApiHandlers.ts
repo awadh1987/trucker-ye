@@ -132,6 +132,14 @@ async function proxyPhase2AccountingToFastApi(
       cache: 'no-store',
       signal: AbortSignal.timeout(8000),
     });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('text/csv')) {
+      const csvText = await res.text();
+      const headersOut: Record<string, string> = { 'Content-Type': contentType };
+      const disp = res.headers.get('content-disposition');
+      if (disp) headersOut['Content-Disposition'] = disp;
+      return new NextResponse(csvText, { status: res.status, headers: headersOut });
+    }
     const json = await res.json().catch(() => ({}));
     return NextResponse.json(json, { status: res.status });
   } catch (err) {
@@ -445,8 +453,20 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('ap/') ||
     sub.startsWith('bank/') ||
     sub.startsWith('fx/') ||
-    sub.startsWith('tax/')
+    sub.startsWith('tax/') ||
+    sub.startsWith('close/') ||
+    sub.startsWith('reports/') ||
+    sub === 'policies/approval' ||
+    sub === 'audit-logs' ||
+    sub === 'journals/pending-approval' ||
+    /^journals\/[0-9a-f-]{36}$/i.test(sub)
   ) {
+    if ((sub === 'audit-logs' || sub === 'journals/pending-approval') && !hasAccountingPostRole(user.role)) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${user.role}' cannot access '${sub}'.` },
+        { status: 403 }
+      );
+    }
     return proxyPhase2AccountingToFastApi(req, sub, 'GET', user);
   }
 
@@ -669,14 +689,21 @@ export async function handleAccountingPost(
     sub.startsWith('ap/') ||
     sub.startsWith('bank/') ||
     sub.startsWith('fx/') ||
-    sub.startsWith('tax/')
+    sub.startsWith('tax/') ||
+    sub.startsWith('close/') ||
+    sub === 'policies/approval' ||
+    sub === 'journals/draft' ||
+    /^journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(sub)
   ) {
     const treasuryOnly =
       sub === 'bank/accounts' ||
       sub === 'bank/transfers' ||
       sub === 'bank/reconciliations/finalize' ||
       sub === 'fx/revaluation/post' ||
-      sub === 'tax/codes';
+      sub === 'tax/codes' ||
+      sub.startsWith('close/') ||
+      sub === 'policies/approval' ||
+      /^journals\/[0-9a-f-]{36}\/(approve|reject)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {
       return NextResponse.json(
         { detail: `Forbidden: Role '${user.role}' requires SUPER_ADMIN or FINANCE_CONTROLLER.` },

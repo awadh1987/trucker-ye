@@ -1496,11 +1496,17 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route === 'accounting/overview' ||
     route === 'accounting/chart-of-accounts' ||
     route === 'accounting/trial-balance' ||
+    route === 'accounting/audit-logs' ||
+    route === 'accounting/policies/approval' ||
+    route === 'accounting/journals/pending-approval' ||
+    /^accounting\/journals\/[0-9a-f-]{36}$/i.test(route) ||
     route.startsWith('accounting/ar/') ||
     route.startsWith('accounting/ap/') ||
     route.startsWith('accounting/bank/') ||
     route.startsWith('accounting/fx/') ||
-    route.startsWith('accounting/tax/')
+    route.startsWith('accounting/tax/') ||
+    route.startsWith('accounting/close/') ||
+    route.startsWith('accounting/reports/')
   ) {
     return handleAccountingGet(req, path);
   }
@@ -2324,12 +2330,16 @@ export async function POST(req: NextRequest, context: RouteContext) {
   if (
     route === 'accounting/journals/validate' ||
     route === 'accounting/journals/post' ||
+    route === 'accounting/journals/draft' ||
+    /^accounting\/journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(route) ||
     route === 'accounting/actions' ||
+    route === 'accounting/policies/approval' ||
     route.startsWith('accounting/ar/') ||
     route.startsWith('accounting/ap/') ||
     route.startsWith('accounting/bank/') ||
     route.startsWith('accounting/fx/') ||
-    route.startsWith('accounting/tax/')
+    route.startsWith('accounting/tax/') ||
+    route.startsWith('accounting/close/')
   ) {
     return withIdempotency(handleAccountingPost(req, path, body));
   }

@@ -24,11 +24,51 @@ function escapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function sanitizeExportCell(val: unknown): string | number | boolean {
+export function sanitizeExportCell(val: unknown): string | number | boolean {
   if (typeof val === 'number' || typeof val === 'boolean') return val;
   const s = String(val ?? '');
   if (/^[=+\-@\t\r]/.test(s)) return `'${s}`;
   return s;
+}
+
+export interface MultiSheetExportSpec {
+  sheetName: string;
+  rows: Record<string, unknown>[];
+}
+
+export function buildSanitizedSheetRows(
+  rows: Record<string, unknown>[]
+): Record<string, string | number | boolean>[] {
+  return rows.map((row) => {
+    const out: Record<string, string | number | boolean> = {};
+    for (const [k, v] of Object.entries(row)) {
+      out[k] = sanitizeExportCell(v);
+    }
+    return out;
+  });
+}
+
+export function exportMultiSheetExcel(
+  sheets: MultiSheetExportSpec[],
+  fileBaseName: string
+): void {
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>();
+  const specs = sheets.length > 0 ? sheets : [{ sheetName: 'Summary', rows: [] }];
+
+  for (const spec of specs) {
+    const safeRows = buildSanitizedSheetRows(spec.rows);
+    const ws = XLSX.utils.json_to_sheet(safeRows.length > 0 ? safeRows : [{ info: 'No rows' }]);
+    let baseName = (spec.sheetName || 'Sheet').replace(/[\\/?*[\]:]/g, '').slice(0, 31) || 'Sheet';
+    let candidate = baseName;
+    let idx = 2;
+    while (usedNames.has(candidate)) {
+      candidate = `${baseName.slice(0, 28)}_${idx++}`;
+    }
+    usedNames.add(candidate);
+    XLSX.utils.book_append_sheet(wb, ws, candidate);
+  }
+  XLSX.writeFile(wb, `${fileBaseName}.xlsx`);
 }
 
 export function exportRowsToExcel(

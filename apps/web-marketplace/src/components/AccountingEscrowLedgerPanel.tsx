@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 import type { PostedJournalEntry } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import {
+  exportMultiSheetExcel,
+  exportRowsToPrintablePdf,
+} from '../lib/excelPdfToolkit';
 
 type EscrowActionType =
   | 'ESCROW_HOLD'
@@ -150,6 +154,67 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
                   ? t('Ledger Balanced (0 Drift)', 'الدفتر متوازن (صفر انحراف)')
                   : t('Imbalance Detected', 'يوجد فرق توازن')}
               </span>
+            )}
+            {overview && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportMultiSheetExcel(
+                      [
+                        {
+                          sheetName: 'Trial_Balance',
+                          rows: overview.trialBalance.map((r) => ({
+                            Code: r.code,
+                            Category: r.category,
+                            AccountEn: r.nameEn,
+                            AccountAr: r.nameAr,
+                            DebitUsd: (r.debitCents / 100).toFixed(2),
+                            CreditUsd: (r.creditCents / 100).toFixed(2),
+                            NetUsd: (r.netCents / 100).toFixed(2),
+                          })),
+                        },
+                        {
+                          sheetName: 'Journal_Register',
+                          rows: overview.journals.map((j) => ({
+                            EntryNumber: j.entryNumber,
+                            RefType: j.referenceType,
+                            PostedAt: j.postedAt,
+                            Description: isAr ? j.descriptionAr : j.descriptionEn,
+                            TotalUsd: (j.totalDebitCents / 100).toFixed(2),
+                          })),
+                        },
+                      ],
+                      `trucker-os-ledger-${new Date().toISOString().slice(0, 10)}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/40 bg-emerald-500/15 px-3 py-2 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  {t('Export .xlsx', 'تصدير Excel')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    exportRowsToPrintablePdf({
+                      titleEn: 'US GAAP Trial Balance',
+                      titleAr: 'ميزان المراجعة المحاسبي',
+                      subtitleEn: `Balanced: ${overview.totals.isBalanced ? 'YES (0 Drift)' : 'NO'}`,
+                      subtitleAr: `التوازن: ${overview.totals.isBalanced ? 'متوازن' : 'غير متوازن'}`,
+                      rows: overview.trialBalance.map((r) => ({
+                        Code: r.code,
+                        Account: isAr ? r.nameAr : r.nameEn,
+                        Debit: formatMoney(r.debitCents),
+                        Credit: formatMoney(r.creditCents),
+                        Net: formatMoney(r.netCents),
+                      })),
+                      locale,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-500/40 bg-slate-800/70 px-3 py-2 text-xs font-extrabold text-slate-100 hover:bg-slate-700"
+                >
+                  {t('Print PDF', 'طباعة PDF')}
+                </button>
+              </>
             )}
             <button
               type="button"

@@ -951,4 +951,6 @@ from apps.api_python.workspace_webhooks_domains_router import router as workspac
 app.include_router(workspace_webhooks_domains_router)
 
 from apps.api_python.accounting_phase2_router import router as accounting_phase2_router
+from apps.api_python.accounting_phase3_router import router as accounting_phase3_router
 app.include_router(accounting_phase2_router)
+app.include_router(accounting_phase3_router)

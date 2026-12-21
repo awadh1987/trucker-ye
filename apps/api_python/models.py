@@ -266,9 +266,12 @@ class NormalBalance(str, enum.Enum):
 
 
 class JournalStatus(str, enum.Enum):
-    """Double-entry journal posting state."""
+    """Double-entry journal posting & Maker-Checker approval state."""
 
+    DRAFT = "DRAFT"
+    PENDING_APPROVAL = "PENDING_APPROVAL"
     POSTED = "POSTED"
+    REJECTED = "REJECTED"
     REVERSED = "REVERSED"
 
 
@@ -1178,6 +1181,10 @@ class JournalEntry(Base):
             name="ck_journal_entry_balanced_debits_eq_credits",
         ),
         CheckConstraint("total_debit_cents > 0", name="ck_journal_entry_positive_total"),
+        CheckConstraint(
+            "approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id",
+            name="ck_journal_sod_maker_neq_checker",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -1206,6 +1213,20 @@ class JournalEntry(Base):
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    requires_approval: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    submitted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejected_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(320), nullable=True)
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False, index=True
     )
@@ -1692,6 +1713,111 @@ class FxRevaluationLine(Base):
     unrealized_diff_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
     run: Mapped[FxRevaluationRun] = relationship(back_populates="lines")
+
+
+# ==============================================================================
+# 6a-3. Phase 3 Accounting: Period/Year-End Close, Gapless Sequences & SoD Audit
+# ==============================================================================
+
+
+class JournalSequence(Base, TimestampMixin):
+    """Gapless per-tenant / per-fiscal-year journal sequence counter."""
+
+    __tablename__ = "journal_sequences"
+    __table_args__ = (
+        CheckConstraint("last_number >= 0", name="ck_journal_seq_nonneg"),
+        UniqueConstraint("tenant_id", "fiscal_year_code", "prefix", name="uq_journal_seq_scope"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    fiscal_year_code: Mapped[str] = mapped_column(String(24), nullable=False)
+    prefix: Mapped[str] = mapped_column(String(16), default="JE", nullable=False)
+    last_number: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+
+class PeriodOpeningBalance(Base):
+    """Post-closing opening balance carry-forward snapshot per fiscal year and GL account."""
+
+    __tablename__ = "period_opening_balances"
+    __table_args__ = (
+        CheckConstraint("opening_debit_cents >= 0 AND opening_credit_cents >= 0", name="ck_pob_nonneg"),
+        UniqueConstraint("tenant_id", "fiscal_year_id", "gl_account_id", name="uq_pob_tenant_fy_acct"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    fiscal_year_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("fiscal_years.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    gl_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("gl_accounts.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    opening_debit_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    opening_credit_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    net_balance_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    source_closing_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AccountingApprovalPolicy(Base, TimestampMixin):
+    """Per-tenant / global Maker-Checker approval thresholds and SoD governance policy."""
+
+    __tablename__ = "accounting_approval_policies"
+    __table_args__ = (
+        CheckConstraint("manual_journal_threshold_cents >= 0", name="ck_aap_threshold_nonneg"),
+        CheckConstraint(
+            "max_single_journal_cents IS NULL OR max_single_journal_cents > 0",
+            name="ck_aap_max_journal_pos",
+        ),
+        UniqueConstraint("tenant_id", name="uq_accounting_approval_policies_tenant"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    manual_journal_threshold_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    reversal_requires_approval: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    period_close_requires_dual_control: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    max_single_journal_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class AccountingAuditLog(Base):
+    """Append-only PostgreSQL accounting audit trail (protected by DB immutability trigger)."""
+
+    __tablename__ = "accounting_audit_logs"
+    __table_args__ = (
+        Index("ix_acct_audit_tenant_created", "tenant_id", "created_at"),
+        Index("ix_acct_audit_entity", "entity_type", "entity_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    actor_role: Mapped[str] = mapped_column(String(48), nullable=False)
+    action: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    entity_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    entity_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    before_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    after_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    client_ip: Mapped[str] = mapped_column(String(64), default="127.0.0.1", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, nullable=False, index=True
+    )
 
 
 # ==============================================================================
