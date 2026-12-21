@@ -375,6 +375,23 @@ class TenantDbConfig(Base, TimestampMixin):
     last_health_checked_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     last_health_latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
     last_health_message: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    tls_mode: Mapped[str] = mapped_column(
+        String(24), default="require", server_default=text("'require'"), nullable=False
+    )
+    kms_key_ref: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    wrapped_dek_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    read_replica_dsn_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failover_state: Mapped[str] = mapped_column(
+        String(24), default="PRIMARY_ACTIVE", server_default=text("'PRIMARY_ACTIVE'"), nullable=False
+    )
+    last_failover_drill_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_failover_drill_status: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    domain_verification_token: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    domain_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     is_test_data: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False, index=True
     )
@@ -453,7 +470,15 @@ class LogisticsHub(Base, TimestampMixin):
     country_iso2: Mapped[str] = mapped_column(String(2), nullable=False, index=True)
     region_zone: Mapped[str] = mapped_column(String(64), nullable=False)
     is_seaport: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_airport: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
     is_border_crossing: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    iata_code: Mapped[str | None] = mapped_column(String(8), nullable=True, index=True)
+    unlocode: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    supported_modes: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=lambda: ["LAND"], server_default=text("'[\"LAND\"]'"), nullable=False
+    )
     latitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     longitude: Mapped[Decimal] = mapped_column(Numeric(9, 6), nullable=False)
     geofence_radius_meters: Mapped[int] = mapped_column(Integer, default=15000, nullable=False)
@@ -705,6 +730,19 @@ class Shipment(Base, TimestampMixin):
     )
     customs_clearance: Mapped[dict[str, Any]] = mapped_column(
         JSON_TYPE, default=dict, nullable=False
+    )
+
+    # Phase 8 Global Multimodal Freight (Sea / Air / Land)
+    transport_mode: Mapped[str] = mapped_column(
+        String(24), default="LAND", server_default=text("'LAND'"), nullable=False, index=True
+    )
+    incoterm: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    master_bl_or_awb: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    vessel_or_flight_no: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    container_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    container_iso_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    multimodal_legs: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'"), nullable=False
     )
 
     # S3 Proof of Delivery & Bill of Lading References
@@ -2579,6 +2617,16 @@ class TenderDbRecord(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(32), default="DRAFT", nullable=False, index=True)
     awarded_bid_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
     linked_shipment_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    is_sealed: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    bid_opening_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unsealing_audit_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    award_approval_status: Mapped[str] = mapped_column(
+        String(24), default="NOT_REQUIRED", server_default=text("'NOT_REQUIRED'"), nullable=False
+    )
     is_test_data: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False, index=True
     )
@@ -2611,8 +2659,174 @@ class TenderBidDbRecord(Base, TimestampMixin):
     eligibility_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     score_breakdown: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="SUBMITTED", nullable=False, index=True)
+    sealed_payload_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sealed_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    unsealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    unsealed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
     is_test_data: Mapped[bool] = mapped_column(
         Boolean, default=False, server_default=text("false"), nullable=False, index=True
+    )
+
+
+class TenderQaBroadcast(Base, TimestampMixin):
+    """Auditable UNGM Tender Q&A Clarification & Broadcast Log."""
+
+    __tablename__ = "tender_qa_broadcasts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tender_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("tenders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    question_number: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    asked_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    question_text: Mapped[str] = mapped_column(Text, nullable=False)
+    answer_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    answered_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    is_anonymized: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    broadcast_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class MakerCheckerApproval(Base, TimestampMixin):
+    """Two-Person Maker-Checker Approval Queue for AI-Proposed Journals, Escrow Releases & Tender Awards."""
+
+    __tablename__ = "maker_checker_approvals"
+    __table_args__ = (
+        CheckConstraint(
+            "checker_user_id IS NULL OR checker_user_id <> maker_user_id",
+            name="ck_mc_approvals_sod",
+        ),
+        CheckConstraint(
+            "action_type IN ('JOURNAL_POST', 'ESCROW_RELEASE', 'TENDER_AWARD')",
+            name="ck_mc_approvals_action_type",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING_CHECKER', 'APPROVED', 'REJECTED', 'EXECUTED', 'CANCELLED')",
+            name="ck_mc_approvals_status",
+        ),
+        Index("ix_mc_approvals_tenant_status", "tenant_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    action_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    resource_type: Mapped[str] = mapped_column(String(40), nullable=False)
+    resource_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    initiated_by_ai: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    ai_agent_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    maker_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    checker_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(24), default="PENDING_CHECKER", server_default=text("'PENDING_CHECKER'"), nullable=False
+    )
+    payload_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    maker_note: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    checker_note: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AiVoiceSession(Base, TimestampMixin):
+    """Short-Lived Ephemeral Token Session Registry for Gemini Live / Voice AI."""
+
+    __tablename__ = "ai_voice_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('ACTIVE', 'EXPIRED', 'REVOKED', 'CLOSED')",
+            name="ck_ai_voice_sessions_status",
+        ),
+        Index("ix_ai_voice_sessions_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    provider: Mapped[str] = mapped_column(
+        String(32), default="GEMINI_LIVE", server_default=text("'GEMINI_LIVE'"), nullable=False
+    )
+    model_name: Mapped[str] = mapped_column(
+        String(80),
+        default="gemini-2.5-flash-native-audio",
+        server_default=text("'gemini-2.5-flash-native-audio'"),
+        nullable=False,
+    )
+    ephemeral_token_id: Mapped[str] = mapped_column(String(96), unique=True, nullable=False)
+    ephemeral_token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    locale: Mapped[str] = mapped_column(String(16), default="ar", server_default=text("'ar'"), nullable=False)
+    status: Mapped[str] = mapped_column(
+        String(24), default="ACTIVE", server_default=text("'ACTIVE'"), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AiToolProvenanceLog(Base):
+    """Immutable Tool-Call Provenance Audit Trail for AI / Voice Sessions."""
+
+    __tablename__ = "ai_tool_provenance_logs"
+    __table_args__ = (
+        CheckConstraint(
+            "outcome_status IN ('LOGGED', 'PENDING_APPROVAL', 'EXECUTED', 'BLOCKED', 'FAILED')",
+            name="ck_ai_tool_prov_outcome",
+        ),
+        Index("ix_ai_tool_prov_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("ai_voice_sessions.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    tenant_slug: Mapped[str] = mapped_column(String(80), default="", server_default=text("''"), nullable=False)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    agent_name: Mapped[str] = mapped_column(String(40), nullable=False)
+    tool_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    args_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    redacted_args_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'"), nullable=False
+    )
+    approval_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("maker_checker_approvals.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    outcome_status: Mapped[str] = mapped_column(
+        String(24), default="LOGGED", server_default=text("'LOGGED'"), nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), server_default=func.now(), nullable=False
     )
 
 

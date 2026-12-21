@@ -21,9 +21,10 @@ import os
 import re
 import time
 from collections.abc import AsyncGenerator
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import parse_qs, urlparse, urlunparse
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi import Depends, Request
@@ -46,6 +47,9 @@ from apps.api_python.models import (
 
 PRIMARY_ROOT_DOMAIN = "trucker-ye.online"
 DSN_ENC_PREFIX = "enc:v1:"
+DEK_ENC_PREFIX = "enc:dek:v1:"
+LOCAL_PG_HOSTS = frozenset({"localhost", "127.0.0.1", "::1", "postgres", "db"})
+DISALLOWED_EXTERNAL_TLS_VALUES = frozenset({"disable", "false", "0", "off", "allow", "prefer"})
 SAFE_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 DNS_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
@@ -124,6 +128,110 @@ def decrypt_dsn(ciphertext: str | None) -> str | None:
 # Shared AES-256-GCM (`enc:v1:...`) aliases for payment gateway & treasury secret encryption
 encrypt_secret = encrypt_dsn
 decrypt_secret = decrypt_dsn
+
+
+def generate_tenant_dek_envelope(
+    tenant_slug: str, kms_key_ref: str | None = None
+) -> tuple[str, str]:
+    """Generate a per-tenant 256-bit DEK and wrap it with the platform KEK (`enc:v1:...`)."""
+    safe = sanitize_tenant_slug(tenant_slug) or "default"
+    key_ref = (kms_key_ref or "").strip() or f"kms://trucker-os/tenants/{safe}/dek-v1"
+    raw_dek = os.urandom(32)
+    wrapped = encrypt_dsn(base64.b64encode(raw_dek).decode("ascii"))
+    return key_ref, wrapped
+
+
+def unwrap_tenant_dek(wrapped_dek_enc: str | None) -> bytes | None:
+    """Unwrap a tenant's `enc:v1:...`-wrapped 256-bit DEK."""
+    plain_b64 = decrypt_dsn(wrapped_dek_enc)
+    if not plain_b64:
+        return None
+    try:
+        dek = base64.b64decode(plain_b64)
+        return dek if len(dek) == 32 else None
+    except Exception:
+        return None
+
+
+def encrypt_with_tenant_dek(plaintext: str, wrapped_dek_enc: str) -> str:
+    """Encrypt tenant-scoped secret/payload (e.g., DSN or sealed tender bid) with tenant DEK."""
+    cleaned = plaintext.strip()
+    if not cleaned:
+        return ""
+    if cleaned.startswith(DEK_ENC_PREFIX):
+        return cleaned
+    dek = unwrap_tenant_dek(wrapped_dek_enc)
+    if dek is None:
+        raise ValueError("Invalid or undecryptable tenant wrapped DEK.")
+    iv = os.urandom(12)
+    ct_and_tag = AESGCM(dek).encrypt(iv, cleaned.encode("utf-8"), None)
+    ct, tag = ct_and_tag[:-16], ct_and_tag[-16:]
+    return (
+        f"{DEK_ENC_PREFIX}"
+        f"{base64.b64encode(iv).decode('ascii')}:"
+        f"{base64.b64encode(tag).decode('ascii')}:"
+        f"{base64.b64encode(ct).decode('ascii')}"
+    )
+
+
+def decrypt_with_tenant_dek(
+    ciphertext: str | None, wrapped_dek_enc: str | None
+) -> str | None:
+    """Decrypt `enc:dek:v1:...` ciphertext using tenant DEK (with legacy `enc:v1:` fallback)."""
+    if not ciphertext or not isinstance(ciphertext, str):
+        return None
+    if ciphertext.startswith(DSN_ENC_PREFIX):
+        return decrypt_dsn(ciphertext)
+    if not ciphertext.startswith(DEK_ENC_PREFIX):
+        return None
+    dek = unwrap_tenant_dek(wrapped_dek_enc)
+    if dek is None:
+        return None
+    parts = ciphertext[len(DEK_ENC_PREFIX) :].split(":")
+    if len(parts) != 3:
+        return None
+    try:
+        iv = base64.b64decode(parts[0])
+        tag = base64.b64decode(parts[1])
+        ct = base64.b64decode(parts[2])
+        return AESGCM(dek).decrypt(iv, ct + tag, None).decode("utf-8")
+    except Exception:
+        return None
+
+
+def is_external_postgres_host(hostname: str | None) -> bool:
+    """Return True if hostname refers to a non-local external PostgreSQL host."""
+    host = (hostname or "").strip().lower().rstrip(".")
+    if not host or host in LOCAL_PG_HOSTS or host.endswith(".local"):
+        return False
+    return True
+
+
+def enforce_external_postgres_tls(
+    async_url: str,
+    tls_mode: str = "require",
+) -> tuple[str, dict[str, Any]]:
+    """Enforce TLS (`ssl=require`) on external PostgreSQL hosts; reject plaintext/disabled TLS."""
+    parsed = urlparse(async_url.replace("postgresql+asyncpg://", "postgresql://", 1))
+    connect_args: dict[str, Any] = {"timeout": 5}
+    if not is_external_postgres_host(parsed.hostname):
+        return async_url, connect_args
+
+    query = parse_qs(parsed.query)
+    for param in ("sslmode", "ssl"):
+        for val in query.get(param, []):
+            if val.strip().lower() in DISALLOWED_EXTERNAL_TLS_VALUES:
+                raise ValueError(
+                    "External PostgreSQL hosts require TLS (ssl=require); insecure sslmode/ssl rejected."
+                )
+
+    requested_mode = (tls_mode or "require").strip().lower()
+    if requested_mode in DISALLOWED_EXTERNAL_TLS_VALUES:
+        raise ValueError(
+            "External PostgreSQL hosts require TLS (ssl=require); insecure tls_mode rejected."
+        )
+    connect_args["ssl"] = "verify-full" if requested_mode == "verify-full" else "require"
+    return async_url, connect_args
 
 
 def mask_dsn(raw_dsn: str | None) -> str:
@@ -414,12 +522,24 @@ async def provision_isolated_postgres_db(slug: str) -> dict[str, Any]:
     }
 
 
-async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) -> dict[str, Any]:
-    """Test connectivity + PostgreSQL/PostGIS capability without leaking credentials."""
+async def test_dsn_connectivity(
+    raw_dsn: str,
+    bootstrap_schema: bool = False,
+    tls_mode: str = "require",
+) -> dict[str, Any]:
+    """Test connectivity + PostgreSQL/PostGIS capability without leaking credentials.
+
+    Enforces TLS (`ssl=require`) on all external PostgreSQL hosts.
+    """
     started = time.perf_counter()
     masked = mask_dsn(raw_dsn)
     try:
         engine_name, async_url = normalize_async_dsn(raw_dsn)
+        connect_args: dict[str, Any] = {"timeout": 5}
+        tls_enforced = False
+        if engine_name == "postgresql":
+            async_url, connect_args = enforce_external_postgres_tls(async_url, tls_mode=tls_mode)
+            tls_enforced = "ssl" in connect_args
     except ValueError as exc:
         return {
             "ok": False,
@@ -429,6 +549,7 @@ async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) ->
             "target_masked": masked,
             "tables_verified": [],
             "postgis_available": False,
+            "tls_enforced": False,
             "message": str(exc),
         }
 
@@ -442,7 +563,7 @@ async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) ->
             async_url,
             echo=False,
             pool_pre_ping=True,
-            connect_args={"timeout": 5},
+            connect_args=connect_args,
         )
 
     try:
@@ -489,6 +610,7 @@ async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) ->
             "pg_version": pg_version,
             "postgis_available": bool(postgis_version),
             "postgis_version": postgis_version,
+            "tls_enforced": tls_enforced,
             "message": f"Connected to {engine_name} database ({len(tables)} tables verified{pg_note}).",
         }
     except Exception as exc:
@@ -501,10 +623,76 @@ async def test_dsn_connectivity(raw_dsn: str, bootstrap_schema: bool = False) ->
             "target_masked": masked,
             "tables_verified": [],
             "postgis_available": False,
+            "tls_enforced": tls_enforced,
             "message": f"Connectivity check failed: {type(exc).__name__}: {safe_err}",
         }
     finally:
         await test_engine.dispose()
+
+
+async def run_failover_readonly_drill(
+    raw_dsn: str,
+    tls_mode: str = "require",
+) -> dict[str, Any]:
+    """Execute a non-destructive read-only failover drill against a tenant DB or replica."""
+    started = time.perf_counter()
+    masked = mask_dsn(raw_dsn)
+    try:
+        engine_name, async_url = normalize_async_dsn(raw_dsn)
+        connect_args: dict[str, Any] = {"timeout": 5}
+        tls_enforced = False
+        if engine_name == "postgresql":
+            async_url, connect_args = enforce_external_postgres_tls(async_url, tls_mode=tls_mode)
+            tls_enforced = "ssl" in connect_args
+    except ValueError as exc:
+        return {
+            "ok": False,
+            "status": "FAILED",
+            "target_masked": masked,
+            "tls_enforced": False,
+            "read_only_verified": False,
+            "in_recovery": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "message": str(exc),
+        }
+
+    drill_engine = (
+        create_async_engine(async_url, echo=False)
+        if engine_name == "sqlite"
+        else create_async_engine(async_url, echo=False, pool_pre_ping=True, connect_args=connect_args)
+    )
+    try:
+        async with drill_engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+            in_recovery = False
+            if engine_name == "postgresql":
+                in_recovery = bool((await conn.execute(text("SELECT pg_is_in_recovery()"))).scalar())
+            return {
+                "ok": True,
+                "status": "PASSED",
+                "target_masked": masked,
+                "tls_enforced": tls_enforced,
+                "read_only_verified": True,
+                "in_recovery": in_recovery,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "checked_at": datetime.now(timezone.utc).isoformat(),
+                "message": "Read-only failover drill passed.",
+            }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "status": "FAILED",
+            "target_masked": masked,
+            "tls_enforced": tls_enforced,
+            "read_only_verified": False,
+            "in_recovery": False,
+            "latency_ms": int((time.perf_counter() - started) * 1000),
+            "checked_at": datetime.now(timezone.utc).isoformat(),
+            "message": f"Failover drill failed: {type(exc).__name__}: {mask_dsn(str(exc))[:200]}",
+        }
+    finally:
+        await drill_engine.dispose()
 
 
 test_dsn_connectivity.__test__ = False  # type: ignore[attr-defined]
@@ -534,7 +722,10 @@ class TenantDbRouter:
             db_path.parent.mkdir(parents=True, exist_ok=True)
             return f"sqlite+aiosqlite:///{db_path}"
         if config.isolation_mode == "EXTERNAL_CUSTOM_SERVER_DB" and config.encrypted_dsn:
-            plain = decrypt_dsn(config.encrypted_dsn)
+            plain = decrypt_with_tenant_dek(
+                config.encrypted_dsn,
+                getattr(config, "wrapped_dek_enc", None),
+            )
             if not plain:
                 return None
             _, async_url = normalize_async_dsn(plain)
@@ -566,13 +757,16 @@ class TenantDbRouter:
         if dsn.startswith("sqlite"):
             eng = create_async_engine(dsn, echo=False)
         else:
+            dsn, pg_connect_args = enforce_external_postgres_tls(
+                dsn, tls_mode=getattr(config, "tls_mode", "require") or "require"
+            )
             eng = create_async_engine(
                 dsn,
                 echo=False,
                 pool_size=5,
                 max_overflow=5,
                 pool_pre_ping=True,
-                connect_args={"timeout": 5},
+                connect_args=pg_connect_args,
             )
 
         if bootstrap:

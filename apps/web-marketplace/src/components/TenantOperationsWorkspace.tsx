@@ -47,6 +47,7 @@ import { useTrucker } from '../context/TruckerContext';
 import { EquipmentSelect } from './EquipmentSelect';
 import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
+import { PartyWorkspaceNav, type PartyWorkspaceTabId } from './PartyWorkspaceNav';
 import { ProcurementSupplyChainConsole } from './ProcurementSupplyChainConsole';
 import { TenantKybVerificationPanel } from './TenantKybVerificationPanel';
 import { TenantStandaloneShell } from './TenantStandaloneShell';
@@ -78,16 +79,7 @@ interface TenantOperationsWorkspaceProps {
   supportPhone?: string;
 }
 
-type WorkspaceTab =
-  | 'OVERVIEW'
-  | 'FLEET'
-  | 'USERS'
-  | 'OPERATIONS'
-  | 'TENDERS'
-  | 'PROCUREMENT'
-  | 'KYB'
-  | 'CHAT'
-  | 'BRANDING';
+type WorkspaceTab = PartyWorkspaceTabId;
 
 function normalizeInitialWorkspaceTab(raw?: string): WorkspaceTab {
   const key = (raw || '').trim().toUpperCase();
@@ -99,6 +91,7 @@ function normalizeInitialWorkspaceTab(raw?: string): WorkspaceTab {
   if (key === 'PROCUREMENT' || key === 'RFQ' || key === 'REQUISITIONS' || key === 'QUOTES_RFQ' || key === 'FULFILLMENT') {
     return 'PROCUREMENT';
   }
+  if (key === 'VAULT' || key === 'QUALIFICATION' || key === 'BILLING') return 'VAULT';
   if (key === 'USERS' || key === 'DRIVERS') return 'USERS';
   if (key === 'OPERATIONS' || key === 'SHIPMENTS' || key === 'REQUESTS') return 'OPERATIONS';
   if (key === 'KYB' || key === 'VERIFICATION' || key === 'LEGAL') return 'KYB';
@@ -763,67 +756,58 @@ export function TenantOperationsWorkspace({
             </div>
           </div>
 
-          {/* Unified Tenant Admin Panel Section Navigation (?section=...) */}
-          <div className="flex flex-wrap gap-2">
-            {(
-              [
-                { id: 'OVERVIEW', icon: LayoutDashboard, en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
-                { id: 'FLEET', icon: Truck, en: `Fleet (${trucks.length})`, ar: `الأسطول (${trucks.length})` },
-                { id: 'USERS', icon: Users, en: `Users & Drivers (${tenantUsers.length})`, ar: `المستخدمون والسائقون (${tenantUsers.length})` },
-                { id: 'OPERATIONS', icon: ClipboardList, en: `Operations & سند`, ar: `الطلبات والشحنات والسندات` },
-                {
-                  id: 'TENDERS',
-                  icon: Gavel,
-                  en: isCarrierIdentity
-                    ? `Tenders & Bids (${certifiedTrucksCount}/5)`
-                    : isCustomsIdentity
-                      ? 'Tender Shipments'
-                      : 'Tendering & Convoys',
-                  ar: isCarrierIdentity
-                    ? `المناقصات والعطاءات (${certifiedTrucksCount}/5)`
-                    : isCustomsIdentity
-                      ? 'شحنات المناقصات'
-                      : 'المناقصات والقوافل',
-                },
-                {
-                  id: 'PROCUREMENT',
-                  icon: Package,
-                  en: isCarrierIdentity
-                    ? 'RFQs & Transport Orders'
-                    : isCustomsIdentity
-                      ? 'Customs & 3PL RFQs'
-                      : 'Procurement (PR→PO→GRN)',
-                  ar: isCarrierIdentity
-                    ? 'طلبات العروض وأوامر النقل'
-                    : isCustomsIdentity
-                      ? 'عروض التخليص و3PL'
-                      : 'المشتريات وسلسلة الإمداد',
-                },
-                { id: 'KYB', icon: FileCheck2, en: 'KYB & Legal Docs', ar: 'التوثيق القانوني والتراخيص' },
-                { id: 'CHAT', icon: MessageSquare, en: 'Operational Chat', ar: 'التواصل التشغيلي' },
-                { id: 'BRANDING', icon: Settings, en: 'Organization & Branding', ar: 'المؤسسة والهوية' },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => selectTab(tab.id)}
-                  className={`px-3.5 py-2.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors border ${
-                    active
-                      ? 'text-slate-950 border-transparent'
-                      : 'theme-surface theme-muted hover:text-[var(--text-primary)]'
-                  }`}
-                  style={active ? { backgroundColor: primaryColor } : undefined}
-                >
-                  <Icon className="w-3.5 h-3.5 shrink-0" />
-                  <span>{t(tab.en, tab.ar)}</span>
-                </button>
-              );
-            })}
-          </div>
+          {/* Unified Party Workspace Navigation (Obsidian/Amber, RTL/LTR, Vault/Qualification & Billing Gate) */}
+          <PartyWorkspaceNav
+            locale={locale === 'ar' ? 'ar' : 'en'}
+            activeTab={activeTab}
+            onSelectTab={selectTab}
+            onOpenBillingGate={() => setShowUpgradeModal(true)}
+            kybApproved={isTenantKybApproved(tenant)}
+            certifiedTrucksCount={certifiedTrucksCount}
+            activeTrucksCount={activeTrucks.length}
+            maxActiveTrucks={truckQuota.maxActiveTrucks}
+            tierNameEn={truckQuota.tierNameEn}
+            tierNameAr={truckQuota.tierNameAr}
+            dbRouting={dbRouting}
+            isolatedDbName={isolatedDbName}
+            items={[
+              { id: 'OVERVIEW', en: 'Overview & KYB', ar: 'نظرة عامة والتوثيق' },
+              { id: 'FLEET', en: 'Fleet', ar: 'الأسطول', badge: String(trucks.length) },
+              { id: 'USERS', en: 'Users & Drivers', ar: 'المستخدمون والسائقون', badge: String(tenantUsers.length) },
+              { id: 'OPERATIONS', en: 'Operations & سند', ar: 'الطلبات والشحنات والسندات' },
+              {
+                id: 'TENDERS',
+                en: isCarrierIdentity
+                  ? 'Tenders & Bids'
+                  : isCustomsIdentity
+                    ? 'Tender Shipments'
+                    : 'Tendering & Convoys',
+                ar: isCarrierIdentity
+                  ? 'المناقصات والعطاءات'
+                  : isCustomsIdentity
+                    ? 'شحنات المناقصات'
+                    : 'المناقصات والقوافل',
+                badge: isCarrierIdentity ? `${certifiedTrucksCount}/5` : undefined,
+              },
+              {
+                id: 'PROCUREMENT',
+                en: isCarrierIdentity
+                  ? 'RFQs & Transport Orders'
+                  : isCustomsIdentity
+                    ? 'Customs & 3PL RFQs'
+                    : 'Procurement (PR→PO→GRN)',
+                ar: isCarrierIdentity
+                  ? 'طلبات العروض وأوامر النقل'
+                  : isCustomsIdentity
+                    ? 'عروض التخليص و3PL'
+                    : 'المشتريات وسلسلة الإمداد',
+              },
+              { id: 'VAULT', en: 'Vault & Qualification', ar: 'الخزنة والتأهيل والباقة' },
+              { id: 'KYB', en: 'KYB & Legal Docs', ar: 'التوثيق القانوني والتراخيص' },
+              { id: 'CHAT', en: 'Operational Chat', ar: 'التواصل التشغيلي' },
+              { id: 'BRANDING', en: 'Organization & Branding', ar: 'المؤسسة والهوية' },
+            ]}
+          />
         </section>
 
         {/* ===================================================================== */}
@@ -1699,6 +1683,98 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {/* TAB 4: LEGAL & OFFICIAL KYB VERIFICATION */}
         {/* ===================================================================== */}
+        {activeTab === 'VAULT' && (
+          <section className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            {/* Sovereign DB Vault & KMS Envelope */}
+            <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/90 p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-amber-400" />
+                  {t('Sovereign DB Vault & TLS', 'خزنة قاعدة البيانات السيادية وTLS')}
+                </h3>
+                <span className="rounded-lg border border-emerald-500/35 bg-emerald-950/50 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  TLS: REQUIRE
+                </span>
+              </div>
+              <div className="space-y-1.5 text-xs text-slate-300">
+                <div>
+                  <span className="text-slate-400">{t('Isolation Mode:', 'وضع العزل:')} </span>
+                  <span className="font-mono font-bold text-amber-200">
+                    {dbRouting?.isolation_mode || 'ISOLATED_LOCAL_DB'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400">{t('Database:', 'قاعدة البيانات:')} </span>
+                  <span className="font-mono font-bold text-slate-100">
+                    {isolatedDbName || dbRouting?.isolated_db_path || `trucker_tenant_${tenant.slug}`}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400">{t('Envelope Key:', 'مفتاح التشفير:')} </span>
+                  <span className="font-mono text-emerald-300">enc:dek:v1 (AES-256-GCM)</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Tenant Qualification & UNGM Readiness */}
+            <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/90 p-5 space-y-3">
+              <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-amber-400" />
+                {t('Tenant Qualification & UNGM', 'التأهيل القانوني وجاهزية المناقصات')}
+              </h3>
+              <p className="text-xs text-slate-300 leading-relaxed">
+                {isTenantKybApproved(tenant)
+                  ? t(
+                      `KYB Approved · ${certifiedTrucksCount}/5 certified trucks ready for sealed UN/NGO tendering and Maker-Checker awards.`,
+                      `التوثيق القانوني معتمد · ${certifiedTrucksCount}/5 شاحنات معتمدة جاهزة للمناقصات المختومة وموافقات صانع-مدقق.`
+                    )
+                  : t(
+                      'Complete KYB dossier submission to unlock sealed UN/NGO tenders and sovereign customs clearance.',
+                      'أكمل ملف التوثيق القانوني (KYB) لتفعيل المناقصات المختومة والتخليص الجمركي السيادي.'
+                    )}
+              </p>
+              <button
+                type="button"
+                onClick={() => selectTab('KYB')}
+                className="w-full rounded-xl border border-amber-500/40 bg-slate-900 px-3 py-2 text-xs font-extrabold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+              >
+                {t('Open KYB Qualification Dossier', 'فتح ملف التأهيل القانوني (KYB)')}
+              </button>
+            </div>
+
+            {/* Billing Gate & Fleet Plan Quota */}
+            <div className="theme-card rounded-2xl border border-amber-500/35 bg-slate-950/90 p-5 space-y-3">
+              <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                {t('Billing Gate & Plan Quota', 'بوابة الفوترة وسقف الباقة')}
+              </h3>
+              <div className="text-xs text-slate-300 space-y-1">
+                <div>
+                  <span className="text-slate-400">{t('Active Plan:', 'الباقة الحالية:')} </span>
+                  <span className="font-bold text-amber-200">
+                    {t(truckQuota.tierNameEn, truckQuota.tierNameAr)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400">{t('Active Fleet Quota:', 'سقف الأسطول النشط:')} </span>
+                  <span className="font-mono font-bold text-slate-100">
+                    {truckQuota.maxActiveTrucks === -1
+                      ? `${activeTrucks.length} / ∞`
+                      : `${activeTrucks.length} / ${truckQuota.maxActiveTrucks}`}
+                  </span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUpgradeModal(true)}
+                className="w-full rounded-xl bg-amber-500 px-3 py-2 text-xs font-black text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                {t('Manage Plan & Billing Gate', 'إدارة الباقة وبوابة الترقية')}
+              </button>
+            </div>
+          </section>
+        )}
+
         {activeTab === 'KYB' && (
           <TenantKybVerificationPanel
             tenant={tenant}

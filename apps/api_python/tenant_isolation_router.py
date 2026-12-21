@@ -14,10 +14,12 @@ from apps.api_python.admin_rbac_router import AdminActor, require_super_admin
 from apps.api_python.models import Tenant, TenantDbConfig, get_async_session
 from apps.api_python.tenant_db import (
     bootstrap_tenant_engine_schema,
+    generate_tenant_dek_envelope,
     get_isolated_tenant_sqlite_path,
     mask_dsn,
     provision_isolated_postgres_db,
     resolve_tenant_context_from_request,
+    run_failover_readonly_drill,
     sanitize_tenant_slug,
     tenant_db_router,
     test_dsn_connectivity,
@@ -29,6 +31,7 @@ router = APIRouter(prefix="/api/v2/tenants", tags=["Multi-Tenant DB Isolation"])
 class DbConnectivityTestRequest(BaseModel):
     dsn: str = Field(..., min_length=6, max_length=1024)
     bootstrap_schema: bool = False
+    tls_mode: str = Field(default="require", max_length=24)
 
 
 class BootstrapTenantDbRequest(BaseModel):
@@ -99,6 +102,16 @@ async def resolve_tenant_endpoint(
                 "last_health_checked_at": cfg.last_health_checked_at,
                 "last_health_latency_ms": cfg.last_health_latency_ms,
                 "last_health_message": cfg.last_health_message,
+                "tls_mode": cfg.tls_mode,
+                "kms_key_ref": cfg.kms_key_ref,
+                "failover_state": cfg.failover_state,
+                "last_failover_drill_at": cfg.last_failover_drill_at.isoformat()
+                if cfg.last_failover_drill_at
+                else None,
+                "last_failover_drill_status": cfg.last_failover_drill_status,
+                "domain_verified_at": cfg.domain_verified_at.isoformat()
+                if cfg.domain_verified_at
+                else None,
             }
             if cfg
             else {
@@ -117,8 +130,48 @@ async def db_connectivity_test_endpoint(
     body: DbConnectivityTestRequest,
     _actor: AdminActor = Depends(require_super_admin),
 ) -> dict[str, Any]:
-    """Validate and probe a SQLite or PostgreSQL external custom server DSN with credential redaction."""
-    return await test_dsn_connectivity(body.dsn, bootstrap_schema=body.bootstrap_schema)
+    """Validate and probe a SQLite or PostgreSQL external custom server DSN with TLS enforcement & redaction."""
+    return await test_dsn_connectivity(
+        body.dsn,
+        bootstrap_schema=body.bootstrap_schema,
+        tls_mode=body.tls_mode,
+    )
+
+
+@router.post("/{slug}/failover-drill")
+async def failover_drill_endpoint(
+    slug: str,
+    _actor: AdminActor = Depends(require_super_admin),
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Run a read-only failover drill on the tenant's replica or isolated DB and persist drill status."""
+    from datetime import datetime, timezone
+
+    safe_slug = sanitize_tenant_slug(slug)
+    if not safe_slug:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tenant slug.")
+    cfg = await session.scalar(
+        select(TenantDbConfig).where(func.lower(TenantDbConfig.tenant_slug) == safe_slug)
+    )
+    if cfg is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tenant DB config not found.")
+
+    dsn = tenant_db_router.resolve_dsn_for_config(cfg)
+    if not dsn:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Tenant has no isolated or external DSN configured for failover drill.",
+        )
+
+    result = await run_failover_readonly_drill(dsn, tls_mode=cfg.tls_mode or "require")
+    cfg.last_failover_drill_at = datetime.now(timezone.utc)
+    cfg.last_failover_drill_status = result["status"]
+    if not cfg.kms_key_ref or not cfg.wrapped_dek_enc:
+        key_ref, wrapped = generate_tenant_dek_envelope(safe_slug)
+        cfg.kms_key_ref = key_ref
+        cfg.wrapped_dek_enc = wrapped
+    await session.commit()
+    return {"tenant_slug": safe_slug, "failover_state": cfg.failover_state, **result}
 
 
 @router.post("/{slug}/bootstrap-db")

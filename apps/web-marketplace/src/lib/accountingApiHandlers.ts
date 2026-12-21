@@ -518,10 +518,14 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub === 'policies/approval' ||
     sub === 'audit-logs' ||
     sub === 'journals/pending-approval' ||
+    sub === 'maker-checker/proposals' ||
     /^journals\/[0-9a-f-]{36}$/i.test(sub)
   ) {
     if (
-      (sub === 'audit-logs' || sub === 'journals/pending-approval' || sub.startsWith('outbox/')) &&
+      (sub === 'audit-logs' ||
+        sub === 'journals/pending-approval' ||
+        sub === 'maker-checker/proposals' ||
+        sub.startsWith('outbox/')) &&
       !hasAccountingPostRole(user.role)
     ) {
       return NextResponse.json(
@@ -778,6 +782,8 @@ export async function handleAccountingPost(
     sub === 'recurring-schedules/run-due' ||
     sub === 'payment-gateways' ||
     sub === 'payment-gateways/dispatches' ||
+    sub === 'maker-checker/proposals' ||
+    /^maker-checker\/proposals\/[0-9a-f-]{36}\/decide$/i.test(sub) ||
     /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
     /^journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(sub)
   ) {
@@ -802,6 +808,7 @@ export async function handleAccountingPost(
       sub === 'payment-gateways' ||
       sub === 'payment-gateways/dispatches' ||
       sub === 'recurring-schedules/run-due' ||
+      /^maker-checker\/proposals\/[0-9a-f-]{36}\/decide$/i.test(sub) ||
       /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
       /^journals\/[0-9a-f-]{36}\/(approve|reject|reverse)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {

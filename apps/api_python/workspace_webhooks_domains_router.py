@@ -27,7 +27,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from sqlalchemy import select, text
 
 from apps.api_python.auth_profile_router import _resolve_session_user_id, _sf
-from apps.api_python.models import Tenant, User, UserRole
+from apps.api_python.models import Tenant, TenantDbConfig, User, UserRole
 
 router = APIRouter(prefix="/api/v2/workspaces/{slug}", tags=["workspace-webhooks-domains"])
 
@@ -573,6 +573,33 @@ async def list_domains(slug: str, request: Request, authorization: str | None = 
         await eng.dispose()
 
 
+async def _sync_domain_to_tenant_db_config(
+    sess: Any,
+    ws_slug: str,
+    *,
+    custom_domain: str | None,
+    verification_token: str | None = None,
+    verified_at: datetime | None = None,
+) -> None:
+    """Keep tenant_db_configs.custom_domain & verification metadata synchronized as single source of truth."""
+    cfg = (
+        await sess.execute(
+            select(TenantDbConfig).where(TenantDbConfig.tenant_slug == ws_slug)
+        )
+    ).scalar_one_or_none()
+    if cfg is None:
+        return
+    cfg.custom_domain = custom_domain
+    if verification_token is not None:
+        cfg.domain_verification_token = verification_token
+    if custom_domain is None:
+        cfg.domain_verification_token = None
+        cfg.domain_verified_at = None
+    elif verified_at is not None:
+        cfg.domain_verified_at = verified_at
+    await sess.commit()
+
+
 @router.post("/domains", status_code=201)
 async def link_domain(slug: str, request: Request, authorization: str | None = Header(default=None)):
     eng, sf = _sf()
@@ -593,6 +620,7 @@ async def link_domain(slug: str, request: Request, authorization: str | None = H
                 {"id": did, "s": ws_slug, "d": dom, "t": tok, "now": now},
             )
             await sess.commit()
+            await _sync_domain_to_tenant_db_config(sess, ws_slug, custom_domain=dom, verification_token=tok)
             await _record_audit(sess, ws_slug, actor_email, actor_role, "domain.linked", "custom_domain", dom, {"domain": dom}, request)
             row = (await sess.execute(text("SELECT * FROM workspace_custom_domains WHERE id = :id"), {"id": did})).mappings().first()
             return {"ok": True, "domain": _serialize_domain(dict(row))}
@@ -638,6 +666,14 @@ async def verify_domain(slug: str, domain_id: str, request: Request, authorizati
                 {"st": next_st, "ssl": next_ssl, "now": now, "v_at": now if verified else row.get("verified_at"), "err": "" if verified else note, "id": domain_id, "s": ws_slug},
             )
             await sess.commit()
+            if verified:
+                await _sync_domain_to_tenant_db_config(
+                    sess,
+                    ws_slug,
+                    custom_domain=dom,
+                    verification_token=tok,
+                    verified_at=datetime.now(UTC),
+                )
             await _record_audit(sess, ws_slug, actor_email, actor_role, "domain.verified", "custom_domain", dom, {"status": next_st}, request)
             updated = (await sess.execute(text("SELECT * FROM workspace_custom_domains WHERE id = :id"), {"id": domain_id})).mappings().first()
             return {"ok": True, "verified": verified, "note": note, "domain": _serialize_domain(dict(updated))}
@@ -660,6 +696,7 @@ async def unlink_domain(slug: str, domain_id: str, request: Request, authorizati
                 raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Cannot unlink primary platform domain ({dom}).")
             await sess.execute(text("DELETE FROM workspace_custom_domains WHERE id = :id AND workspace_slug = :s"), {"id": domain_id, "s": ws_slug})
             await sess.commit()
+            await _sync_domain_to_tenant_db_config(sess, ws_slug, custom_domain=None)
             await _record_audit(sess, ws_slug, actor_email, actor_role, "domain.unlinked", "custom_domain", dom, {"domain": dom}, request)
             return {"ok": True, "unlinkedId": domain_id, "unlinkedDomain": dom}
     finally:
