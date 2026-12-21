@@ -2111,6 +2111,187 @@ class AssetEvent(Base):
 
 
 # ==============================================================================
+# 6a-5. Phase 5 Accounting: Multi-Company Consolidation (IAS 21 CTA) & Outbox/DLQ
+# ==============================================================================
+
+
+class ConsolidationGroup(Base, TimestampMixin):
+    """Multi-company holding/group consolidation scope."""
+
+    __tablename__ = "consolidation_groups"
+    __table_args__ = (UniqueConstraint("code", name="uq_consolidation_groups_code"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    code: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    reporting_currency: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class ConsolidationGroupEntity(Base, TimestampMixin):
+    """Subsidiary/parent membership within a consolidation group with functional currency & ownership %."""
+
+    __tablename__ = "consolidation_group_entities"
+    __table_args__ = (
+        CheckConstraint("ownership_pct_bps >= 1 AND ownership_pct_bps <= 10000", name="ck_cge_ownership_bps"),
+        UniqueConstraint("group_id", "tenant_id", name="uq_cge_group_tenant"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("consolidation_groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    entity_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    functional_currency: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    ownership_pct_bps: Mapped[int] = mapped_column(Integer, default=10000, nullable=False)
+    consolidation_method: Mapped[str] = mapped_column(String(16), default="FULL", nullable=False)
+    is_parent: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class GroupCoaMapping(Base, TimestampMixin):
+    """Maps subsidiary/local GL account codes to standardized Group COA codes."""
+
+    __tablename__ = "group_coa_mappings"
+    __table_args__ = (
+        UniqueConstraint("group_id", "local_account_code", name="uq_group_coa_local_code"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("consolidation_groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    local_account_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    group_account_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    group_account_name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    group_account_name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    eliminate_on_consolidation: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
+class IntercompanyTransaction(Base, TimestampMixin):
+    """Intercompany billing & matching record between two entities in a consolidation group."""
+
+    __tablename__ = "intercompany_transactions"
+    __table_args__ = (
+        CheckConstraint("amount_cents > 0", name="ck_ic_tx_amount_pos"),
+        CheckConstraint("seller_tenant_id <> buyer_tenant_id", name="ck_ic_tx_distinct_entities"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("consolidation_groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    reference_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    seller_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    buyer_tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    tx_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    buyer_recorded_cents: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(24), default="OPEN", nullable=False, index=True)
+    seller_journal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    buyer_journal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    elimination_journal_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    description: Mapped[str] = mapped_column(String(240), default="", nullable=False)
+
+
+class ConsolidationRun(Base):
+    """Snapshot of a period consolidation run including eliminations & IAS 21 CTA."""
+
+    __tablename__ = "consolidation_runs"
+    __table_args__ = (
+        UniqueConstraint("group_id", "period_name", name="uq_consolidation_run_group_period"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    group_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("consolidation_groups.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    period_name: Mapped[str] = mapped_column(String(24), nullable=False)
+    as_of_date: Mapped[date] = mapped_column(Date, nullable=False)
+    reporting_currency: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    total_assets_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_liabilities_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_equity_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    cta_total_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    eliminations_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_balanced: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    consolidated_tb_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, nullable=False)
+    eliminations_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, nullable=False)
+    executed_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+class AccountingOutboxEvent(Base, TimestampMixin):
+    """Transactional outbox event driving idempotent GL postings with exponential retry & DLQ."""
+
+    __tablename__ = "accounting_outbox_events"
+    __table_args__ = (
+        CheckConstraint("retry_count >= 0 AND max_retries >= 1", name="ck_outbox_retry_bounds"),
+        Index("ix_outbox_status_next_retry", "status", "next_retry_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(48), nullable=False, index=True)
+    aggregate_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    aggregate_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING", nullable=False, index=True)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    max_retries: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    next_retry_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class AccountingOutboxDelivery(Base):
+    """Per-attempt execution trace for transactional outbox consumers."""
+
+    __tablename__ = "accounting_outbox_deliveries"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    event_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("accounting_outbox_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    attempted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
+# ==============================================================================
 # 6b. End-to-End Supply Chain & Procurement (PR -> RFQ/Bid -> PO/LTA -> GRN)
 # ==============================================================================
 
@@ -2412,32 +2593,40 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("1010", "Escrow Trust Cash Account", "حساب أمانة الضمان المالي", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1100", "Accounts Receivable — Shippers", "ذمم مدينة - الشاحنون", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1150", "Carrier Fuel Advances Receivable (40% Cap)", "سلف وقود الناقلين المدينة (سقف 40%)", AccountCategory.ASSET, NormalBalance.DEBIT),
+    ("1160", "Intercompany Due From Affiliates", "ذمم مدينة بين الشركات الشقيقة", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1190", "Allowance for Expected Credit Losses (ECL)", "مخصص خسائر الائتمان المتوقعة", AccountCategory.ASSET, NormalBalance.CREDIT),
     ("1500", "Fleet Trucks & Trailers (PPE)", "أسطول الشاحنات والمقطورات (أصول ثابتة)", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1510", "Warehouses, Yards & Equipment (PPE)", "المستودعات والساحات والمعدات (أصول ثابتة)", AccountCategory.ASSET, NormalBalance.DEBIT),
     ("1590", "Accumulated Depreciation — PPE", "مجمع الإهلاك - الأصول الثابتة", AccountCategory.ASSET, NormalBalance.CREDIT),
     ("1595", "Accumulated Impairment Loss — PPE", "مجمع خسائر انخفاض القيمة - الأصول الثابتة", AccountCategory.ASSET, NormalBalance.CREDIT),
     ("2000", "Accounts Payable — Carriers & Drivers", "ذمم دائنة - الناقلون والسائقون", AccountCategory.LIABILITY, NormalBalance.CREDIT),
+    ("2050", "Intercompany Due To Affiliates", "ذمم دائنة بين الشركات الشقيقة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2100", "Shipper Escrow Deposit Liability", "التزام ودائع ضمان الشاحنين", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2150", "Escrow Hold & Dispute Reserve Liability", "احتياطي تجميد الضمان ومراجعة النزاعات", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2200", "VAT & Customs Clearing Payable", "ضريبة القيمة المضافة والتخليص الجمركي", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2210", "Withholding Tax (WHT) Payable", "ضريبة الاستقطاع المستحقة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
+    ("2220", "Accrued Driver Payroll & EOSB Indemnity (IAS 19)", "رواتب السائقين ومكافأة نهاية الخدمة المستحقة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("2300", "Deferred Subscription Revenue", "إيرادات الاشتراكات المؤجلة", AccountCategory.LIABILITY, NormalBalance.CREDIT),
     ("3000", "Owner Equity & Retained Earnings", "حقوق الملكية والأرباح المبقاة", AccountCategory.EQUITY, NormalBalance.CREDIT),
+    ("3100", "Cumulative Translation Adjustment — OCI (IAS 21 CTA)", "احتياطي فروقات ترجمة العملات (IAS 21 CTA)", AccountCategory.EQUITY, NormalBalance.CREDIT),
     ("4010", "Managed Brokerage Gross Revenue", "إيرادات الوساطة المدارة الإجمالية", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4020", "Marketplace Freight Commission Revenue", "إيرادات عمولة سوق الشحن", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4025", "Direct Truck Rental Platform Revenue", "إيرادات منصة تأجير الشاحنات المباشر", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4030", "QuickPay Instant Settlement Fee Revenue (2.5%)", "إيرادات رسوم السداد السريع 2.5%", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4035", "WMS Storage & Fulfillment Revenue", "إيرادات التخزين وإدارة المستودعات", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4040", "SaaS & White-Label Subscription Revenue", "إيرادات اشتراكات المنصة والعلامة البيضاء", AccountCategory.REVENUE, NormalBalance.CREDIT),
+    ("4090", "Intercompany Freight & Fleet Revenue", "إيرادات الشحن والأسطول بين الشركات الشقيقة", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4100", "Realized & Unrealized FX Gain", "أرباح فروقات العملة المحققة وغير المحققة", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("4110", "Gain on Disposal of Fixed Assets", "أرباح استبعاد الأصول الثابتة", AccountCategory.REVENUE, NormalBalance.CREDIT),
     ("5010", "Carrier Linehaul Settlement Cost", "تكلفة تسوية النقل للناقلين", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("5020", "Customs Duties, Port & Brokerage Clearance Cost", "تكلفة الرسوم الجمركية والموانئ والتخليص", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("5090", "Intercompany Freight & Fleet Cost", "تكلفة الشحن والأسطول بين الشركات الشقيقة", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("5100", "FX Conversion & Treasury Spread Expense", "مصروفات فروقات العملة والتحويل", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6100", "Payment Gateway & Operations Expense", "مصروفات بوابات الدفع والعمليات", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6200", "Depreciation Expense — Fleet & Facilities", "مصروف الإهلاك - الأسطول والمنشآت", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6210", "Asset Impairment Loss Expense (IAS 36)", "مصروف انخفاض قيمة الأصول (IAS 36)", AccountCategory.EXPENSE, NormalBalance.DEBIT),
     ("6220", "Loss on Disposal of Fixed Assets", "خسائر استبعاد الأصول الثابتة", AccountCategory.EXPENSE, NormalBalance.DEBIT),
+    ("6300", "Fleet Salaries, Driver Wages & EOSB Expense", "رواتب الأسطول وأجور السائقين ونهاية الخدمة", AccountCategory.EXPENSE, NormalBalance.DEBIT),
 ]
 
 DEFAULT_FIXED_ASSET_CATEGORIES_SEED: list[tuple[str, str, str, str, str, str, str, int, int]] = [

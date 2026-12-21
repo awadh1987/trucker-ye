@@ -1512,7 +1512,9 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route === 'accounting/budgets' ||
     route.startsWith('accounting/budgets/') ||
     route === 'accounting/assets' ||
-    route.startsWith('accounting/assets/')
+    route.startsWith('accounting/assets/') ||
+    route.startsWith('accounting/consolidation/') ||
+    route.startsWith('accounting/outbox/')
   ) {
     return handleAccountingGet(req, path);
   }
@@ -2351,7 +2353,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
     route === 'accounting/budgets' ||
     route.startsWith('accounting/budgets/') ||
     route === 'accounting/assets' ||
-    route.startsWith('accounting/assets/')
+    route.startsWith('accounting/assets/') ||
+    route.startsWith('accounting/consolidation/') ||
+    route.startsWith('accounting/outbox/')
   ) {
     return withIdempotency(handleAccountingPost(req, path, body));
   }

@@ -681,32 +681,40 @@ CANONICAL_GAAP_CHART: list[dict[str, str]] = [
     {"code": "1010", "category": "ASSET", "name_en": "Escrow Trust Cash Account", "name_ar": "حساب أمانة الضمان المالي"},
     {"code": "1100", "category": "ASSET", "name_en": "Accounts Receivable — Shippers", "name_ar": "ذمم مدينة - الشاحنون"},
     {"code": "1150", "category": "ASSET", "name_en": "Carrier Fuel Advances Receivable (40% Cap)", "name_ar": "سلف وقود الناقلين المدينة (سقف 40%)"},
+    {"code": "1160", "category": "ASSET", "name_en": "Intercompany Due From Affiliates", "name_ar": "ذمم مدينة بين الشركات الشقيقة"},
     {"code": "1190", "category": "ASSET", "name_en": "Allowance for Expected Credit Losses (ECL)", "name_ar": "مخصص خسائر الائتمان المتوقعة"},
     {"code": "1500", "category": "ASSET", "name_en": "Fleet Trucks & Trailers (PPE)", "name_ar": "أسطول الشاحنات والمقطورات (أصول ثابتة)"},
     {"code": "1510", "category": "ASSET", "name_en": "Warehouses, Yards & Equipment (PPE)", "name_ar": "المستودعات والساحات والمعدات (أصول ثابتة)"},
     {"code": "1590", "category": "ASSET", "name_en": "Accumulated Depreciation — PPE", "name_ar": "مجمع الإهلاك - الأصول الثابتة"},
     {"code": "1595", "category": "ASSET", "name_en": "Accumulated Impairment Loss — PPE", "name_ar": "مجمع خسائر انخفاض القيمة - الأصول الثابتة"},
     {"code": "2000", "category": "LIABILITY", "name_en": "Accounts Payable — Carriers & Drivers", "name_ar": "ذمم دائنة - الناقلون والسائقون"},
+    {"code": "2050", "category": "LIABILITY", "name_en": "Intercompany Due To Affiliates", "name_ar": "ذمم دائنة بين الشركات الشقيقة"},
     {"code": "2100", "category": "LIABILITY", "name_en": "Shipper Escrow Deposit Liability", "name_ar": "التزام ودائع ضمان الشاحنين"},
     {"code": "2150", "category": "LIABILITY", "name_en": "Escrow Hold & Dispute Reserve Liability", "name_ar": "احتياطي تجميد الضمان ومراجعة النزاعات"},
     {"code": "2200", "category": "LIABILITY", "name_en": "VAT & Customs Clearing Payable", "name_ar": "ضريبة القيمة المضافة والتخليص الجمركي"},
     {"code": "2210", "category": "LIABILITY", "name_en": "Withholding Tax (WHT) Payable", "name_ar": "ضريبة الاستقطاع المستحقة"},
+    {"code": "2220", "category": "LIABILITY", "name_en": "Accrued Driver Payroll & EOSB Indemnity (IAS 19)", "name_ar": "رواتب السائقين ومكافأة نهاية الخدمة المستحقة"},
     {"code": "2300", "category": "LIABILITY", "name_en": "Deferred Subscription Revenue", "name_ar": "إيرادات الاشتراكات المؤجلة"},
     {"code": "3000", "category": "EQUITY", "name_en": "Owner Equity & Retained Earnings", "name_ar": "حقوق الملكية والأرباح المبقاة"},
+    {"code": "3100", "category": "EQUITY", "name_en": "Cumulative Translation Adjustment — OCI (IAS 21 CTA)", "name_ar": "احتياطي فروقات ترجمة العملات (IAS 21 CTA)"},
     {"code": "4010", "category": "REVENUE", "name_en": "Managed Brokerage Gross Revenue", "name_ar": "إيرادات الوساطة المدارة الإجمالية"},
     {"code": "4020", "category": "REVENUE", "name_en": "Marketplace Freight Commission Revenue", "name_ar": "إيرادات عمولة سوق الشحن"},
     {"code": "4025", "category": "REVENUE", "name_en": "Direct Truck Rental Platform Revenue", "name_ar": "إيرادات منصة تأجير الشاحنات المباشر"},
     {"code": "4030", "category": "REVENUE", "name_en": "QuickPay Instant Settlement Fee Revenue (2.5%)", "name_ar": "إيرادات رسوم السداد السريع 2.5%"},
     {"code": "4035", "category": "REVENUE", "name_en": "WMS Storage & Fulfillment Revenue", "name_ar": "إيرادات التخزين وإدارة المستودعات"},
     {"code": "4040", "category": "REVENUE", "name_en": "SaaS & White-Label Subscription Revenue", "name_ar": "إيرادات اشتراكات المنصة والعلامة البيضاء"},
+    {"code": "4090", "category": "REVENUE", "name_en": "Intercompany Freight & Fleet Revenue", "name_ar": "إيرادات الشحن والأسطول بين الشركات الشقيقة"},
     {"code": "4100", "category": "REVENUE", "name_en": "Realized & Unrealized FX Gain", "name_ar": "أرباح فروقات العملة المحققة وغير المحققة"},
     {"code": "4110", "category": "REVENUE", "name_en": "Gain on Disposal of Fixed Assets", "name_ar": "أرباح استبعاد الأصول الثابتة"},
     {"code": "5010", "category": "EXPENSE", "name_en": "Carrier Linehaul Settlement Cost", "name_ar": "تكلفة تسوية النقل للناقلين"},
+    {"code": "5020", "category": "EXPENSE", "name_en": "Customs Duties, Port & Brokerage Clearance Cost", "name_ar": "تكلفة الرسوم الجمركية والموانئ والتخليص"},
+    {"code": "5090", "category": "EXPENSE", "name_en": "Intercompany Freight & Fleet Cost", "name_ar": "تكلفة الشحن والأسطول بين الشركات الشقيقة"},
     {"code": "5100", "category": "EXPENSE", "name_en": "FX Conversion & Treasury Spread Expense", "name_ar": "مصروفات فروقات العملة والتحويل"},
     {"code": "6100", "category": "EXPENSE", "name_en": "Payment Gateway & Operations Expense", "name_ar": "مصروفات بوابات الدفع والعمليات"},
     {"code": "6200", "category": "EXPENSE", "name_en": "Depreciation Expense — Fleet & Facilities", "name_ar": "مصروف الإهلاك - الأسطول والمنشآت"},
     {"code": "6210", "category": "EXPENSE", "name_en": "Asset Impairment Loss Expense (IAS 36)", "name_ar": "مصروف انخفاض قيمة الأصول (IAS 36)"},
     {"code": "6220", "category": "EXPENSE", "name_en": "Loss on Disposal of Fixed Assets", "name_ar": "خسائر استبعاد الأصول الثابتة"},
+    {"code": "6300", "category": "EXPENSE", "name_en": "Fleet Salaries, Driver Wages & EOSB Expense", "name_ar": "رواتب الأسطول وأجور السائقين ونهاية الخدمة"},
 ]
 
 
@@ -961,6 +969,8 @@ app.include_router(workspace_webhooks_domains_router)
 from apps.api_python.accounting_phase2_router import router as accounting_phase2_router
 from apps.api_python.accounting_phase3_router import router as accounting_phase3_router
 from apps.api_python.accounting_phase4_router import router as accounting_phase4_router
+from apps.api_python.accounting_phase5_router import router as accounting_phase5_router
 app.include_router(accounting_phase2_router)
 app.include_router(accounting_phase3_router)
 app.include_router(accounting_phase4_router)
+app.include_router(accounting_phase5_router)

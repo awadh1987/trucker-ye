@@ -18,32 +18,40 @@ export const CANONICAL_CHART_OF_ACCOUNTS: CanonicalGlAccount[] = [
   { code: '1010', category: 'ASSET', nameEn: 'Escrow Trust Cash Account', nameAr: 'حساب أمانة الضمان المالي' },
   { code: '1100', category: 'ASSET', nameEn: 'Accounts Receivable — Shippers', nameAr: 'ذمم مدينة - الشاحنون' },
   { code: '1150', category: 'ASSET', nameEn: 'Carrier Fuel Advances Receivable (40% Cap)', nameAr: 'سلف وقود الناقلين المدينة (سقف 40%)' },
+  { code: '1160', category: 'ASSET', nameEn: 'Intercompany Due From Affiliates', nameAr: 'ذمم مدينة بين الشركات الشقيقة' },
   { code: '1190', category: 'ASSET', nameEn: 'Allowance for Expected Credit Losses (ECL)', nameAr: 'مخصص خسائر الائتمان المتوقعة' },
   { code: '1500', category: 'ASSET', nameEn: 'Fleet Trucks & Trailers (PPE)', nameAr: 'أسطول الشاحنات والمقطورات (أصول ثابتة)' },
   { code: '1510', category: 'ASSET', nameEn: 'Warehouses, Yards & Equipment (PPE)', nameAr: 'المستودعات والساحات والمعدات (أصول ثابتة)' },
   { code: '1590', category: 'ASSET', nameEn: 'Accumulated Depreciation — PPE', nameAr: 'مجمع الإهلاك - الأصول الثابتة' },
   { code: '1595', category: 'ASSET', nameEn: 'Accumulated Impairment Loss — PPE', nameAr: 'مجمع خسائر انخفاض القيمة - الأصول الثابتة' },
   { code: '2000', category: 'LIABILITY', nameEn: 'Accounts Payable — Carriers & Drivers', nameAr: 'ذمم دائنة - الناقلون والسائقون' },
+  { code: '2050', category: 'LIABILITY', nameEn: 'Intercompany Due To Affiliates', nameAr: 'ذمم دائنة بين الشركات الشقيقة' },
   { code: '2100', category: 'LIABILITY', nameEn: 'Shipper Escrow Deposit Liability', nameAr: 'التزام ودائع ضمان الشاحنين' },
   { code: '2150', category: 'LIABILITY', nameEn: 'Escrow Hold & Dispute Reserve Liability', nameAr: 'احتياطي تجميد الضمان ومراجعة النزاعات' },
   { code: '2200', category: 'LIABILITY', nameEn: 'VAT & Customs Clearing Payable', nameAr: 'ضريبة القيمة المضافة والتخليص الجمركي' },
   { code: '2210', category: 'LIABILITY', nameEn: 'Withholding Tax (WHT) Payable', nameAr: 'ضريبة الاستقطاع المستحقة' },
+  { code: '2220', category: 'LIABILITY', nameEn: 'Accrued Driver Payroll & EOSB Indemnity (IAS 19)', nameAr: 'رواتب السائقين ومكافأة نهاية الخدمة المستحقة' },
   { code: '2300', category: 'LIABILITY', nameEn: 'Deferred Subscription Revenue', nameAr: 'إيرادات الاشتراكات المؤجلة' },
   { code: '3000', category: 'EQUITY', nameEn: 'Owner Equity & Retained Earnings', nameAr: 'حقوق الملكية والأرباح المبقاة' },
+  { code: '3100', category: 'EQUITY', nameEn: 'Cumulative Translation Adjustment — OCI (IAS 21 CTA)', nameAr: 'احتياطي فروقات ترجمة العملات (IAS 21 CTA)' },
   { code: '4010', category: 'REVENUE', nameEn: 'Managed Brokerage Gross Revenue', nameAr: 'إيرادات الوساطة المدارة الإجمالية' },
   { code: '4020', category: 'REVENUE', nameEn: 'Marketplace Freight Commission Revenue', nameAr: 'إيرادات عمولة سوق الشحن' },
   { code: '4025', category: 'REVENUE', nameEn: 'Direct Truck Rental Platform Revenue', nameAr: 'إيرادات منصة تأجير الشاحنات المباشر' },
   { code: '4030', category: 'REVENUE', nameEn: 'QuickPay Instant Settlement Fee Revenue (2.5%)', nameAr: 'إيرادات رسوم السداد السريع 2.5%' },
   { code: '4035', category: 'REVENUE', nameEn: 'WMS Storage & Fulfillment Revenue', nameAr: 'إيرادات التخزين وإدارة المستودعات' },
   { code: '4040', category: 'REVENUE', nameEn: 'SaaS & White-Label Subscription Revenue', nameAr: 'إيرادات اشتراكات المنصة والعلامة البيضاء' },
+  { code: '4090', category: 'REVENUE', nameEn: 'Intercompany Freight & Fleet Revenue', nameAr: 'إيرادات الشحن والأسطول بين الشركات الشقيقة' },
   { code: '4100', category: 'REVENUE', nameEn: 'Realized & Unrealized FX Gain', nameAr: 'أرباح فروقات العملة المحققة وغير المحققة' },
   { code: '4110', category: 'REVENUE', nameEn: 'Gain on Disposal of Fixed Assets', nameAr: 'أرباح استبعاد الأصول الثابتة' },
   { code: '5010', category: 'EXPENSE', nameEn: 'Carrier Linehaul Settlement Cost', nameAr: 'تكلفة تسوية النقل للناقلين' },
+  { code: '5020', category: 'EXPENSE', nameEn: 'Customs Duties, Port & Brokerage Clearance Cost', nameAr: 'تكلفة الرسوم الجمركية والموانئ والتخليص' },
+  { code: '5090', category: 'EXPENSE', nameEn: 'Intercompany Freight & Fleet Cost', nameAr: 'تكلفة الشحن والأسطول بين الشركات الشقيقة' },
   { code: '5100', category: 'EXPENSE', nameEn: 'FX Conversion & Treasury Spread Expense', nameAr: 'مصروفات فروقات العملة والتحويل' },
   { code: '6100', category: 'EXPENSE', nameEn: 'Payment Gateway & Operations Expense', nameAr: 'مصروفات بوابات الدفع والعمليات' },
   { code: '6200', category: 'EXPENSE', nameEn: 'Depreciation Expense — Fleet & Facilities', nameAr: 'مصروف الإهلاك - الأسطول والمنشآت' },
   { code: '6210', category: 'EXPENSE', nameEn: 'Asset Impairment Loss Expense (IAS 36)', nameAr: 'مصروف انخفاض قيمة الأصول (IAS 36)' },
   { code: '6220', category: 'EXPENSE', nameEn: 'Loss on Disposal of Fixed Assets', nameAr: 'خسائر استبعاد الأصول الثابتة' },
+  { code: '6300', category: 'EXPENSE', nameEn: 'Fleet Salaries, Driver Wages & EOSB Expense', nameAr: 'رواتب الأسطول وأجور السائقين ونهاية الخدمة' },
 ];
 
 export function classifyBudgetVarianceStatus(
@@ -487,12 +495,17 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('budgets/') ||
     sub === 'assets' ||
     sub.startsWith('assets/') ||
+    sub.startsWith('consolidation/') ||
+    sub.startsWith('outbox/') ||
     sub === 'policies/approval' ||
     sub === 'audit-logs' ||
     sub === 'journals/pending-approval' ||
     /^journals\/[0-9a-f-]{36}$/i.test(sub)
   ) {
-    if ((sub === 'audit-logs' || sub === 'journals/pending-approval') && !hasAccountingPostRole(user.role)) {
+    if (
+      (sub === 'audit-logs' || sub === 'journals/pending-approval' || sub.startsWith('outbox/')) &&
+      !hasAccountingPostRole(user.role)
+    ) {
       return NextResponse.json(
         { detail: `Forbidden: Role '${user.role}' cannot access '${sub}'.` },
         { status: 403 }
@@ -728,6 +741,8 @@ export async function handleAccountingPost(
     sub.startsWith('budgets/') ||
     sub === 'assets' ||
     sub.startsWith('assets/') ||
+    sub.startsWith('consolidation/') ||
+    sub.startsWith('outbox/') ||
     sub === 'policies/approval' ||
     sub === 'journals/draft' ||
     /^journals\/[0-9a-f-]{36}\/(submit|approve|reject)$/i.test(sub)
@@ -744,6 +759,11 @@ export async function handleAccountingPost(
       /^budgets\/[0-9a-f-]{36}\/approve$/i.test(sub) ||
       sub === 'assets/depreciation/run' ||
       /^assets\/[0-9a-f-]{36}\/(transfer|impairment|dispose)$/i.test(sub) ||
+      sub === 'consolidation/groups' ||
+      /^consolidation\/groups\/[0-9a-f-]{36}\/(entities|coa-mappings|run)$/i.test(sub) ||
+      sub === 'consolidation/intercompany/auto-match' ||
+      sub === 'outbox/process' ||
+      /^outbox\/[0-9a-f-]{36}\/replay$/i.test(sub) ||
       sub === 'policies/approval' ||
       /^journals\/[0-9a-f-]{36}\/(approve|reject)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {
