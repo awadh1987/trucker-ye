@@ -26,6 +26,7 @@ import {
   Printer,
   Receipt,
   RefreshCw,
+  Repeat,
   RotateCcw,
   Scale,
   Search,
@@ -48,6 +49,7 @@ import { Phase2AccountingDeskPanel } from './Phase2AccountingDeskPanel';
 import { Phase3StatementsAndClosePanel } from './Phase3StatementsAndClosePanel';
 import { Phase4CostBudgetAssetsPanel } from './Phase4CostBudgetAssetsPanel';
 import { Phase5ConsolidationOutboxPanel } from './Phase5ConsolidationOutboxPanel';
+import { RecurringJournalDrawer } from './RecurringJournalDrawer';
 
 export type UnifiedAccountingMode = 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'SHIPPER' | 'CARRIER';
 
@@ -253,6 +255,7 @@ export function UnifiedAccountingWorkspace({
   const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
   const [selectedVoucherIds, setSelectedVoucherIds] = useState<string[]>([]);
   const [importModalMode, setImportModalMode] = useState<'JOURNAL_ENTRY' | 'OPENING_BALANCE' | null>(null);
+  const [recurringDrawerOpen, setRecurringDrawerOpen] = useState(false);
   const [drillAccount, setDrillAccount] = useState<{
     account_code: string;
     account_name: string;
@@ -570,6 +573,14 @@ export function UnifiedAccountingWorkspace({
                       : t('DR != CR Imbalance', 'يوجد فرق توازن')}
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setRecurringDrawerOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-slate-950/60 px-3 py-1.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+                >
+                  <Repeat className="h-3.5 w-3.5" />
+                  {t('Recurring & Auto-Rev', 'القيود الدورية والعكسية')}
+                </button>
                 <button
                   type="button"
                   onClick={() => setImportModalMode('JOURNAL_ENTRY')}
@@ -1051,6 +1062,15 @@ export function UnifiedAccountingWorkspace({
         defaultMode={importModalMode || 'JOURNAL_ENTRY'}
         onClose={() => setImportModalMode(null)}
         onImported={() => {
+          void loadGlVouchers();
+        }}
+      />
+
+      {/* Wave 3 SoD-Compliant Recurring & Auto-Reversing Journal Drawer */}
+      <RecurringJournalDrawer
+        open={recurringDrawerOpen}
+        onClose={() => setRecurringDrawerOpen(false)}
+        onBatchExecuted={() => {
           void loadGlVouchers();
         }}
       />

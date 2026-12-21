@@ -1510,6 +1510,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route.startsWith('accounting/reports/') ||
     route.startsWith('accounting/statements/') ||
     route.startsWith('accounting/reconciliation/') ||
+    route === 'accounting/recurring-schedules' ||
+    route.startsWith('accounting/recurring-schedules/') ||
     route === 'accounting/cost-centers' ||
     route.startsWith('accounting/cost-centers/') ||
     route === 'accounting/budgets' ||
@@ -2345,6 +2347,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
     /^accounting\/journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(route) ||
     route === 'accounting/actions' ||
     route === 'accounting/policies/approval' ||
+    route === 'accounting/recurring-schedules' ||
+    route.startsWith('accounting/recurring-schedules/') ||
     route.startsWith('accounting/ar/') ||
     route.startsWith('accounting/ap/') ||
     route.startsWith('accounting/bank/') ||

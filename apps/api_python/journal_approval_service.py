@@ -231,6 +231,8 @@ class JournalApprovalService:
         actor_role: str,
         client_ip: str = "127.0.0.1",
         auto_submit: bool = False,
+        auto_reverse_next_period: bool = False,
+        recurring_schedule_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Create a balanced DRAFT (or immediately submitted PENDING_APPROVAL) journal entry."""
         existing = await session.scalar(
@@ -290,6 +292,8 @@ class JournalApprovalService:
             requires_approval=True,
             submitted_by_user_id=created_by_user_id if auto_submit else None,
             submitted_at=now if auto_submit else None,
+            auto_reverse_next_period=auto_reverse_next_period,
+            recurring_schedule_id=recurring_schedule_id,
             posted_at=now,
         )
         session.add(entry)
@@ -557,6 +561,9 @@ class JournalApprovalService:
             "rejected_at": entry.rejected_at.isoformat() if entry.rejected_at else None,
             "rejection_reason": entry.rejection_reason,
             "reversed_by_entry_id": str(entry.reversed_by_entry_id) if entry.reversed_by_entry_id else None,
+            "auto_reverse_next_period": bool(entry.auto_reverse_next_period),
+            "recurring_schedule_id": str(entry.recurring_schedule_id) if entry.recurring_schedule_id else None,
+            "auto_reversed_by_entry_id": str(entry.auto_reversed_by_entry_id) if entry.auto_reversed_by_entry_id else None,
             "posted_at": entry.posted_at.isoformat(),
             "lines": [
                 {

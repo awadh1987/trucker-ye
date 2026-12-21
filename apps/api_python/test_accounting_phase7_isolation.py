@@ -225,5 +225,19 @@ async def test_phase7_cross_tenant_blocking_across_phases_2_to_5(
                 headers={"Authorization": f"Bearer {tok_b_shipper}"},
             )
             assert r10.status_code == 403
+
+            # Wave 3: Cross-tenant Recurring Schedules list & run-due -> 403
+            r11 = await client.get(
+                f"/api/v2/accounting/recurring-schedules?tenant_id={tid_a}",
+                headers=hdr_b,
+            )
+            assert r11.status_code == 403
+
+            r12 = await client.post(
+                f"/api/v2/accounting/recurring-schedules/run-due?tenant_id={tid_a}",
+                headers=hdr_b,
+                json={"as_of_date": "2026-05-15"},
+            )
+            assert r12.status_code == 403
     finally:
         app.dependency_overrides.clear()

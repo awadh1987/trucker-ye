@@ -16,6 +16,7 @@ import {
 const componentsDir = path.resolve(__dirname, '../../components');
 const workspaceSrc = fs.readFileSync(path.join(componentsDir, 'UnifiedAccountingWorkspace.tsx'), 'utf8');
 const importModalSrc = fs.readFileSync(path.join(componentsDir, 'JournalCsvImportModal.tsx'), 'utf8');
+const recurringDrawerSrc = fs.readFileSync(path.join(componentsDir, 'RecurringJournalDrawer.tsx'), 'utf8');
 const phase2Src = fs.readFileSync(path.join(componentsDir, 'Phase2AccountingDeskPanel.tsx'), 'utf8');
 const phase3Src = fs.readFileSync(path.join(componentsDir, 'Phase3StatementsAndClosePanel.tsx'), 'utf8');
 
@@ -50,6 +51,7 @@ for (const panel of [
   'Phase4CostBudgetAssetsPanel',
   'Phase5ConsolidationOutboxPanel',
   'JournalCsvImportModal',
+  'RecurringJournalDrawer',
 ]) {
   assert.ok(workspaceSrc.includes(`<${panel}`), `UnifiedAccountingWorkspace must mount <${panel} />`);
 }
@@ -58,6 +60,7 @@ for (const panel of [
 for (const file of [
   'UnifiedAccountingWorkspace.tsx',
   'JournalCsvImportModal.tsx',
+  'RecurringJournalDrawer.tsx',
   'Phase2AccountingDeskPanel.tsx',
   'Phase3StatementsAndClosePanel.tsx',
   'Phase4CostBudgetAssetsPanel.tsx',
@@ -92,6 +95,13 @@ assert.ok(phase3Src.includes('TIEOUT'), 'Phase 3 desk missing Sub-Ledger vs GL t
 assert.ok(phase3Src.includes('formatAuditPayloadDiff'), 'Phase 3 desk missing Before/After audit diff viewer');
 assert.ok(phase3Src.includes('actor_user_id'), 'Phase 3 desk missing actor_user_id audit filter');
 assert.ok(phase3Src.includes('3-Step Fiscal Year Close Stepper'), 'Phase 3 desk missing 3-step close stepper');
+
+// 5b. Wave 3 Recurring & Auto-Reversing Drawer (SoD preserved, blocks 1010/1100/2000/2100)
+assert.ok(recurringDrawerSrc.includes('/v2/accounting/recurring-schedules'), 'Recurring drawer missing API route');
+assert.ok(recurringDrawerSrc.includes('/run-due'), 'Recurring drawer missing run-due trigger');
+assert.ok(recurringDrawerSrc.includes('1010') && recurringDrawerSrc.includes('2100'), 'Recurring drawer must guard restricted accounts');
+assert.ok(!recurringDrawerSrc.includes('skipApprovalCheck'), 'Recurring drawer must NEVER contain skipApprovalCheck');
+assert.ok(!recurringDrawerSrc.includes('/journals/post'), 'Recurring drawer must NOT bypass SoD via /journals/post');
 
 // 6. Pure helper tests: Batch Voucher PDF HTML & CSV/XLSX Journal Import Parser
 const batchHtml = buildBatchVouchersPrintHtml({

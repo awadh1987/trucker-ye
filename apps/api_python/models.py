@@ -1227,6 +1227,20 @@ class JournalEntry(Base):
     )
     rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     rejection_reason: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    auto_reverse_next_period: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    recurring_schedule_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("recurring_journal_schedules.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    auto_reversed_by_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("journal_entries.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     posted_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, nullable=False, index=True
     )
@@ -1803,6 +1817,61 @@ class AccountingApprovalPolicy(Base, TimestampMixin):
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+
+
+class RecurringJournalSchedule(Base, TimestampMixin):
+    """Wave 3: SoD-governed recurring & auto-reversing journal schedule template."""
+
+    __tablename__ = "recurring_journal_schedules"
+    __table_args__ = (
+        CheckConstraint(
+            "frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'ANNUAL')",
+            name="ck_rec_sched_frequency_valid",
+        ),
+        CheckConstraint(
+            "status IN ('DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'PAUSED', 'COMPLETED', 'REJECTED')",
+            name="ck_rec_sched_status_valid",
+        ),
+        CheckConstraint("total_debit_cents > 0", name="ck_rec_sched_total_pos"),
+        CheckConstraint(
+            "approved_by_user_id IS NULL OR created_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id",
+            name="ck_rec_sched_sod_maker_neq_checker",
+        ),
+        UniqueConstraint("tenant_id", "schedule_code", name="uq_rec_sched_tenant_code"),
+        Index("ix_rec_sched_tenant_status_next_run", "tenant_id", "status", "next_run_date"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    schedule_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    name_en: Mapped[str] = mapped_column(String(200), nullable=False)
+    name_ar: Mapped[str] = mapped_column(String(200), nullable=False)
+    frequency: Mapped[str] = mapped_column(String(16), nullable=False)
+    original_currency: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"),
+        default=CurrencyCode.USD,
+        nullable=False,
+    )
+    start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    next_run_date: Mapped[date] = mapped_column(Date, nullable=False)
+    end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    auto_reverse_next_period: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    lines_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON_TYPE, nullable=False)
+    total_debit_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="PENDING_APPROVAL", nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    rejection_reason: Mapped[str | None] = mapped_column(String(320), nullable=True)
 
 
 class AccountingAuditLog(Base):

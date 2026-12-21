@@ -30,6 +30,7 @@ from apps.api_python.accounting_close_service import (
     PeriodCloseBlockedError,
 )
 from apps.api_python.accounting_service import (
+    ControlAccountPostingError,
     InvalidSettlementStateError,
     JournalLineInput,
     PeriodClosedError,
@@ -41,6 +42,7 @@ from apps.api_python.journal_approval_service import (
     JournalWorkflowStateError,
     SeparationOfDutiesError,
 )
+from apps.api_python.recurring_journal_service import RecurringJournalService
 from apps.api_python.models import (
     CurrencyCode,
     JournalEntry,
@@ -91,6 +93,26 @@ class ApprovalPolicyUpdateRequest(BaseModel):
     reversal_requires_approval: bool = True
     period_close_requires_dual_control: bool = True
     max_single_journal_cents: int | None = Field(default=None, gt=0)
+
+
+class CreateRecurringScheduleRequest(BaseModel):
+    name_en: str = Field(..., min_length=3, max_length=200)
+    name_ar: str = Field(..., min_length=3, max_length=200)
+    frequency: str = Field(..., pattern="^(DAILY|WEEKLY|MONTHLY|QUARTERLY|ANNUAL)$")
+    start_date: date
+    end_date: date | None = None
+    auto_reverse_next_period: bool = False
+    original_currency: CurrencyCode = CurrencyCode.USD
+    lines: list[DraftJournalLineRequest] = Field(..., min_length=2)
+
+
+class SetRecurringStatusRequest(BaseModel):
+    status: str = Field(..., pattern="^(ACTIVE|PAUSED|COMPLETED|REJECTED)$")
+    reason: str | None = Field(default=None, max_length=320)
+
+
+class RunRecurringBatchRequest(BaseModel):
+    as_of_date: date | None = None
 
 
 # ==============================================================================
@@ -687,3 +709,144 @@ async def get_subledger_gl_tieout(
         display_currency=display_currency,
         locale=locale,
     )
+
+
+# ==============================================================================
+# 4. Wave 3 — SoD-Compliant Recurring & Auto-Reversing Journal Templates
+# ==============================================================================
+
+
+@router.get("/recurring-schedules")
+async def list_recurring_schedules(
+    status_filter: str | None = Query(default=None, alias="status"),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_read),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    items = await RecurringJournalService.list_schedules(
+        session, tenant_id=scoped_tid, status_filter=status_filter
+    )
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/recurring-schedules", status_code=status.HTTP_201_CREATED)
+async def create_recurring_schedule(
+    payload: CreateRecurringScheduleRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_post),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    try:
+        res = await RecurringJournalService.create_schedule(
+            session,
+            name_en=payload.name_en,
+            name_ar=payload.name_ar,
+            frequency=payload.frequency,
+            start_date=payload.start_date,
+            end_date=payload.end_date,
+            auto_reverse_next_period=payload.auto_reverse_next_period,
+            original_currency=payload.original_currency,
+            lines=[
+                JournalLineInput(
+                    account_code=ln.account_code,
+                    debit_cents=ln.debit_cents,
+                    credit_cents=ln.credit_cents,
+                    memo=ln.memo,
+                    tenant_id=scoped_tid,
+                    cost_center_id=ln.cost_center_id,
+                    corridor_code=ln.corridor_code,
+                    truck_id=ln.truck_id,
+                    shipment_id=ln.shipment_id,
+                    tender_ref=ln.tender_ref,
+                )
+                for ln in payload.lines
+            ],
+            tenant_id=scoped_tid,
+            created_by_user_id=actor.user_id,
+            actor_role=actor.role,
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except (UnbalancedJournalError, ControlAccountPostingError, JournalWorkflowStateError, ValueError) as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.post("/recurring-schedules/{schedule_id}/approve")
+async def approve_recurring_schedule(
+    schedule_id: uuid.UUID,
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    try:
+        res = await RecurringJournalService.approve_and_activate_schedule(
+            session,
+            schedule_id=schedule_id,
+            approver_user_id=actor.user_id,
+            approver_role=actor.role,
+            tenant_id=scoped_tid,
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except InvalidSettlementStateError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (SeparationOfDutiesError, PermissionError) as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except JournalWorkflowStateError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post("/recurring-schedules/{schedule_id}/status")
+async def set_recurring_schedule_status(
+    schedule_id: uuid.UUID,
+    payload: SetRecurringStatusRequest,
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    try:
+        res = await RecurringJournalService.set_schedule_status(
+            session,
+            schedule_id=schedule_id,
+            target_status=payload.status,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            tenant_id=scoped_tid,
+            reason=payload.reason,
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except InvalidSettlementStateError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except (JournalWorkflowStateError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+
+@router.post("/recurring-schedules/run-due")
+async def run_due_recurring_schedules(
+    payload: RunRecurringBatchRequest | None = None,
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    res = await RecurringJournalService.run_due_batch(
+        session,
+        as_of_date=payload.as_of_date if payload else None,
+        tenant_id=scoped_tid,
+        actor_user_id=actor.user_id,
+        actor_role=actor.role,
+        client_ip=actor.client_ip,
+    )
+    await session.commit()
+    return res

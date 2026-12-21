@@ -503,6 +503,8 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('reports/') ||
     sub.startsWith('statements/') ||
     sub.startsWith('reconciliation/') ||
+    sub === 'recurring-schedules' ||
+    sub.startsWith('recurring-schedules/') ||
     sub === 'cost-centers' ||
     sub.startsWith('cost-centers/') ||
     sub === 'budgets' ||
@@ -760,6 +762,9 @@ export async function handleAccountingPost(
     sub.startsWith('outbox/') ||
     sub === 'policies/approval' ||
     sub === 'journals/draft' ||
+    sub === 'recurring-schedules' ||
+    sub === 'recurring-schedules/run-due' ||
+    /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
     /^journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(sub)
   ) {
     const treasuryOnly =
@@ -780,6 +785,8 @@ export async function handleAccountingPost(
       sub === 'outbox/process' ||
       /^outbox\/[0-9a-f-]{36}\/replay$/i.test(sub) ||
       sub === 'policies/approval' ||
+      sub === 'recurring-schedules/run-due' ||
+      /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
       /^journals\/[0-9a-f-]{36}\/(approve|reject|reverse)$/i.test(sub);
     if (treasuryOnly && !hasTreasuryAdminRole(user.role)) {
       return NextResponse.json(

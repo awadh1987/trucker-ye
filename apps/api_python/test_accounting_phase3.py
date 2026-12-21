@@ -498,3 +498,186 @@ async def test_phase3_http_auth_and_sod_rbac(
             assert tie_body["escrow_trust_coverage_ok"] is True
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_wave3_recurring_and_auto_reversing_sod_and_migration_0007(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wave 3: Migration 20261226_0007 chain, 1010/control-account block, SoD activation, PENDING_APPROVAL runs, and auto-reversal."""
+    import importlib.util
+    from pathlib import Path
+
+    # 1. Verify Alembic migration 20261226_0007 chain
+    mig_path = (
+        Path(__file__).resolve().parent
+        / "alembic"
+        / "versions"
+        / "20261226_0007_recurring_journal_templates.py"
+    )
+    assert mig_path.exists()
+    spec = importlib.util.spec_from_file_location("mig_0007", mig_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "20261226_0007"
+    assert mod.down_revision == "20261225_0006"
+
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-wave3-jwt-secret-key-0123456789")
+
+    async def _override_session():
+        yield db_session
+
+    app.dependency_overrides[get_tenant_scoped_session] = _override_session
+    try:
+        tenant_id = uuid.uuid4()
+        maker_ctrl_id = uuid.uuid4()
+        checker_ctrl_id = uuid.uuid4()
+        third_ctrl_id = uuid.uuid4()
+        maker_tok = create_accounting_jwt(
+            user_id=maker_ctrl_id, role="FINANCE_CONTROLLER", tenant_id=tenant_id
+        )
+        checker_tok = create_accounting_jwt(
+            user_id=checker_ctrl_id, role="FINANCE_CONTROLLER", tenant_id=tenant_id
+        )
+        third_tok = create_accounting_jwt(
+            user_id=third_ctrl_id, role="FINANCE_CONTROLLER", tenant_id=tenant_id
+        )
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            # 2. Block 1010 Escrow Trust Cash on recurring templates -> 422
+            r_1010 = await client.post(
+                "/api/v2/accounting/recurring-schedules",
+                headers={"Authorization": f"Bearer {maker_tok}"},
+                json={
+                    "name_en": "Forbidden Escrow Recurring",
+                    "name_ar": "قالب ضمان محظور",
+                    "frequency": "MONTHLY",
+                    "start_date": "2026-04-15",
+                    "lines": [
+                        {"account_code": "1010", "debit_cents": 10000, "credit_cents": 0},
+                        {"account_code": "3000", "debit_cents": 0, "credit_cents": 10000},
+                    ],
+                },
+            )
+            assert r_1010.status_code == 422
+
+            # 3. Block control account 2000 on recurring templates -> 422
+            r_ctrl = await client.post(
+                "/api/v2/accounting/recurring-schedules",
+                headers={"Authorization": f"Bearer {maker_tok}"},
+                json={
+                    "name_en": "Forbidden AP Control Recurring",
+                    "name_ar": "قالب ذمم محظور",
+                    "frequency": "MONTHLY",
+                    "start_date": "2026-04-15",
+                    "lines": [
+                        {"account_code": "6100", "debit_cents": 10000, "credit_cents": 0},
+                        {"account_code": "2000", "debit_cents": 0, "credit_cents": 10000},
+                    ],
+                },
+            )
+            assert r_ctrl.status_code == 422
+
+            # 4. Create valid MONTHLY auto-reversing template with logistics dimensions -> PENDING_APPROVAL
+            r_create = await client.post(
+                "/api/v2/accounting/recurring-schedules",
+                headers={"Authorization": f"Bearer {maker_tok}"},
+                json={
+                    "name_en": "Fleet Insurance Monthly Accrual",
+                    "name_ar": "استحقاق تأمين الأسطول الشهري",
+                    "frequency": "MONTHLY",
+                    "start_date": "2026-04-15",
+                    "auto_reverse_next_period": True,
+                    "lines": [
+                        {
+                            "account_code": "6100",
+                            "debit_cents": 35000,
+                            "credit_cents": 0,
+                            "corridor_code": "ade-ruh",
+                            "tender_ref": "TND-REC-1",
+                        },
+                        {
+                            "account_code": "1000",
+                            "debit_cents": 0,
+                            "credit_cents": 35000,
+                            "corridor_code": "ade-ruh",
+                            "tender_ref": "TND-REC-1",
+                        },
+                    ],
+                },
+            )
+            assert r_create.status_code == 201
+            sched = r_create.json()
+            assert sched["status"] == "PENDING_APPROVAL"
+            sched_id = sched["id"]
+
+            # 5. Same-user self-approval blocked (SoD -> 403)
+            r_self = await client.post(
+                f"/api/v2/accounting/recurring-schedules/{sched_id}/approve",
+                headers={"Authorization": f"Bearer {maker_tok}"},
+            )
+            assert r_self.status_code == 403
+
+            # 6. Distinct checker activates schedule -> ACTIVE
+            r_act = await client.post(
+                f"/api/v2/accounting/recurring-schedules/{sched_id}/approve",
+                headers={"Authorization": f"Bearer {checker_tok}"},
+            )
+            assert r_act.status_code == 200
+            assert r_act.json()["status"] == "ACTIVE"
+
+            # 7. Run due batch on 2026-04-15 -> queues PENDING_APPROVAL (NO skipApprovalCheck!)
+            r_run = await client.post(
+                "/api/v2/accounting/recurring-schedules/run-due",
+                headers={"Authorization": f"Bearer {checker_tok}"},
+                json={"as_of_date": "2026-04-15"},
+            )
+            assert r_run.status_code == 200
+            run_body = r_run.json()
+            assert len(run_body["generated"]) == 1
+            gen_je_id = run_body["generated"][0]["journal_entry_id"]
+            assert run_body["generated"][0]["status"] == "PENDING_APPROVAL"
+
+            # Verify logistics dimensions preserved on generated JE
+            r_det = await client.get(
+                f"/api/v2/accounting/journals/{gen_je_id}",
+                headers={"Authorization": f"Bearer {checker_tok}"},
+            )
+            assert r_det.status_code == 200
+            det = r_det.json()
+            assert det["auto_reverse_next_period"] is True
+            assert det["lines"][0]["corridor_code"] == "ADE-RUH"
+            assert det["lines"][0]["tender_ref"] == "TND-REC-1"
+
+            # 8. Idempotent re-run on same date -> 0 new entries
+            r_run2 = await client.post(
+                "/api/v2/accounting/recurring-schedules/run-due",
+                headers={"Authorization": f"Bearer {checker_tok}"},
+                json={"as_of_date": "2026-04-15"},
+            )
+            assert r_run2.status_code == 200
+            assert len(r_run2.json()["generated"]) == 0
+
+            # 9. Distinct 3rd controller approves & posts the generated entry, then 2026-05-01 triggers auto-reversal in PENDING_APPROVAL
+            r_post = await client.post(
+                f"/api/v2/accounting/journals/{gen_je_id}/approve",
+                headers={"Authorization": f"Bearer {third_tok}"},
+            )
+            assert r_post.status_code == 200
+            assert r_post.json()["status"] == "POSTED"
+
+            r_rev_run = await client.post(
+                "/api/v2/accounting/recurring-schedules/run-due",
+                headers={"Authorization": f"Bearer {checker_tok}"},
+                json={"as_of_date": "2026-05-01"},
+            )
+            assert r_rev_run.status_code == 200
+            revs = r_rev_run.json()["auto_reversals"]
+            assert len(revs) == 1
+            assert revs[0]["original_entry_id"] == gen_je_id
+            assert revs[0]["status"] == "PENDING_APPROVAL"
+            assert revs[0]["reversal_date"] == "2026-05-01"
+    finally:
+        app.dependency_overrides.clear()
