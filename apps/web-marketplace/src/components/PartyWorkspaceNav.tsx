@@ -9,6 +9,7 @@ import {
   Gavel,
   LayoutDashboard,
   Lock,
+  Menu,
   MessageSquare,
   Package,
   Settings,
@@ -45,6 +46,7 @@ export interface PartyWorkspaceNavProps {
   activeTab: PartyWorkspaceTabId;
   onSelectTab: (tab: PartyWorkspaceTabId) => void;
   onOpenBillingGate: () => void;
+  onOpenSidebarDrawer?: () => void;
   items: PartyWorkspaceNavItem[];
   kybApproved: boolean;
   certifiedTrucksCount: number;
@@ -78,6 +80,7 @@ export function PartyWorkspaceNav({
   activeTab,
   onSelectTab,
   onOpenBillingGate,
+  onOpenSidebarDrawer,
   items,
   kybApproved,
   certifiedTrucksCount,
@@ -98,15 +101,36 @@ export function PartyWorkspaceNav({
     dbRouting?.isolation_mode === 'ISOLATED_LOCAL_DB' ||
     dbRouting?.isolation_mode === 'EXTERNAL_CUSTOM_SERVER_DB';
 
+  const activeItem = items.find((i) => i.id === activeTab) || items[0];
+  const ActiveIcon = activeItem ? TAB_ICONS[activeItem.id] || LayoutDashboard : LayoutDashboard;
+
   return (
     <nav
       dir={isAr ? 'rtl' : 'ltr'}
-      aria-label={t('Party Workspace Navigation', 'تنقل مساحة عمل الطرف')}
-      className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/90 p-3.5 space-y-3 shadow-lg"
+      aria-label={t('Party Workspace Status Bar', 'شريط حالة مساحة العمل')}
+      className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/90 px-3.5 py-2.5 shadow-lg"
     >
-      {/* Top Status & Quick-Action Strip: Sovereign Vault, Qualification & Billing Gate */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+      {/* Compact Status, Active Breadcrumb & Drawer Trigger (replaces flat horizontal pill strip) */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold">
+          {onOpenSidebarDrawer && (
+            <button
+              type="button"
+              onClick={onOpenSidebarDrawer}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/45 bg-amber-500/15 px-2.5 py-1 text-amber-300 hover:bg-amber-500 hover:text-slate-950 transition-colors cursor-pointer font-extrabold"
+            >
+              <Menu className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('Workspace Menu', 'قائمة التنقل')}</span>
+            </button>
+          )}
+
+          {activeItem && (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1 text-slate-100">
+              <ActiveIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{t(activeItem.en, activeItem.ar)}</span>
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => onSelectTab('VAULT')}
@@ -171,39 +195,6 @@ export function PartyWorkspaceNav({
             <span>{t(capabilityBadgeEn || tierNameEn, capabilityBadgeAr || tierNameAr)}</span>
           </span>
         )}
-      </div>
-
-      {/* Primary Workspace Tabs */}
-      <div className="flex flex-wrap gap-2">
-        {items.map((item) => {
-          const Icon = TAB_ICONS[item.id] || LayoutDashboard;
-          const active = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              type="button"
-              onClick={() => onSelectTab(item.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`px-3.5 py-2 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer transition-colors border ${
-                active
-                  ? 'bg-amber-500 text-slate-950 border-amber-400 shadow-sm'
-                  : 'bg-slate-900/90 text-slate-300 border-slate-800 hover:border-amber-500/40 hover:text-amber-300'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{t(item.en, item.ar)}</span>
-              {item.badge && (
-                <span
-                  className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
-                    active ? 'bg-slate-950/20 text-slate-950' : 'bg-amber-500/15 text-amber-300'
-                  }`}
-                >
-                  {item.badge}
-                </span>
-              )}
-            </button>
-          );
-        })}
       </div>
     </nav>
   );

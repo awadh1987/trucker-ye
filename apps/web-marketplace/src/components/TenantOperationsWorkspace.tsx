@@ -51,6 +51,7 @@ import type { PgTenantClientRequestRow, PgTenantUserRow } from '../lib/pgPlatfor
 import { useTrucker } from '../context/TruckerContext';
 import { EquipmentSelect } from './EquipmentSelect';
 import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
+import { HoverHierarchySidebar } from './HoverHierarchySidebar';
 import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
 import { MultimodalUngmControlPanel } from './MultimodalUngmControlPanel';
 import { OperationCommunicationHub } from './OperationCommunicationHub';
@@ -146,6 +147,7 @@ export function TenantOperationsWorkspace({
   const [rawActiveTab, setActiveTab] = useState<WorkspaceTab>(() =>
     normalizeInitialWorkspaceTab(initialTab)
   );
+  const [sidebarOpenSignal, setSidebarOpenSignal] = useState(0);
 
   const selectTab = (nextTab: WorkspaceTab) => {
     setActiveTab(nextTab);
@@ -777,6 +779,29 @@ export function TenantOperationsWorkspace({
 
   return (
     <TenantStandaloneShell tenant={tenant} activeNav="portal" supportPhone={orgPhone}>
+      {/* Collapsed-by-default mouse-reveal/hide hierarchical dropdown drawer (edge hover, 280ms grace, Pin, Esc) */}
+      <HoverHierarchySidebar
+        locale={locale === 'ar' ? 'ar' : 'en'}
+        tenantNameEn={tenant.name_en}
+        tenantNameAr={tenant.name_ar}
+        capabilityType={capability.canonicalType}
+        capabilityBadgeEn={capability.badgeEn}
+        capabilityBadgeAr={capability.badgeAr}
+        activeTab={activeTab}
+        onSelectTab={selectTab}
+        onOpenBillingGate={() => setShowUpgradeModal(true)}
+        kybApproved={isTenantKybApproved(tenant)}
+        certifiedTrucksCount={certifiedTrucksCount}
+        activeTrucksCount={activeTrucks.length}
+        maxActiveTrucks={truckQuota.maxActiveTrucks}
+        tierNameEn={truckQuota.tierNameEn}
+        tierNameAr={truckQuota.tierNameAr}
+        showsFleetWidgets={capability.showsFleetWidgets}
+        dbRouting={dbRouting}
+        isolatedDbName={isolatedDbName}
+        items={visibleNavItems}
+        externalOpenSignal={sidebarOpenSignal}
+      />
       <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8 sm:py-10 space-y-8">
         {/* Role-Classified Operations Header */}
         <section
@@ -867,12 +892,13 @@ export function TenantOperationsWorkspace({
             })}
           </div>
 
-          {/* Unified Party Workspace Navigation (Strictly filtered by Tenant Taxonomy Capability Matrix) */}
+          {/* Compact Workspace Status Bar & Drawer Trigger (hierarchical navigation lives in HoverHierarchySidebar) */}
           <PartyWorkspaceNav
             locale={locale === 'ar' ? 'ar' : 'en'}
             activeTab={activeTab}
             onSelectTab={selectTab}
             onOpenBillingGate={() => setShowUpgradeModal(true)}
+            onOpenSidebarDrawer={() => setSidebarOpenSignal((n) => n + 1)}
             kybApproved={isTenantKybApproved(tenant)}
             certifiedTrucksCount={certifiedTrucksCount}
             activeTrucksCount={activeTrucks.length}

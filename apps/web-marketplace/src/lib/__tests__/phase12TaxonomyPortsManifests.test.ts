@@ -130,6 +130,7 @@ assert.equal(charterSummary.quarantined_lots_count, 1);
 const componentsDir = path.resolve(__dirname, '../../components');
 const portBoxSrc = fs.readFileSync(path.join(componentsDir, 'GlobalPortCombobox.tsx'), 'utf8');
 const builderSrc = fs.readFileSync(path.join(componentsDir, 'ManifestAndRateCardBuilder.tsx'), 'utf8');
+const hoverSidebarSrc = fs.readFileSync(path.join(componentsDir, 'HoverHierarchySidebar.tsx'), 'utf8');
 const workspaceSrc = fs.readFileSync(path.join(componentsDir, 'TenantOperationsWorkspace.tsx'), 'utf8');
 const registerSrc = fs.readFileSync(path.join(componentsDir, 'RegistrationWizard.tsx'), 'utf8');
 const tendersSrc = fs.readFileSync(path.join(componentsDir, 'TendersPortalConsole.tsx'), 'utf8');
@@ -138,12 +139,21 @@ const shipperSrc = fs.readFileSync(path.join(componentsDir, 'ShipperOperationsCo
 for (const [name, src] of [
   ['GlobalPortCombobox.tsx', portBoxSrc],
   ['ManifestAndRateCardBuilder.tsx', builderSrc],
+  ['HoverHierarchySidebar.tsx', hoverSidebarSrc],
   ['TenantOperationsWorkspace.tsx', workspaceSrc],
   ['RegistrationWizard.tsx', registerSrc],
   ['TendersPortalConsole.tsx', tendersSrc],
 ]) {
   assert.ok(!src.includes('bg-white'), `${name} must NOT contain bg-white`);
 }
+
+// HoverHierarchySidebar: collapsed by default, 280ms grace delay, Pin toggle, Esc to close, RTL/LTR, obsidian/amber
+assert.ok(hoverSidebarSrc.includes('HOVER_CLOSE_DELAY_MS = 280'), 'HoverHierarchySidebar must define 280ms grace delay');
+assert.ok(hoverSidebarSrc.includes('useState(false)') && hoverSidebarSrc.includes('isPinned'), 'HoverHierarchySidebar must start collapsed with Pin toggle');
+assert.ok(hoverSidebarSrc.includes("e.key === 'Escape'"), 'HoverHierarchySidebar must support Esc to close');
+assert.ok(hoverSidebarSrc.includes("dir={isAr ? 'rtl' : 'ltr'}"), 'HoverHierarchySidebar must support RTL/LTR');
+assert.ok(hoverSidebarSrc.includes('bg-slate-950') && hoverSidebarSrc.includes('amber-500'), 'HoverHierarchySidebar must use obsidian/amber tokens');
+assert.ok(workspaceSrc.includes('<HoverHierarchySidebar'), 'TenantOperationsWorkspace must mount HoverHierarchySidebar');
 
 assert.ok(portBoxSrc.includes("dir={isAr ? 'rtl' : 'ltr'}") && portBoxSrc.includes('/api/v2/phase12/ports'));
 assert.ok(builderSrc.includes("dir={isAr ? 'rtl' : 'ltr'}") && builderSrc.includes('/api/v2/phase12/import/freight-manifest'));
