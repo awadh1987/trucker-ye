@@ -21,6 +21,7 @@ import {
   PRICING_BASIS_LABELS,
   PRICING_LINE_CATEGORY_LABELS,
   calculateManifestAndRateCardSummary,
+  getTenantCapabilityProfile,
   type CargoManifestLine,
   type CharterTermsConfig,
   type EquipmentUnitAllocation,
@@ -34,6 +35,7 @@ import {
 
 export interface ManifestAndRateCardBuilderProps {
   locale: LocaleCode;
+  tenantType?: string;
   isUnNgoZeroFee?: boolean;
   equipmentUnits: EquipmentUnitAllocation[];
   onEquipmentUnitsChange: (units: EquipmentUnitAllocation[]) => void;
@@ -64,6 +66,7 @@ const DEFAULT_CHARTER_TERMS: CharterTermsConfig = {
 
 export function ManifestAndRateCardBuilder({
   locale,
+  tenantType,
   isUnNgoZeroFee = false,
   equipmentUnits,
   onEquipmentUnitsChange,
@@ -78,6 +81,36 @@ export function ManifestAndRateCardBuilder({
 }: ManifestAndRateCardBuilderProps) {
   const isAr = locale === 'ar';
   const t = (en: string, ar: string) => (isAr ? ar : en);
+
+  const capability = useMemo(
+    () => getTenantCapabilityProfile(tenantType || (isUnNgoZeroFee ? 'UN_NGO_HUMANITARIAN' : 'FREIGHT_FORWARDER_3PL')),
+    [tenantType, isUnNgoZeroFee]
+  );
+  const allowedEquipmentGroups = capability.allowedEquipmentGroups;
+  const showsCharterSeaControls = capability.showsSeaVesselBlControls;
+  const showsCharterAirControls = capability.showsAirUldAwbControls;
+  const showsSledQuarantine = capability.showsWarehouseBinSledControls;
+  const showsExemptionRateCats = capability.showsExemptionControls;
+  const allowedPricingCategories = useMemo(
+    () =>
+      PRICING_CATEGORIES.filter((cat) => {
+        if ((cat === 'EXEMPTION_FEE' || cat === 'AUTHORITY_FEE') && !showsExemptionRateCats) {
+          return false;
+        }
+        if (
+          (cat === 'ORIGIN_CLEARANCE' ||
+            cat === 'RELEASE_ORDER' ||
+            cat === 'BORDER_CLEARANCE' ||
+            cat === 'INLAND_CLEARANCE') &&
+          !capability.showsCustomsHsAcdControls &&
+          !capability.showsFleetWidgets
+        ) {
+          return false;
+        }
+        return true;
+      }),
+    [showsExemptionRateCats, capability.showsCustomsHsAcdControls, capability.showsFleetWidgets]
+  );
 
   const fmInputRef = useRef<HTMLInputElement | null>(null);
   const rcInputRef = useRef<HTMLInputElement | null>(null);
@@ -177,9 +210,13 @@ export function ManifestAndRateCardBuilder({
   };
 
   const addEquipmentUnit = () => {
+    const firstAllowedGroup = allowedEquipmentGroups[0] || 'TRUCK';
+    const defaultOpt =
+      PHASE12_EQUIPMENT_MATRIX.find((o) => o.group === firstAllowedGroup) ||
+      PHASE12_EQUIPMENT_MATRIX[0];
     onEquipmentUnitsChange([
       ...equipmentUnits,
-      { equipment_code: 'FLATBED_12M', group: 'TRUCK', quantity: 1 },
+      { equipment_code: defaultOpt.code, group: defaultOpt.group, quantity: 1 },
     ]);
   };
 
@@ -324,10 +361,16 @@ export function ManifestAndRateCardBuilder({
               <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
                 <Layers className="h-4 w-4 text-amber-400" />
                 <span>
-                  {t(
-                    'Multi-Unit Equipment & Container Mix (Trucks + Sea Containers + Air ULDs)',
-                    'مصفوفة المعدات والحاويات المتعددة (شاحنات + حاويات بحرية + شحن جوي ULD)'
-                  )}
+                  {allowedEquipmentGroups.length === 1 && allowedEquipmentGroups[0] === 'SEA_CONTAINER'
+                    ? t('Ocean Container & Vessel Mix (TEU / FEU / Reefer)', 'مصفوفة الحاويات البحرية (TEU / FEU / مبردة)')
+                    : allowedEquipmentGroups.length === 1 && allowedEquipmentGroups[0] === 'AIR_CARGO'
+                      ? t('Air Cargo ULD & Cold-Chain Unit Mix', 'مصفوفة وحدات الشحن الجوي (ULD وسلسلة التبريد)')
+                      : allowedEquipmentGroups.length === 1 && allowedEquipmentGroups[0] === 'TRUCK'
+                        ? t('Land Fleet & Truck Unit Mix', 'مصفوفة الشاحنات والمعدات البرية')
+                        : t(
+                            'Multi-Unit Equipment & Container Mix (Trucks + Sea Containers + Air ULDs)',
+                            'مصفوفة المعدات والحاويات المتعددة (شاحنات + حاويات بحرية + شحن جوي ULD)'
+                          )}
                 </span>
               </div>
               <button
@@ -364,7 +407,7 @@ export function ManifestAndRateCardBuilder({
                     }}
                     className="sm:col-span-6 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100"
                   >
-                    {(['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'] as const).map((grp) => (
+                    {allowedEquipmentGroups.map((grp) => (
                       <optgroup
                         key={grp}
                         label={
@@ -495,7 +538,9 @@ export function ManifestAndRateCardBuilder({
                       <th className="py-1.5 px-1.5 text-start">Plt / CTN</th>
                       <th className="py-1.5 px-1.5 text-start">CBM / kg</th>
                       <th className="py-1.5 px-1.5 text-start">USD</th>
-                      <th className="py-1.5 px-1.5 text-start">{t('QC / SLED', 'الحجر / الصلاحية')}</th>
+                      {showsSledQuarantine && (
+                        <th className="py-1.5 px-1.5 text-start">{t('QC / SLED', 'الحجر / الصلاحية')}</th>
+                      )}
                       <th className="py-1.5 px-1.5" />
                     </tr>
                   </thead>
@@ -681,33 +726,35 @@ export function ManifestAndRateCardBuilder({
                             dir="ltr"
                           />
                         </td>
-                        <td className="p-1">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onCargoLinesChange(
-                                cargoLines.map((c, i) =>
-                                  i === idx
-                                    ? {
-                                        ...c,
-                                        quarantine_flag: !c.quarantine_flag,
-                                        quarantine_reason: !c.quarantine_flag ? 'MANUAL_HOLD' : null,
-                                      }
-                                    : c
+                        {showsSledQuarantine && (
+                          <td className="p-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onCargoLinesChange(
+                                  cargoLines.map((c, i) =>
+                                    i === idx
+                                      ? {
+                                          ...c,
+                                          quarantine_flag: !c.quarantine_flag,
+                                          quarantine_reason: !c.quarantine_flag ? 'MANUAL_HOLD' : null,
+                                        }
+                                      : c
+                                  )
                                 )
-                              )
-                            }
-                            className={`rounded-md px-2 py-1 text-[10px] font-bold cursor-pointer border ${
-                              line.quarantine_flag || line.temp_excursion_flag
-                                ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
-                                : 'border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
-                            }`}
-                          >
-                            {line.quarantine_flag || line.temp_excursion_flag
-                              ? line.quarantine_reason || 'QUARANTINE'
-                              : t('OK', 'سليم')}
-                          </button>
-                        </td>
+                              }
+                              className={`rounded-md px-2 py-1 text-[10px] font-bold cursor-pointer border ${
+                                line.quarantine_flag || line.temp_excursion_flag
+                                  ? 'border-rose-500/50 bg-rose-950/60 text-rose-300'
+                                  : 'border-emerald-500/35 bg-emerald-950/40 text-emerald-300'
+                              }`}
+                            >
+                              {line.quarantine_flag || line.temp_excursion_flag
+                                ? line.quarantine_reason || 'QUARANTINE'
+                                : t('OK', 'سليم')}
+                            </button>
+                          </td>
+                        )}
                         <td className="p-1">
                           <button
                             type="button"
@@ -730,23 +777,31 @@ export function ManifestAndRateCardBuilder({
       {/* SECTION B: CHARTER PRICING BASIS LOCK, INCOTERMS 2020 HANDOVER & MULTI-LINE RATE CARD */}
       {(section === 'ALL' || section === 'RATE_CARD') && (
         <div className="space-y-4">
-          {/* Charter Pricing Basis Lock (49.2 CBM/FEU) & Incoterms 2020 Handover */}
+          {/* Charter Pricing Basis Lock (49.2 CBM/FEU for Sea/Multimodal; Air ULD/Charter for Air; hidden for Road-Only/Warehouse) */}
+          {(showsCharterSeaControls || showsCharterAirControls) && (
           <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/80 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-extrabold text-amber-300">
                 <Lock className="h-4 w-4 text-amber-400" />
                 <span>
-                  {t(
-                    'Charter Pricing Basis Lock (49.2 CBM/FEU) & Incoterms 2020 Handover Liability',
-                    'قفل أساس تسعير الاستئجار (49.2 م³/FEU) ونقطة تسليم Incoterms 2020'
-                  )}
+                  {showsCharterSeaControls
+                    ? t(
+                        'Charter Pricing Basis Lock (49.2 CBM/FEU) & Incoterms 2020 Handover Liability',
+                        'قفل أساس تسعير الاستئجار (49.2 م³/FEU) ونقطة تسليم Incoterms 2020'
+                      )
+                    : t(
+                        'Air Cargo Charter Pricing Basis (ULD / Multi-Stop) & Incoterms 2020 Handover',
+                        'أساس تسعير الاستئجار الجوي (ULD / متعدد المحطات) ونقطة تسليم Incoterms 2020'
+                      )}
                 </span>
               </div>
-              <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                {charterTerms.conversion_ratio_locked
-                  ? `LOCKED ${charterTerms.cbm_per_feu_ratio} CBM/FEU`
-                  : `RATIO ${charterTerms.cbm_per_feu_ratio} CBM/FEU`}
-              </span>
+              {showsCharterSeaControls && (
+                <span className="rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                  {charterTerms.conversion_ratio_locked
+                    ? `LOCKED ${charterTerms.cbm_per_feu_ratio} CBM/FEU`
+                    : `RATIO ${charterTerms.cbm_per_feu_ratio} CBM/FEU`}
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
@@ -759,7 +814,9 @@ export function ManifestAndRateCardBuilder({
                   }
                   className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-amber-300 font-bold"
                 >
-                  {PRICING_BASIS_MODES.map((pb) => (
+                  {PRICING_BASIS_MODES.filter((pb) =>
+                    showsCharterSeaControls ? true : pb !== 'PER_FEU_INDICATIVE'
+                  ).map((pb) => (
                     <option key={pb} value={pb}>
                       {isAr ? PRICING_BASIS_LABELS[pb].ar : PRICING_BASIS_LABELS[pb].en}
                     </option>
@@ -767,26 +824,28 @@ export function ManifestAndRateCardBuilder({
                 </select>
               </label>
 
-              <label className="space-y-1">
-                <span className="font-bold text-slate-300">
-                  {t('Locked CBM/FEU Ratio', 'معامل التحويل (CBM/FEU)')}
-                </span>
-                <input
-                  type="number"
-                  step="0.1"
-                  min={10}
-                  max={100}
-                  value={charterTerms.cbm_per_feu_ratio}
-                  disabled={charterTerms.conversion_ratio_locked}
-                  onChange={(e) =>
-                    updateCharterTerms({
-                      cbm_per_feu_ratio: Math.max(10, Number(e.target.value) || DEFAULT_CBM_PER_FEU_RATIO),
-                    })
-                  }
-                  className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-60"
-                  dir="ltr"
-                />
-              </label>
+              {showsCharterSeaControls && (
+                <label className="space-y-1">
+                  <span className="font-bold text-slate-300">
+                    {t('Locked CBM/FEU Ratio', 'معامل التحويل (CBM/FEU)')}
+                  </span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min={10}
+                    max={100}
+                    value={charterTerms.cbm_per_feu_ratio}
+                    disabled={charterTerms.conversion_ratio_locked}
+                    onChange={(e) =>
+                      updateCharterTerms({
+                        cbm_per_feu_ratio: Math.max(10, Number(e.target.value) || DEFAULT_CBM_PER_FEU_RATIO),
+                      })
+                    }
+                    className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100 disabled:opacity-60"
+                    dir="ltr"
+                  />
+                </label>
+              )}
 
               <label className="space-y-1">
                 <span className="font-bold text-slate-300">
@@ -799,7 +858,9 @@ export function ManifestAndRateCardBuilder({
                   }
                   className="w-full rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-100"
                 >
-                  {HANDOVER_POINTS.map((hp) => (
+                  {HANDOVER_POINTS.filter((hp) =>
+                    showsCharterSeaControls ? true : hp !== 'QUAYSIDE_TALLY_SIGNED'
+                  ).map((hp) => (
                     <option key={hp} value={hp}>
                       {isAr ? HANDOVER_POINT_LABELS[hp].ar : HANDOVER_POINT_LABELS[hp].en}
                     </option>
@@ -809,14 +870,16 @@ export function ManifestAndRateCardBuilder({
             </div>
 
             <div className="flex flex-wrap gap-4 text-xs text-slate-200 pt-1">
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={charterTerms.conversion_ratio_locked}
-                  onChange={(e) => updateCharterTerms({ conversion_ratio_locked: e.target.checked })}
-                />
-                <span className="font-bold">{t('Lock 49.2 CBM/FEU Ratio', 'قفل معامل 49.2 CBM/FEU')}</span>
-              </label>
+              {showsCharterSeaControls && (
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={charterTerms.conversion_ratio_locked}
+                    onChange={(e) => updateCharterTerms({ conversion_ratio_locked: e.target.checked })}
+                  />
+                  <span className="font-bold">{t('Lock 49.2 CBM/FEU Ratio', 'قفل معامل 49.2 CBM/FEU')}</span>
+                </label>
+              )}
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -827,16 +890,18 @@ export function ManifestAndRateCardBuilder({
                 />
                 <span className="font-bold">{t('War-Risk Insurance Included', 'يشمل تأمين مخاطر الحرب')}</span>
               </label>
-              <label className="inline-flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={charterTerms.stevedoring_shunting_included}
-                  onChange={(e) =>
-                    updateCharterTerms({ stevedoring_shunting_included: e.target.checked })
-                  }
-                />
-                <span className="font-bold">{t('Stevedoring & Quayside Shunting', 'يشمل التفريغ والمناولة بالرصيف')}</span>
-              </label>
+              {showsCharterSeaControls && (
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={charterTerms.stevedoring_shunting_included}
+                    onChange={(e) =>
+                      updateCharterTerms({ stevedoring_shunting_included: e.target.checked })
+                    }
+                  />
+                  <span className="font-bold">{t('Stevedoring & Quayside Shunting', 'يشمل التفريغ والمناولة بالرصيف')}</span>
+                </label>
+              )}
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -847,6 +912,7 @@ export function ManifestAndRateCardBuilder({
               </label>
             </div>
           </div>
+          )}
 
         <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/75 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -932,7 +998,7 @@ export function ManifestAndRateCardBuilder({
                     }}
                     className="md:col-span-3 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-[11px] text-amber-300 font-bold"
                   >
-                    {PRICING_CATEGORIES.map((cat) => (
+                    {allowedPricingCategories.map((cat) => (
                       <option key={cat} value={cat}>
                         {isAr ? PRICING_LINE_CATEGORY_LABELS[cat].ar : PRICING_LINE_CATEGORY_LABELS[cat].en}
                       </option>
@@ -1031,19 +1097,28 @@ export function ManifestAndRateCardBuilder({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-400">
-                {t('Trucks / TEUs / Indicative FEUs', 'الشاحنات / TEUs / FEU القياسية')}
+                {showsCharterSeaControls
+                  ? t('Units / TEUs / Indicative FEUs', 'الوحدات / TEUs / FEU القياسية')
+                  : showsCharterAirControls
+                    ? t('Air ULDs & Volume (CBM)', 'وحدات ULD والحجم (CBM)')
+                    : t('Land Units & Volume (CBM)', 'الشاحنات والحجم (CBM)')}
               </div>
               <div className="font-mono font-extrabold text-amber-300 mt-0.5" dir="ltr">
-                {summary.total_trucks} TRK · {summary.total_teus} TEU · {summary.indicative_feus_from_cbm} FEU ({summary.total_cbm} m³)
+                {allowedEquipmentGroups.includes('TRUCK') ? `${summary.total_trucks} TRK · ` : ''}
+                {showsCharterSeaControls ? `${summary.total_teus} TEU · ${summary.indicative_feus_from_cbm} FEU · ` : ''}
+                {showsCharterAirControls && !showsCharterSeaControls ? `${summary.total_air_units} ULD · ` : ''}
+                {summary.total_cbm} m³
               </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2">
               <div className="text-[10px] font-bold uppercase text-slate-400">
-                {t('Weight, Units & SLED Quarantine', 'الوزن والطبالي وحالة الحجر SLED')}
+                {showsSledQuarantine
+                  ? t('Weight, Units & SLED Quarantine', 'الوزن والطبالي وحالة الحجر SLED')
+                  : t('Weight & Packaging Units', 'الوزن والطبالي')}
               </div>
               <div className="font-mono font-extrabold text-sky-300 mt-0.5" dir="ltr">
                 {summary.total_weight_kg.toLocaleString()} kg · {summary.total_pallets} Plt
-                {summary.quarantined_lots_count > 0 && (
+                {showsSledQuarantine && summary.quarantined_lots_count > 0 && (
                   <span className="text-rose-400"> · {summary.quarantined_lots_count} HOLD</span>
                 )}
               </div>

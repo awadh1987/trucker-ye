@@ -1210,7 +1210,8 @@ export function ShipperOperationsConsole() {
             {/* Phase 12 Multi-Unit Cargo Manifest (FM-Sheet) & Multi-Line Rate Card Builder */}
             <ManifestAndRateCardBuilder
               locale={locale}
-              isUnNgoZeroFee={String(user?.tenant_type || '').toUpperCase().includes('NGO')}
+              tenantType={normalizeCanonicalTenantType(user?.tenant_type, user?.role)}
+              isUnNgoZeroFee={isUnNgoTenant}
               equipmentUnits={manifestEquipmentUnits}
               onEquipmentUnitsChange={setManifestEquipmentUnits}
               cargoLines={manifestCargoLines}

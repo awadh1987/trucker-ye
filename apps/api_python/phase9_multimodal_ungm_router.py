@@ -39,6 +39,10 @@ from apps.api_python.models import (
     TenderQaBroadcast,
     User,
 )
+from apps.api_python.phase12_router import (
+    TENANT_CAPABILITY_PROFILES,
+    _resolve_actor_canonical_tenant_type,
+)
 from apps.api_python.tenant_db import get_tenant_async_session
 
 router = APIRouter(prefix="/api/v2/phase9", tags=["Phase 9 Multimodal & Sealed-Tender Procurement"])
@@ -219,6 +223,24 @@ async def quote_multimodal_landed_cost(
 ) -> dict[str, Any]:
     """Compute integer-cent landed cost for SEA/AIR/ROAD/RAIL with optional active CustomsExemption waiver."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    profile = TENANT_CAPABILITY_PROFILES.get(
+        canonical_type, TENANT_CAPABILITY_PROFILES["CARRIER_FLEET"]
+    )
+    norm_mode = "ROAD" if body.transport_mode.strip().upper() == "LAND" else body.transport_mode.strip().upper()
+    if canonical_type != "PLATFORM_SUPER_ADMIN" and norm_mode not in profile.get("allowed_modes", []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Forbidden: Transport mode '{norm_mode}' is not permitted for tenant type "
+                f"'{canonical_type}' (allowed: {profile.get('allowed_modes', [])})."
+            ),
+        )
+    if body.exemption_id is not None and not profile.get("can_issue_exemptions", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Tenant type '{canonical_type}' cannot apply customs exemption waivers.",
+        )
     ref_ok, ref_code = validate_transport_reference(body.transport_mode, body.master_bl_or_awb)
     if not ref_ok:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=ref_code)
@@ -271,8 +293,20 @@ async def create_customs_exemption(
     actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
-    """Register a tenant-scoped humanitarian/UNGM or commercial customs exemption certificate."""
+    """Register a tenant-scoped customs exemption certificate (strictly restricted to authorized tenant types)."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    profile = TENANT_CAPABILITY_PROFILES.get(
+        canonical_type, TENANT_CAPABILITY_PROFILES["CARRIER_FLEET"]
+    )
+    if not profile.get("can_issue_exemptions", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(
+                f"Forbidden: Tenant type '{canonical_type}' is not authorized to issue "
+                "customs exemption certificates."
+            ),
+        )
     now = datetime.now(timezone.utc)
     issued = body.issued_at or now
     computed_status = _classify_exemption_status(body.expires_at)
@@ -355,8 +389,20 @@ async def promote_pr_to_ungm_tender(
     actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
-    """Step 1->2 of UNGM flow: promote an approved Purchase Requisition (PR) to a sealed RFQ/Tender."""
+    """Step 1->2 of sealed-tender flow: promote an approved Purchase Requisition (PR) to a sealed RFQ/Tender."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
+    profile = TENANT_CAPABILITY_PROFILES.get(
+        canonical_type, TENANT_CAPABILITY_PROFILES["CARRIER_FLEET"]
+    )
+    if not profile.get("can_publish_tenders", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Tenant type '{canonical_type}' cannot promote PRs into published tenders.",
+        )
+    derived_issuer_type = (
+        "SHIPPER_COMPANY" if canonical_type == "SHIPPER_COMMERCIAL" else "UN_NGO"
+    )
     pr = await session.scalar(
         select(ProcurementRequisitionRecord).where(ProcurementRequisitionRecord.id == body.pr_id)
     )
@@ -375,18 +421,18 @@ async def promote_pr_to_ungm_tender(
         tender_number=tender_number,
         tenant_id=str(scoped_tid) if scoped_tid else pr.tenant_id,
         tenant_slug=pr.tenant_slug or actor.tenant_slug,
-        issuer_type="UN_NGO",
+        issuer_type=derived_issuer_type,
         title=pr.title,
         tender_type=body.tender_type,
-        cluster_or_sector="FSAC",
+        cluster_or_sector="COMMERCIAL_CARGO" if derived_issuer_type == "SHIPPER_COMPANY" else "FSAC",
         donor_or_grant_ref=pr.donor_or_cost_center,
         origin=pr.origin,
         destination=pr.destination,
         pricing_mode=pr.pricing_mode,
         currency=pr.currency,
         estimated_budget_cents=pr.estimated_budget_cents,
-        min_certified_trucks=body.min_certified_trucks,
-        require_un_ngo_standards=True,
+        min_certified_trucks=body.min_certified_trucks if derived_issuer_type == "UN_NGO" else 0,
+        require_un_ngo_standards=(derived_issuer_type == "UN_NGO"),
         submission_deadline=body.bid_opening_at.date().isoformat(),
         status="BIDDING_OPEN",
         is_sealed=body.is_sealed,

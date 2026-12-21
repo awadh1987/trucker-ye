@@ -55,6 +55,7 @@ export interface PartyWorkspaceNavProps {
   tierNameEn: string;
   tierNameAr: string;
   showsFleetWidgets?: boolean;
+  showsMultiTruckDispatch?: boolean;
   capabilityBadgeEn?: string;
   capabilityBadgeAr?: string;
   dbRouting?: TenantDbRoutingPublic | null;
@@ -89,6 +90,7 @@ export function PartyWorkspaceNav({
   tierNameEn,
   tierNameAr,
   showsFleetWidgets = true,
+  showsMultiTruckDispatch,
   capabilityBadgeEn,
   capabilityBadgeAr,
   dbRouting,
@@ -160,7 +162,7 @@ export function PartyWorkspaceNav({
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
             <span>
               {kybApproved
-                ? showsFleetWidgets
+                ? showsFleetWidgets && (showsMultiTruckDispatch ?? showsFleetWidgets)
                   ? t(
                       `Qualified (${certifiedTrucksCount}/5 Sealed Tenders)`,
                       `مؤهل (${certifiedTrucksCount}/5 مناقصات)`

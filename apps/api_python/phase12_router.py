@@ -58,6 +58,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "OPERATIONS", "MULTIMODAL", "TENDERS", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": True,
+        "can_bid_on_tenders": False,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD", "SEA", "AIR"],
+        "allowed_equipment_groups": ["TRUCK", "SEA_CONTAINER", "AIR_CARGO"],
         "platform_fee_pct": 3.5,
         "primary_cta": "+ New Shipment / RFQ",
     },
@@ -67,6 +74,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "TENDERS", "MULTIMODAL", "PROCUREMENT", "OPERATIONS", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": True,
+        "can_bid_on_tenders": False,
+        "can_issue_exemptions": True,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD", "SEA", "AIR"],
+        "allowed_equipment_groups": ["TRUCK", "SEA_CONTAINER", "AIR_CARGO"],
         "platform_fee_pct": 0.0,
         "primary_cta": "+ Publish Tender / Manifest",
     },
@@ -76,6 +90,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "FLEET", "USERS", "OPERATIONS", "TENDERS", "PROCUREMENT", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["MULTIMODAL"],
         "shows_fleet_widgets": True,
+        "shows_multi_truck_dispatch": True,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD"],
+        "allowed_equipment_groups": ["TRUCK"],
         "platform_fee_pct": 3.5,
         "primary_cta": "+ Register Truck / Bid",
     },
@@ -85,6 +106,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "FLEET", "OPERATIONS", "TENDERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["USERS", "PROCUREMENT", "MULTIMODAL"],
         "shows_fleet_widgets": True,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD"],
+        "allowed_equipment_groups": ["TRUCK"],
         "platform_fee_pct": 3.5,
         "primary_cta": "+ Find Load",
     },
@@ -94,6 +122,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "MULTIMODAL", "OPERATIONS", "TENDERS", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["SEA"],
+        "allowed_equipment_groups": ["SEA_CONTAINER"],
         "platform_fee_pct": 2.5,
         "primary_cta": "+ Publish Voyage / B/L",
     },
@@ -103,6 +138,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "MULTIMODAL", "OPERATIONS", "TENDERS", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["AIR"],
+        "allowed_equipment_groups": ["AIR_CARGO"],
         "platform_fee_pct": 2.5,
         "primary_cta": "+ Publish Flight / e-AWB",
     },
@@ -112,6 +154,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "MULTIMODAL", "OPERATIONS", "TENDERS", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": True,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD", "SEA", "AIR"],
+        "allowed_equipment_groups": ["TRUCK", "SEA_CONTAINER", "AIR_CARGO"],
         "platform_fee_pct": 2.0,
         "primary_cta": "+ New Clearance File",
     },
@@ -121,6 +170,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "FLEET", "MULTIMODAL", "OPERATIONS", "TENDERS", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": [],
         "shows_fleet_widgets": True,
+        "shows_multi_truck_dispatch": True,
+        "can_publish_tenders": True,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": True,
+        "can_switch_cross_type_filters": True,
+        "allowed_modes": ["ROAD", "SEA", "AIR", "RAIL"],
+        "allowed_equipment_groups": ["TRUCK", "SEA_CONTAINER", "AIR_CARGO"],
         "platform_fee_pct": 3.0,
         "primary_cta": "+ New Multimodal Job",
     },
@@ -130,6 +186,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "OPERATIONS", "MULTIMODAL", "PROCUREMENT", "USERS", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": ["FLEET", "TENDERS"],
         "shows_fleet_widgets": False,
+        "shows_multi_truck_dispatch": False,
+        "can_publish_tenders": False,
+        "can_bid_on_tenders": False,
+        "can_issue_exemptions": False,
+        "can_switch_cross_type_filters": False,
+        "allowed_modes": ["ROAD"],
+        "allowed_equipment_groups": ["TRUCK"],
         "platform_fee_pct": 2.0,
         "primary_cta": "+ Receive GRN / Stock",
     },
@@ -139,6 +202,13 @@ TENANT_CAPABILITY_PROFILES: dict[str, dict[str, Any]] = {
         "enabled_tabs": ["OVERVIEW", "FLEET", "USERS", "OPERATIONS", "MULTIMODAL", "TENDERS", "PROCUREMENT", "VAULT", "KYB", "CHAT", "BRANDING"],
         "hidden_tabs": [],
         "shows_fleet_widgets": True,
+        "shows_multi_truck_dispatch": True,
+        "can_publish_tenders": True,
+        "can_bid_on_tenders": True,
+        "can_issue_exemptions": True,
+        "can_switch_cross_type_filters": True,
+        "allowed_modes": ["ROAD", "SEA", "AIR", "RAIL"],
+        "allowed_equipment_groups": ["TRUCK", "SEA_CONTAINER", "AIR_CARGO"],
         "platform_fee_pct": 0.0,
         "primary_cta": "Control Tower",
     },
@@ -227,6 +297,53 @@ def _enforce_tender_category_scope(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Forbidden: Only UN_NGO_HUMANITARIAN or PLATFORM_SUPER_ADMIN tenants may apply 0% UN/NGO zero-fee pricing.",
             )
+    elif is_un_ngo_zero_fee:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Tenant type {canonical_tenant_type} cannot apply 0% UN/NGO zero-fee pricing.",
+        )
+
+
+def _enforce_modality_and_equipment_scope(
+    canonical_tenant_type: str,
+    *,
+    equipment_units: list[EquipmentUnitInput] | None = None,
+    pricing_lines: list[PricingRateLineInput] | None = None,
+    require_tender_publisher: bool = False,
+) -> None:
+    """Enforce universal pairwise (VS) modality, equipment-group, exemption, and publisher guards."""
+    if canonical_tenant_type == "PLATFORM_SUPER_ADMIN":
+        return
+    profile = TENANT_CAPABILITY_PROFILES.get(
+        canonical_tenant_type, TENANT_CAPABILITY_PROFILES["CARRIER_FLEET"]
+    )
+    if require_tender_publisher and not profile.get("can_publish_tenders", False):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Tenant type {canonical_tenant_type} cannot publish or mutate tender specifications.",
+        )
+    allowed_groups = set(profile.get("allowed_equipment_groups", []))
+    if equipment_units:
+        for unit in equipment_units:
+            grp = (unit.group or "").strip().upper()
+            if grp and grp not in allowed_groups:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"Forbidden: Equipment group '{grp}' is not permitted for tenant type "
+                        f"'{canonical_tenant_type}' (allowed: {sorted(allowed_groups)})."
+                    ),
+                )
+    if pricing_lines and not profile.get("can_issue_exemptions", False):
+        for pl in pricing_lines:
+            if (pl.category or "").strip().upper() == "EXEMPTION_FEE":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail=(
+                        f"Forbidden: Tenant type '{canonical_tenant_type}' cannot submit "
+                        "EXEMPTION_FEE rate lines."
+                    ),
+                )
 
 
 @router.get("/taxonomy")
@@ -558,6 +675,11 @@ async def save_shipment_manifest_and_rates(
         actor_canonical_type,
         is_un_ngo_zero_fee=body.is_un_ngo_zero_fee,
     )
+    _enforce_modality_and_equipment_scope(
+        actor_canonical_type,
+        equipment_units=body.equipment_units,
+        pricing_lines=body.pricing_lines,
+    )
 
     if (
         shipment.conversion_ratio_locked
@@ -635,6 +757,12 @@ async def save_tender_manifest_and_rates(
         actor_canonical_type,
         tender_issuer_type=tender.issuer_type,
         is_un_ngo_zero_fee=body.is_un_ngo_zero_fee,
+    )
+    _enforce_modality_and_equipment_scope(
+        actor_canonical_type,
+        equipment_units=body.equipment_units,
+        pricing_lines=body.pricing_lines,
+        require_tender_publisher=True,
     )
 
     if (
@@ -752,6 +880,10 @@ async def publish_phase12_tender_document(
     _enforce_tender_category_scope(
         actor_canonical_type,
         tender_issuer_type=tender.issuer_type,
+    )
+    _enforce_modality_and_equipment_scope(
+        actor_canonical_type,
+        require_tender_publisher=True,
     )
 
     existing_ver = (

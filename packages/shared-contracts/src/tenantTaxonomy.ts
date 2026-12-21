@@ -69,6 +69,10 @@ export interface TenantKpiSpec {
   accent: 'amber' | 'emerald' | 'sky' | 'violet';
 }
 
+export type TransportModalityCode = 'ROAD' | 'SEA' | 'AIR' | 'RAIL';
+export type EquipmentGroupCode = 'TRUCK' | 'SEA_CONTAINER' | 'AIR_CARGO';
+export type TenderIssuerScopeMode = 'UN_NGO' | 'SHIPPER_COMPANY' | 'BOTH' | 'NONE';
+
 export interface TenantCapabilityProfile {
   canonicalType: CanonicalTenantType;
   identityEn: string;
@@ -79,6 +83,20 @@ export interface TenantCapabilityProfile {
   showsFleetWidgets: boolean;
   canPublishTenders: boolean;
   canBidOnTenders: boolean;
+  /** Pairwise & multi-way (VS) cross-tenant-type isolation controls */
+  allowedModes: readonly TransportModalityCode[];
+  allowedEquipmentGroups: readonly EquipmentGroupCode[];
+  allowedTenderIssuerScope: TenderIssuerScopeMode;
+  canSwitchCrossTypeFilters: boolean;
+  showsMultiTruckDispatch: boolean;
+  showsHrRoleMatrix: boolean;
+  showsExemptionControls: boolean;
+  showsWarehouseBinSledControls: boolean;
+  showsCustomsHsAcdControls: boolean;
+  showsSeaVesselBlControls: boolean;
+  showsAirUldAwbControls: boolean;
+  showsBidderEligibilityBanner: boolean;
+  showsFuelAdvanceCtas: boolean;
   enabledTabs: readonly WorkspaceCapabilityTabId[];
   hiddenTabs: readonly WorkspaceCapabilityTabId[];
   primaryCtaEn: string;
@@ -99,6 +117,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: false,
     canPublishTenders: true,
     canBidOnTenders: false,
+    allowedModes: ['ROAD', 'SEA', 'AIR'],
+    allowedEquipmentGroups: ['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'],
+    allowedTenderIssuerScope: 'SHIPPER_COMPANY',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: true,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'OPERATIONS', 'MULTIMODAL', 'TENDERS', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET'],
     primaryCtaEn: '+ New Shipment / RFQ',
@@ -122,6 +153,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: false,
     canPublishTenders: true,
     canBidOnTenders: false,
+    allowedModes: ['ROAD', 'SEA', 'AIR'],
+    allowedEquipmentGroups: ['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'],
+    allowedTenderIssuerScope: 'UN_NGO',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: true,
+    showsWarehouseBinSledControls: true,
+    showsCustomsHsAcdControls: true,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'TENDERS', 'MULTIMODAL', 'PROCUREMENT', 'OPERATIONS', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET'],
     primaryCtaEn: '+ Publish Tender / Manifest',
@@ -145,6 +189,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: true,
     canPublishTenders: false,
     canBidOnTenders: true,
+    allowedModes: ['ROAD'],
+    allowedEquipmentGroups: ['TRUCK'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: true,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: false,
+    showsSeaVesselBlControls: false,
+    showsAirUldAwbControls: false,
+    showsBidderEligibilityBanner: true,
+    showsFuelAdvanceCtas: true,
     enabledTabs: ['OVERVIEW', 'FLEET', 'USERS', 'OPERATIONS', 'TENDERS', 'PROCUREMENT', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['MULTIMODAL'],
     primaryCtaEn: '+ Register Truck / Bid',
@@ -168,6 +225,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: true,
     canPublishTenders: false,
     canBidOnTenders: true,
+    allowedModes: ['ROAD'],
+    allowedEquipmentGroups: ['TRUCK'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: false,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: false,
+    showsSeaVesselBlControls: false,
+    showsAirUldAwbControls: false,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: true,
     enabledTabs: ['OVERVIEW', 'FLEET', 'OPERATIONS', 'TENDERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['USERS', 'PROCUREMENT', 'MULTIMODAL'],
     primaryCtaEn: '+ Find Load',
@@ -191,6 +261,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: false,
     canPublishTenders: false,
     canBidOnTenders: true,
+    allowedModes: ['SEA'],
+    allowedEquipmentGroups: ['SEA_CONTAINER'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: false,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: false,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'MULTIMODAL', 'OPERATIONS', 'TENDERS', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET'],
     primaryCtaEn: '+ Publish Voyage / B/L',
@@ -214,6 +297,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: false,
     canPublishTenders: false,
     canBidOnTenders: true,
+    allowedModes: ['AIR'],
+    allowedEquipmentGroups: ['AIR_CARGO'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: false,
+    showsSeaVesselBlControls: false,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'MULTIMODAL', 'OPERATIONS', 'TENDERS', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET'],
     primaryCtaEn: '+ Publish Flight / e-AWB',
@@ -237,6 +333,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: false,
     canPublishTenders: false,
     canBidOnTenders: true,
+    allowedModes: ['ROAD', 'SEA', 'AIR'],
+    allowedEquipmentGroups: ['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: true,
+    showsWarehouseBinSledControls: false,
+    showsCustomsHsAcdControls: true,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'MULTIMODAL', 'OPERATIONS', 'TENDERS', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET'],
     primaryCtaEn: '+ New Clearance File',
@@ -260,6 +369,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: true,
     canPublishTenders: true,
     canBidOnTenders: true,
+    allowedModes: ['ROAD', 'SEA', 'AIR', 'RAIL'],
+    allowedEquipmentGroups: ['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'],
+    allowedTenderIssuerScope: 'BOTH',
+    canSwitchCrossTypeFilters: true,
+    showsMultiTruckDispatch: true,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: true,
+    showsWarehouseBinSledControls: true,
+    showsCustomsHsAcdControls: true,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: true,
+    showsFuelAdvanceCtas: true,
     enabledTabs: ['OVERVIEW', 'FLEET', 'MULTIMODAL', 'OPERATIONS', 'TENDERS', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: [],
     primaryCtaEn: '+ New Multimodal Job',
@@ -281,8 +403,21 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     badgeAr: 'مشغل مستودعات',
     platformFeePct: 2.0,
     showsFleetWidgets: false,
-    canPublishTenders: true,
+    canPublishTenders: false,
     canBidOnTenders: false,
+    allowedModes: ['ROAD'],
+    allowedEquipmentGroups: ['TRUCK'],
+    allowedTenderIssuerScope: 'NONE',
+    canSwitchCrossTypeFilters: false,
+    showsMultiTruckDispatch: false,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: false,
+    showsWarehouseBinSledControls: true,
+    showsCustomsHsAcdControls: false,
+    showsSeaVesselBlControls: false,
+    showsAirUldAwbControls: false,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: false,
     enabledTabs: ['OVERVIEW', 'OPERATIONS', 'MULTIMODAL', 'PROCUREMENT', 'USERS', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: ['FLEET', 'TENDERS'],
     primaryCtaEn: '+ Receive GRN / Stock',
@@ -306,6 +441,19 @@ export const TENANT_CAPABILITY_MATRIX: Record<CanonicalTenantType, TenantCapabil
     showsFleetWidgets: true,
     canPublishTenders: true,
     canBidOnTenders: true,
+    allowedModes: ['ROAD', 'SEA', 'AIR', 'RAIL'],
+    allowedEquipmentGroups: ['TRUCK', 'SEA_CONTAINER', 'AIR_CARGO'],
+    allowedTenderIssuerScope: 'BOTH',
+    canSwitchCrossTypeFilters: true,
+    showsMultiTruckDispatch: true,
+    showsHrRoleMatrix: true,
+    showsExemptionControls: true,
+    showsWarehouseBinSledControls: true,
+    showsCustomsHsAcdControls: true,
+    showsSeaVesselBlControls: true,
+    showsAirUldAwbControls: true,
+    showsBidderEligibilityBanner: false,
+    showsFuelAdvanceCtas: true,
     enabledTabs: ['OVERVIEW', 'FLEET', 'USERS', 'OPERATIONS', 'MULTIMODAL', 'TENDERS', 'PROCUREMENT', 'VAULT', 'KYB', 'CHAT', 'BRANDING'],
     hiddenTabs: [],
     primaryCtaEn: 'Control Tower',
@@ -390,4 +538,35 @@ export function isTabEnabledForTenant(
 ): boolean {
   const profile = getTenantCapabilityProfile(rawTenantType, roleHint);
   return profile.enabledTabs.includes(tabId) && !profile.hiddenTabs.includes(tabId);
+}
+
+export function isModalityAllowedForTenant(
+  mode: string,
+  rawTenantType?: string | null,
+  roleHint?: string | null
+): boolean {
+  const profile = getTenantCapabilityProfile(rawTenantType, roleHint);
+  const norm = String(mode || '').trim().toUpperCase();
+  const mapped = (norm === 'LAND' ? 'ROAD' : norm) as TransportModalityCode;
+  return profile.allowedModes.includes(mapped);
+}
+
+export function isEquipmentGroupAllowedForTenant(
+  group: EquipmentGroupCode,
+  rawTenantType?: string | null,
+  roleHint?: string | null
+): boolean {
+  const profile = getTenantCapabilityProfile(rawTenantType, roleHint);
+  return profile.allowedEquipmentGroups.includes(group);
+}
+
+export function canTenantIssueTenderType(
+  issuerType: 'UN_NGO' | 'SHIPPER_COMPANY',
+  rawTenantType?: string | null,
+  roleHint?: string | null
+): boolean {
+  const profile = getTenantCapabilityProfile(rawTenantType, roleHint);
+  if (!profile.canPublishTenders) return false;
+  if (profile.allowedTenderIssuerScope === 'BOTH') return true;
+  return profile.allowedTenderIssuerScope === issuerType;
 }

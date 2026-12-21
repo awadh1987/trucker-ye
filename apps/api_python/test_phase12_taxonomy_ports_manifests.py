@@ -669,5 +669,158 @@ async def test_phase12_api_ports_xlsx_import_and_tender_docs_audit(
                 },
             )
             assert res_comm_zero_fee.status_code == 403
+
+            # 6. Exhaustive Pairwise (VS) Mode, Equipment, Exemption & Publisher Guards (Phase 9 & Phase 12)
+            tid_sea = uuid.uuid4()
+            tid_air = uuid.uuid4()
+            tid_wh = uuid.uuid4()
+            tid_broker = uuid.uuid4()
+            uid_sea = uuid.uuid4()
+            uid_air = uuid.uuid4()
+            uid_wh = uuid.uuid4()
+            uid_broker = uuid.uuid4()
+            db_session.add_all(
+                [
+                    Tenant(
+                        id=tid_sea,
+                        slug="redsea-line",
+                        name_en="Red Sea Shipping Line",
+                        name_ar="الخط البحري",
+                        tenant_type=TenantType.SEA_CARRIER_LINE,
+                        canonical_tenant_type="SEA_CARRIER_LINE",
+                        default_currency=CurrencyCode.USD,
+                        default_locale=LocaleCode.EN,
+                    ),
+                    Tenant(
+                        id=tid_air,
+                        slug="yemenia-cargo",
+                        name_en="Yemenia Air Cargo",
+                        name_ar="الشحن الجوي",
+                        tenant_type=TenantType.AIR_CARRIER_CARGO,
+                        canonical_tenant_type="AIR_CARRIER_CARGO",
+                        default_currency=CurrencyCode.USD,
+                        default_locale=LocaleCode.EN,
+                    ),
+                    Tenant(
+                        id=tid_wh,
+                        slug="aden-bonded-wh",
+                        name_en="Aden Bonded Warehouse",
+                        name_ar="مستودع عدن الجمركي",
+                        tenant_type=TenantType.WAREHOUSE_OPERATOR,
+                        canonical_tenant_type="WAREHOUSE_OPERATOR",
+                        default_currency=CurrencyCode.USD,
+                        default_locale=LocaleCode.EN,
+                    ),
+                    Tenant(
+                        id=tid_broker,
+                        slug="shahen-customs",
+                        name_en="Shahen Customs Broker",
+                        name_ar="مخلص شحن الجمركي",
+                        tenant_type=TenantType.CUSTOMS_BROKER,
+                        canonical_tenant_type="CUSTOMS_BROKER",
+                        default_currency=CurrencyCode.USD,
+                        default_locale=LocaleCode.EN,
+                    ),
+                ]
+            )
+            await db_session.commit()
+
+            hdr_sea = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_sea, role='ACCOUNTANT', email='ops@redsea.ye', tenant_id=tid_sea, tenant_slug='redsea-line')}"
+            }
+            hdr_air = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_air, role='ACCOUNTANT', email='ops@air.ye', tenant_id=tid_air, tenant_slug='yemenia-cargo')}"
+            }
+            hdr_wh = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_wh, role='ACCOUNTANT', email='ops@wh.ye', tenant_id=tid_wh, tenant_slug='aden-bonded-wh')}"
+            }
+            hdr_broker = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid_broker, role='ACCOUNTANT', email='ops@broker.ye', tenant_id=tid_broker, tenant_slug='shahen-customs')}"
+            }
+
+            # SEA_CARRIER_LINE vs AIR_CARRIER_CARGO vs CARRIER_FLEET mode isolation on landed-cost quote
+            res_sea_air_quote = await client.post(
+                "/api/v2/phase9/multimodal/landed-cost/quote",
+                headers=hdr_sea,
+                json={"transport_mode": "AIR", "cargo_declared_value_cents": 100000, "base_freight_cents": 25000},
+            )
+            assert res_sea_air_quote.status_code == 403
+
+            res_air_sea_quote = await client.post(
+                "/api/v2/phase9/multimodal/landed-cost/quote",
+                headers=hdr_air,
+                json={"transport_mode": "SEA", "cargo_declared_value_cents": 100000, "base_freight_cents": 25000},
+            )
+            assert res_air_sea_quote.status_code == 403
+
+            res_fleet_sea_quote = await client.post(
+                "/api/v2/phase9/multimodal/landed-cost/quote",
+                headers=hdr_bidder,
+                json={"transport_mode": "SEA", "cargo_declared_value_cents": 100000, "base_freight_cents": 25000},
+            )
+            assert res_fleet_sea_quote.status_code == 403
+
+            # SEA_CARRIER_LINE quoting SEA succeeds (200)
+            res_sea_ok = await client.post(
+                "/api/v2/phase9/multimodal/landed-cost/quote",
+                headers=hdr_sea,
+                json={"transport_mode": "SEA", "cargo_declared_value_cents": 100000, "base_freight_cents": 25000},
+            )
+            assert res_sea_ok.status_code == 200
+
+            # Exemption issuance: SHIPPER_COMMERCIAL / WAREHOUSE_OPERATOR / CARRIER_FLEET -> 403; CUSTOMS_BROKER -> 201
+            ex_payload = {
+                "certificate_number": "EXM-VS-2026-01",
+                "issuing_authority": "Yemen Customs Authority",
+                "transport_mode": "SEA",
+                "expires_at": "2028-01-01T00:00:00Z",
+            }
+            for blocked_hdr in (hdr_comm_poster, hdr_wh, hdr_bidder, hdr_sea, hdr_air):
+                res_ex_blk = await client.post(
+                    "/api/v2/phase9/customs-exemptions",
+                    headers=blocked_hdr,
+                    json=ex_payload,
+                )
+                assert res_ex_blk.status_code == 403
+
+            res_broker_ex = await client.post(
+                "/api/v2/phase9/customs-exemptions",
+                headers=hdr_broker,
+                json=ex_payload,
+            )
+            assert res_broker_ex.status_code == 201
+
+            # Pure carriers / brokers / warehouses cannot publish tender documents -> 403
+            res_broker_doc = await client.post(
+                "/api/v2/phase12/tenders/tnd-phase12-coto/documents",
+                headers=hdr_broker,
+                json={
+                    "doc_type": "RFP_ITB_PACK",
+                    "title": "Unauthorized Broker Pack",
+                    "file_url": "/docs/unauth.pdf",
+                },
+            )
+            assert res_broker_doc.status_code == 403
+
+            # Commercial shipper cannot submit EXEMPTION_FEE rate lines -> 403
+            res_comm_ex_rate = await client.put(
+                "/api/v2/phase12/tenders/tnd-phase12-commercial/manifest-and-rates",
+                headers=hdr_comm_poster,
+                json={
+                    "is_un_ngo_zero_fee": False,
+                    "pricing_basis": "PER_CBM",
+                    "cargo_lines": [],
+                    "pricing_lines": [
+                        {
+                            "line_no": 1,
+                            "description": "Illegal Exemption Fee",
+                            "category": "EXEMPTION_FEE",
+                            "rate_usd_cents": 25000,
+                            "quantity": 1,
+                        }
+                    ],
+                },
+            )
+            assert res_comm_ex_rate.status_code == 403
     finally:
         app.dependency_overrides.clear()

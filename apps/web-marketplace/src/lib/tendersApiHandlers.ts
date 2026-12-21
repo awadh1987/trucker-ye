@@ -5,6 +5,7 @@ import {
   canonicalizePricingMode,
   computeTenderBidScore,
   evaluateBidderForTender,
+  getTenantCapabilityProfile,
   isTruckCertifiedForTender,
   normalizeCanonicalTenantType,
   normalizeShipmentPricingProfile,
@@ -109,19 +110,7 @@ function resolveTenantTenderScope(user: StoredUser) {
 
 function canIssueTender(user: StoredUser): boolean {
   if (isPlatformAdminUser(user)) return true;
-  if (isUnNgoUser(user)) return true;
-  const role = String(user.role || '').toUpperCase();
-  if (
-    role === 'SHIPPER_ADMIN' ||
-    role === 'WAREHOUSE_MANAGER' ||
-    role === 'BROKER_AGENT' ||
-    role === 'ACCOUNTANT'
-  ) {
-    return true;
-  }
-  return ['SHIPPER', 'HYBRID', 'BROKER', 'WAREHOUSE_3PL', 'NGO_HUMANITARIAN'].includes(
-    user.tenant_type
-  );
+  return getTenantCapabilityProfile(user.tenant_type, user.role).canPublishTenders;
 }
 
 function canManageTender(user: StoredUser, tender: TenderRecord): boolean {
@@ -860,6 +849,15 @@ export async function handleTendersPost(
 
   // 3. POST /api/v2/tenders/:id/bids — Submit Structured Bid (Enforces >= 5 Certified Trucks + UN/NGO Standards)
   if (path[1] && path[2] === 'bids' && path.length === 3) {
+    const callerCapability = getTenantCapabilityProfile(authUser.tenant_type, authUser.role);
+    if (!isAdmin && !callerCapability.canBidOnTenders) {
+      return NextResponse.json(
+        {
+          detail: `Forbidden: Tenant type ${callerCapability.canonicalType} cannot submit carrier bids on tenders.`,
+        },
+        { status: 403 }
+      );
+    }
     const tender = store.tenders.find(
       (td) => td.id === path[1] || td.tender_number.toLowerCase() === path[1].toLowerCase()
     );

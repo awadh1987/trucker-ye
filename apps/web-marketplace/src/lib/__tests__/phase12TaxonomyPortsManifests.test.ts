@@ -15,13 +15,17 @@ import {
   GLOBAL_PORTS_STARTER_PACK,
   TENANT_CAPABILITY_MATRIX,
   calculateManifestAndRateCardSummary,
+  canTenantIssueTenderType,
   getTenantCapabilityProfile,
+  isEquipmentGroupAllowedForTenant,
+  isModalityAllowedForTenant,
   isTabEnabledForTenant,
   normalizeCanonicalTenantType,
   searchGlobalPortsLocal,
 } from '../../../../../packages/shared-contracts/src/index';
 import { createSignedSessionToken } from '../authSecurity';
 import { getStore } from '../mockStore';
+import { handlePhase12Get, handlePhase12JsonPost } from '../phase12ApiHandlers';
 import { handleTendersGet, handleTendersPost } from '../tendersApiHandlers';
 
 // 1. Canonical 10-Type Tenant Taxonomy & Capability Matrix
@@ -343,6 +347,216 @@ async function runCrossTenantTendersApiIsolationAssertions() {
       issuer_type: 'UN_NGO',
     });
     assert.strictEqual(resShipperCrossPost.status, 403, 'SHIPPER_COMMERCIAL creating UN_NGO tender must return 403');
+
+    // =========================================================================
+    // 8. Exhaustive Pairwise & Multi-Way (VS) Matrix Assertions (All 10 Types)
+    // =========================================================================
+    // A) Cross-type switcher exclusivity: ONLY PLATFORM_SUPER_ADMIN and FREIGHT_FORWARDER_3PL
+    const switcherAllowed = CANONICAL_TENANT_TYPES.filter(
+      (tt) => TENANT_CAPABILITY_MATRIX[tt].canSwitchCrossTypeFilters
+    ).sort();
+    assert.deepEqual(switcherAllowed, ['FREIGHT_FORWARDER_3PL', 'PLATFORM_SUPER_ADMIN']);
+
+    // B) UN_NGO_HUMANITARIAN vs SHIPPER_COMMERCIAL
+    const ngoProf = TENANT_CAPABILITY_MATRIX.UN_NGO_HUMANITARIAN;
+    const shipProf = TENANT_CAPABILITY_MATRIX.SHIPPER_COMMERCIAL;
+    assert.equal(ngoProf.allowedTenderIssuerScope, 'UN_NGO');
+    assert.equal(shipProf.allowedTenderIssuerScope, 'SHIPPER_COMPANY');
+    assert.equal(ngoProf.showsExemptionControls, true);
+    assert.equal(shipProf.showsExemptionControls, false);
+    assert.equal(canTenantIssueTenderType('UN_NGO', 'UN_NGO_HUMANITARIAN'), true);
+    assert.equal(canTenantIssueTenderType('SHIPPER_COMPANY', 'UN_NGO_HUMANITARIAN'), false);
+    assert.equal(canTenantIssueTenderType('SHIPPER_COMPANY', 'SHIPPER_COMMERCIAL'), true);
+    assert.equal(canTenantIssueTenderType('UN_NGO', 'SHIPPER_COMMERCIAL'), false);
+
+    // C) Issuers vs Carriers / Owner-Operator
+    const fleetProf = TENANT_CAPABILITY_MATRIX.CARRIER_FLEET;
+    const ownerProf = TENANT_CAPABILITY_MATRIX.OWNER_OPERATOR;
+    assert.equal(ngoProf.showsFleetWidgets, false);
+    assert.equal(ngoProf.showsBidderEligibilityBanner, false);
+    assert.equal(ngoProf.showsFuelAdvanceCtas, false);
+    assert.equal(shipProf.showsFleetWidgets, false);
+    assert.equal(shipProf.showsBidderEligibilityBanner, false);
+    assert.equal(shipProf.showsFuelAdvanceCtas, false);
+    assert.equal(fleetProf.canPublishTenders, false);
+    assert.equal(fleetProf.showsExemptionControls, false);
+    assert.equal(ownerProf.canPublishTenders, false);
+    assert.equal(ownerProf.showsExemptionControls, false);
+
+    // D) CARRIER_FLEET vs OWNER_OPERATOR (multi-truck dispatch & HR/roles strictly isolated)
+    assert.equal(fleetProf.showsMultiTruckDispatch, true);
+    assert.equal(fleetProf.showsHrRoleMatrix, true);
+    assert.equal(fleetProf.showsBidderEligibilityBanner, true);
+    assert.equal(ownerProf.showsMultiTruckDispatch, false);
+    assert.equal(ownerProf.showsHrRoleMatrix, false);
+    assert.equal(ownerProf.showsBidderEligibilityBanner, false);
+    assert.equal(isTabEnabledForTenant('USERS', 'OWNER_OPERATOR'), false);
+    assert.equal(isTabEnabledForTenant('USERS', 'CARRIER_FLEET'), true);
+
+    // E) SEA_CARRIER_LINE vs AIR_CARRIER_CARGO vs CARRIER_FLEET (mode & equipment isolation)
+    assert.equal(isModalityAllowedForTenant('SEA', 'SEA_CARRIER_LINE'), true);
+    assert.equal(isModalityAllowedForTenant('AIR', 'SEA_CARRIER_LINE'), false);
+    assert.equal(isModalityAllowedForTenant('ROAD', 'SEA_CARRIER_LINE'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('SEA_CONTAINER', 'SEA_CARRIER_LINE'), true);
+    assert.equal(isEquipmentGroupAllowedForTenant('AIR_CARGO', 'SEA_CARRIER_LINE'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('TRUCK', 'SEA_CARRIER_LINE'), false);
+
+    assert.equal(isModalityAllowedForTenant('AIR', 'AIR_CARRIER_CARGO'), true);
+    assert.equal(isModalityAllowedForTenant('SEA', 'AIR_CARRIER_CARGO'), false);
+    assert.equal(isModalityAllowedForTenant('ROAD', 'AIR_CARRIER_CARGO'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('AIR_CARGO', 'AIR_CARRIER_CARGO'), true);
+    assert.equal(isEquipmentGroupAllowedForTenant('SEA_CONTAINER', 'AIR_CARRIER_CARGO'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('TRUCK', 'AIR_CARRIER_CARGO'), false);
+
+    assert.equal(isModalityAllowedForTenant('ROAD', 'CARRIER_FLEET'), true);
+    assert.equal(isModalityAllowedForTenant('SEA', 'CARRIER_FLEET'), false);
+    assert.equal(isModalityAllowedForTenant('AIR', 'CARRIER_FLEET'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('TRUCK', 'CARRIER_FLEET'), true);
+    assert.equal(isEquipmentGroupAllowedForTenant('SEA_CONTAINER', 'CARRIER_FLEET'), false);
+    assert.equal(isEquipmentGroupAllowedForTenant('AIR_CARGO', 'CARRIER_FLEET'), false);
+
+    // F) CUSTOMS_BROKER vs WAREHOUSE_OPERATOR vs FREIGHT_FORWARDER_3PL
+    const brokerProf = TENANT_CAPABILITY_MATRIX.CUSTOMS_BROKER;
+    const whProf = TENANT_CAPABILITY_MATRIX.WAREHOUSE_OPERATOR;
+    const tplProf = TENANT_CAPABILITY_MATRIX.FREIGHT_FORWARDER_3PL;
+    assert.equal(brokerProf.showsExemptionControls, true);
+    assert.equal(brokerProf.showsCustomsHsAcdControls, true);
+    assert.equal(brokerProf.showsWarehouseBinSledControls, false);
+    assert.equal(whProf.showsWarehouseBinSledControls, true);
+    assert.equal(whProf.showsExemptionControls, false);
+    assert.equal(whProf.showsCustomsHsAcdControls, false);
+    assert.equal(whProf.canPublishTenders, false);
+    assert.equal(whProf.canBidOnTenders, false);
+    assert.equal(tplProf.canSwitchCrossTypeFilters, true);
+    assert.equal(tplProf.showsExemptionControls, true);
+    assert.equal(tplProf.showsWarehouseBinSledControls, true);
+    assert.equal(tplProf.showsMultiTruckDispatch, true);
+
+    // G) UI wiring checks across MultimodalUngmControlPanel, ManifestAndRateCardBuilder, HoverHierarchySidebar, TenantOperationsWorkspace
+    assert.ok(
+      multimodalSrc.includes('tenantType?: string') &&
+        multimodalSrc.includes('isSingleModeLocked') &&
+        multimodalSrc.includes('showsExemptionControls'),
+      'MultimodalUngmControlPanel must enforce mode lock & exemption visibility by tenantType'
+    );
+    assert.ok(
+      builderSrc.includes('tenantType?: string') &&
+        builderSrc.includes('allowedEquipmentGroups') &&
+        builderSrc.includes('showsSledQuarantine') &&
+        builderSrc.includes('showsCharterSeaControls'),
+      'ManifestAndRateCardBuilder must gate equipment, charter sea/air controls, SLED quarantine & rate categories by tenantType'
+    );
+    assert.ok(
+      hoverSidebarSrc.includes('showsMultiTruckDispatch') &&
+        hoverSidebarSrc.includes('showsHrRoleMatrix') &&
+        workspaceSrc.includes('showsMultiTruckDispatch={capability.showsMultiTruckDispatch}') &&
+        workspaceSrc.includes('tenantType={capability.canonicalType}'),
+      'Sidebar and Workspace must enforce OWNER_OPERATOR vs CARRIER_FLEET and propagate tenantType to all child panels'
+    );
+
+    // H) Additional API 403 checks: Carrier/Warehouse cannot publish tenders or docs; Issuers cannot bid on tenders
+    const carrierUser = {
+      id: 'test-carrier-fleet-user',
+      email: 'carrier@fleet.ye',
+      passwordHash: 'x',
+      nameEn: 'Fleet Ops',
+      nameAr: 'أسطول',
+      role: 'CARRIER_ADMIN',
+      active_role: 'CARRIER',
+      tenant_id: 'tid-fleet-test',
+      tenant_slug: 'fleet-test',
+      tenant_type: 'CARRIER' as const,
+      available_roles: ['CARRIER'],
+      createdAt: new Date().toISOString(),
+    };
+    const whUser = {
+      id: 'test-warehouse-user',
+      email: 'wh@bonded.ye',
+      passwordHash: 'x',
+      nameEn: 'Bonded WH',
+      nameAr: 'مستودع جمركي',
+      role: 'WAREHOUSE_MANAGER',
+      active_role: 'WAREHOUSE',
+      tenant_id: 'tid-wh-test',
+      tenant_slug: 'wh-test',
+      tenant_type: 'WAREHOUSE_3PL' as const,
+      available_roles: ['WAREHOUSE'],
+      createdAt: new Date().toISOString(),
+    };
+    store.users.push(carrierUser as any, whUser as any);
+    const carrierToken = createSignedSessionToken(carrierUser);
+    const whToken = createSignedSessionToken(whUser);
+
+    try {
+      // Carrier cannot publish tenders -> 403
+      const resCarrierTender = await handleTendersPost(
+        new NextRequest('https://trucker-ye.online/api/v2/tenders', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${carrierToken}` },
+        }),
+        ['tenders'],
+        { title: 'Carrier Illegal Tender', origin: 'Aden', destination: 'Taiz' }
+      );
+      assert.strictEqual(resCarrierTender.status, 403, 'CARRIER_FLEET must not publish tenders');
+
+      // Warehouse cannot publish tenders -> 403
+      const resWhTender = await handleTendersPost(
+        new NextRequest('https://trucker-ye.online/api/v2/tenders', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${whToken}` },
+        }),
+        ['tenders'],
+        { title: 'WH Illegal Tender', origin: 'Aden', destination: 'Taiz' }
+      );
+      assert.strictEqual(resWhTender.status, 403, 'WAREHOUSE_OPERATOR must not publish tenders');
+
+      // Carrier cannot publish tender docs -> 403
+      const resCarrierDoc = await handlePhase12JsonPost(
+        new NextRequest('https://trucker-ye.online/api/v2/phase12/tenders/tnd-1/documents', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${carrierToken}` },
+        }),
+        ['phase12', 'tenders', 'tnd-1', 'documents'],
+        { doc_type: 'RFP_ITB_PACK', title: 'Illegal Pack', file_url: '/x.pdf' }
+      );
+      assert.strictEqual(resCarrierDoc.status, 403, 'CARRIER_FLEET must not publish tender documents');
+
+      // UN_NGO issuer cannot submit carrier bids on a tender -> 403
+      const resNgoBid = await handleTendersPost(
+        new NextRequest('https://unicef.trucker-ye.online/api/v2/tenders/tnd-1/bids', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${ngoToken}` },
+        }),
+        ['tenders', 'tnd-1', 'bids'],
+        { total_bid_usd: 15000 }
+      );
+      assert.strictEqual(resNgoBid.status, 403, 'UN_NGO_HUMANITARIAN issuer must not submit carrier bids');
+
+      // Commercial shipper issuer cannot submit carrier bids on a tender -> 403
+      const resShipperBid = await handleTendersPost(
+        new NextRequest('https://trucker-ye.online/api/v2/tenders/tnd-1/bids', {
+          method: 'POST',
+          headers: { authorization: `Bearer ${shipperToken}` },
+        }),
+        ['tenders', 'tnd-1', 'bids'],
+        { total_bid_usd: 15000 }
+      );
+      assert.strictEqual(resShipperBid.status, 403, 'SHIPPER_COMMERCIAL issuer must not submit carrier bids');
+
+      // Phase 12 GET taxonomy includes VS capability keys
+      const resTax = await handlePhase12Get(
+        new NextRequest('https://trucker-ye.online/api/v2/phase12/taxonomy?tenant_type=SEA_CARRIER_LINE', {
+          headers: { authorization: `Bearer ${carrierToken}` },
+        }),
+        ['phase12', 'taxonomy']
+      );
+      assert.strictEqual(resTax.status, 200);
+      const taxJson = (await resTax.json()) as { profile: { allowedModes: string[]; showsAirUldAwbControls: boolean } };
+      assert.deepEqual(taxJson.profile.allowedModes, ['SEA']);
+      assert.strictEqual(taxJson.profile.showsAirUldAwbControls, false);
+    } finally {
+      store.users = store.users.filter((u) => u.id !== carrierUser.id && u.id !== whUser.id);
+    }
   } finally {
     store.users = store.users.filter((u) => u.id !== ngoUser.id && u.id !== shipperUser.id);
   }

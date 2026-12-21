@@ -733,8 +733,34 @@ export function TenantOperationsWorkspace({
     },
     {
       id: 'MULTIMODAL',
-      en: isUnNgoIdentity ? 'Manifests & Exemptions' : 'Sea / Air / Land & Manifests',
-      ar: isUnNgoIdentity ? 'المنافيست والإعفاءات' : 'بحري / جوي / بري والمنافيست',
+      en:
+        capability.canonicalType === 'SEA_CARRIER_LINE'
+          ? 'Ocean Voyages & B/L'
+          : capability.canonicalType === 'AIR_CARRIER_CARGO'
+            ? 'Air Flights & e-AWB'
+            : capability.canonicalType === 'CUSTOMS_BROKER'
+              ? 'HS / ACD & Exemptions'
+              : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                ? 'Stock Manifests & SLED'
+                : isUnNgoIdentity
+                  ? 'Manifests & Exemptions'
+                  : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                    ? 'Cargo Manifests & Rates'
+                    : 'Sea / Air / Land & Manifests',
+      ar:
+        capability.canonicalType === 'SEA_CARRIER_LINE'
+          ? 'الرحلات البحرية وB/L'
+          : capability.canonicalType === 'AIR_CARRIER_CARGO'
+            ? 'الرحلات الجوية وe-AWB'
+            : capability.canonicalType === 'CUSTOMS_BROKER'
+              ? 'التخليص وHS والإعفاءات'
+              : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                ? 'منافيست المخزون وSLED'
+                : isUnNgoIdentity
+                  ? 'المنافيست والإعفاءات'
+                  : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                    ? 'منافيست الشحن والأسعار'
+                    : 'بحري / جوي / بري والمنافيست',
     },
     {
       id: 'TENDERS',
@@ -752,7 +778,7 @@ export function TenantOperationsWorkspace({
           : isUnNgoIdentity
             ? 'المناقصات المختومة والقوافل'
             : 'المناقصات والقوافل',
-      badge: capability.showsFleetWidgets && isCarrierIdentity ? `${certifiedTrucksCount}/5` : undefined,
+      badge: capability.showsMultiTruckDispatch && isCarrierIdentity ? `${certifiedTrucksCount}/5` : undefined,
     },
     {
       id: 'PROCUREMENT',
@@ -906,6 +932,7 @@ export function TenantOperationsWorkspace({
             tierNameEn={truckQuota.tierNameEn}
             tierNameAr={truckQuota.tierNameAr}
             showsFleetWidgets={capability.showsFleetWidgets}
+            showsMultiTruckDispatch={capability.showsMultiTruckDispatch}
             capabilityBadgeEn={capability.badgeEn}
             capabilityBadgeAr={capability.badgeAr}
             dbRouting={dbRouting}
@@ -969,31 +996,40 @@ export function TenantOperationsWorkspace({
                     </span>
                   </div>
                   <div className="text-xs font-bold">
-                    {truckQuota.isFreeTier && isTruckQuotaReached
+                    {!capability.showsMultiTruckDispatch
                       ? t(
-                        `Free Tier Limit Reached (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — Upgrade required for Truck #2.`,
-                        `تم استنفاد حصة الباقة المجانية (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — الترقية مطلوبة لإضافة الشاحنة 2.`
+                        `Single-Truck Owner-Operator · ${activeTrucks.length} registered unit ready for direct loads & instant ePOD.`,
+                        `سائق مستقل / مالك شاحنة فردي · ${activeTrucks.length} شاحنة مسجلة وجاهزة للحمولات المباشرة وePOD.`
                       )
-                      : t(
-                        `Active Fleet: ${activeTrucks.length} · UN/NGO Tender Readiness: ${certifiedTrucksCount} / 5 certified trucks (${unNgoProgressPct}%).`,
-                        `الأسطول النشط: ${activeTrucks.length} · جاهزية مناقصات المنظمات: ${certifiedTrucksCount} / 5 شاحنات معتمدة (${unNgoProgressPct}%).`
-                      )}
+                      : truckQuota.isFreeTier && isTruckQuotaReached
+                        ? t(
+                          `Free Tier Limit Reached (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — Upgrade required for Truck #2.`,
+                          `تم استنفاد حصة الباقة المجانية (${activeTrucks.length}/${truckQuota.maxActiveTrucks}) — الترقية مطلوبة لإضافة الشاحنة 2.`
+                        )
+                        : t(
+                          `Active Fleet: ${activeTrucks.length} · UN/NGO Tender Readiness: ${certifiedTrucksCount} / 5 certified trucks (${unNgoProgressPct}%).`,
+                          `الأسطول النشط: ${activeTrucks.length} · جاهزية مناقصات المنظمات: ${certifiedTrucksCount} / 5 شاحنات معتمدة (${unNgoProgressPct}%).`
+                        )}
                   </div>
-                  <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-subtle)]">
-                    <div
-                      className="h-full rounded-full transition-all"
-                      style={{ width: `${unNgoProgressPct}%`, backgroundColor: primaryColor }}
-                    />
-                  </div>
+                  {capability.showsMultiTruckDispatch && (
+                    <div className="w-full h-2 rounded-full bg-[var(--bg-surface)] overflow-hidden border border-[var(--border-subtle)]">
+                      <div
+                        className="h-full rounded-full transition-all"
+                        style={{ width: `${unNgoProgressPct}%`, backgroundColor: primaryColor }}
+                      />
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => selectTab('FLEET')}
                       className="px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] text-xs font-bold hover:border-amber-500/60 cursor-pointer"
                     >
-                      {t('Open Fleet Panel', 'فتح لوحة الأسطول')}
+                      {capability.showsMultiTruckDispatch
+                        ? t('Open Fleet Panel', 'فتح لوحة الأسطول')
+                        : t('Manage My Truck', 'إدارة شاحنتي')}
                     </button>
-                    {truckQuota.isFreeTier && (
+                    {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && (
                       <button
                         type="button"
                         onClick={() => setShowUpgradeModal(true)}
@@ -1170,10 +1206,50 @@ export function TenantOperationsWorkspace({
                   {
                     id: 'MULTIMODAL',
                     icon: Globe2,
-                    titleEn: isUnNgoIdentity ? 'Freight Manifests & Exemptions' : 'Multimodal Ports, Manifests & Rates',
-                    titleAr: isUnNgoIdentity ? 'منافيست الشحن والإعفاءات الجمركية' : 'الموانئ العالمية والمنافيست والأسعار',
-                    descEn: 'Global Sea/Air/Land ports, FM-Sheet .xlsx importer & multi-line rate cards',
-                    descAr: 'الموانئ والمطارات العالمية، استيراد منافيست FM-Sheet وبطاقات الأسعار',
+                    titleEn:
+                      capability.canonicalType === 'SEA_CARRIER_LINE'
+                        ? 'Ocean Voyages, B/L & Vessel Manifests'
+                        : capability.canonicalType === 'AIR_CARRIER_CARGO'
+                          ? 'Air Flights, e-AWB & ULD Manifests'
+                          : capability.canonicalType === 'CUSTOMS_BROKER'
+                            ? 'Customs Clearance, HS / ACD & Exemptions'
+                            : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                              ? 'Warehouse Stock Manifests & SLED Quarantine'
+                              : isUnNgoIdentity
+                                ? 'Freight Manifests & Exemptions'
+                                : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                                  ? 'Cargo Manifests & Rate Cards'
+                                  : 'Multimodal Ports, Manifests & Rates',
+                    titleAr:
+                      capability.canonicalType === 'SEA_CARRIER_LINE'
+                        ? 'الرحلات البحرية وبوالص B/L ومنافيست السفن'
+                        : capability.canonicalType === 'AIR_CARRIER_CARGO'
+                          ? 'الرحلات الجوية وبوالص e-AWB ومنافيست ULD'
+                          : capability.canonicalType === 'CUSTOMS_BROKER'
+                            ? 'التخليص الجمركي ورموز HS والإعفاءات'
+                            : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                              ? 'منافيست مخزون المستودع وحجر الصلاحية SLED'
+                              : isUnNgoIdentity
+                                ? 'منافيست الشحن والإعفاءات الجمركية'
+                                : capability.canonicalType === 'SHIPPER_COMMERCIAL'
+                                  ? 'منافيست الشحن وبطاقات الأسعار'
+                                  : 'الموانئ العالمية والمنافيست والأسعار',
+                    descEn:
+                      capability.canonicalType === 'SEA_CARRIER_LINE'
+                        ? 'Seaports, TEU/FEU vessel mix, quayside tally & B/L landed cost'
+                        : capability.canonicalType === 'AIR_CARRIER_CARGO'
+                          ? 'IATA cargo airports, ULD/cold-chain units & e-AWB landed cost'
+                          : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                            ? 'FM-Sheet .xlsx importer, zone/bin storage & SLED/temp quarantine'
+                            : 'Global ports, FM-Sheet .xlsx importer & multi-line rate cards',
+                    descAr:
+                      capability.canonicalType === 'SEA_CARRIER_LINE'
+                        ? 'الموانئ البحرية، حاويات TEU/FEU، فرز الرصيف وبوالص B/L'
+                        : capability.canonicalType === 'AIR_CARRIER_CARGO'
+                          ? 'مطارات الشحن الجوي، وحدات ULD وسلسلة التبريد وبوالص e-AWB'
+                          : capability.canonicalType === 'WAREHOUSE_OPERATOR'
+                            ? 'استيراد منافيست المخزون، المواقع وتنبيهات حجر الصلاحية SLED'
+                            : 'الموانئ العالمية، استيراد منافيست FM-Sheet وبطاقات الأسعار',
                   },
                   {
                     id: 'BRANDING',
@@ -1216,8 +1292,8 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {activeTab === 'FLEET' && capability.showsFleetWidgets && (
           <section className="space-y-5">
-            {/* Free-Tier 1-Truck Quota Banner */}
-            {truckQuota.isFreeTier && (
+            {/* Free-Tier 1-Truck Quota Banner (Multi-Truck Fleet scaling ONLY for CARRIER_FLEET / 3PL / Admin, NOT OWNER_OPERATOR) */}
+            {capability.showsMultiTruckDispatch && truckQuota.isFreeTier && (
               <div
                 className={`rounded-3xl p-5 border flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${isTruckQuotaReached
                   ? 'border-amber-500/50 bg-amber-500/10'
@@ -1253,35 +1329,37 @@ export function TenantOperationsWorkspace({
               </div>
             )}
 
-            {/* UN/NGO >= 5 Certified Trucks Eligibility Meter */}
-            <div className="lightable-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="space-y-1">
-                <div className="text-xs font-extrabold flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-500" />
-                  <span>{t('UN / NGO Humanitarian Tender Eligibility (>= 5 Certified Trucks)', 'أهلية مناقصات الأمم المتحدة والمنظمات (5 شاحنات معتمدة فأكثر)')}</span>
+            {/* UN/NGO >= 5 Certified Trucks Eligibility Meter (Multi-Truck Fleets ONLY; hidden for single-truck OWNER_OPERATOR) */}
+            {capability.showsMultiTruckDispatch && (
+              <div className="lightable-card rounded-3xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-xs font-extrabold flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-500" />
+                    <span>{t('UN / NGO Humanitarian Tender Eligibility (>= 5 Certified Trucks)', 'أهلية مناقصات الأمم المتحدة والمنظمات (5 شاحنات معتمدة فأكثر)')}</span>
+                  </div>
+                  <p className="text-xs theme-muted">
+                    {certifiedTrucksCount >= 5
+                      ? t('Eligible for multi-lot humanitarian tenders & aid convoys.', 'مؤهل للمشاركة في مناقصات الإغاثة والقوافل متعددة الدفعات.')
+                      : t(
+                        `${certifiedTrucksCount} of 5 certified trucks ready. Add ${5 - certifiedTrucksCount} more verified units to unlock UN/NGO tender bidding.`,
+                        `${certifiedTrucksCount} من أصل 5 شاحنات معتمدة جاهزة. أضف ${5 - certifiedTrucksCount} شاحنة إضافية لفتح التقديم في مناقصات المنظمات.`
+                      )}
+                  </p>
                 </div>
-                <p className="text-xs theme-muted">
-                  {certifiedTrucksCount >= 5
-                    ? t('Eligible for multi-lot humanitarian tenders & aid convoys.', 'مؤهل للمشاركة في مناقصات الإغاثة والقوافل متعددة الدفعات.')
-                    : t(
-                      `${certifiedTrucksCount} of 5 certified trucks ready. Add ${5 - certifiedTrucksCount} more verified units to unlock UN/NGO tender bidding.`,
-                      `${certifiedTrucksCount} من أصل 5 شاحنات معتمدة جاهزة. أضف ${5 - certifiedTrucksCount} شاحنة إضافية لفتح التقديم في مناقصات المنظمات.`
-                    )}
-                </p>
+                <div className="w-full sm:w-56 shrink-0 space-y-1">
+                  <div className="flex justify-between text-[11px] font-mono font-bold">
+                    <span>{certifiedTrucksCount} / 5</span>
+                    <span>{unNgoProgressPct}%</span>
+                  </div>
+                  <div className="h-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{ width: `${unNgoProgressPct}%`, backgroundColor: certifiedTrucksCount >= 5 ? '#10b981' : primaryColor }}
+                    />
+                  </div>
+                </div>
               </div>
-              <div className="w-full sm:w-56 shrink-0 space-y-1">
-                <div className="flex justify-between text-[11px] font-mono font-bold">
-                  <span>{certifiedTrucksCount} / 5</span>
-                  <span>{unNgoProgressPct}%</span>
-                </div>
-                <div className="h-2.5 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{ width: `${unNgoProgressPct}%`, backgroundColor: certifiedTrucksCount >= 5 ? '#10b981' : primaryColor }}
-                  />
-                </div>
-              </div>
-            </div>
+            )}
 
             {fleetFeedback && (
               <div
@@ -1396,7 +1474,7 @@ export function TenantOperationsWorkspace({
         {/* ===================================================================== */}
         {/* TAB 2: USERS, DRIVERS & ROLES CONTROL PANEL */}
         {/* ===================================================================== */}
-        {activeTab === 'USERS' && (
+        {activeTab === 'USERS' && capability.showsHrRoleMatrix && (
           <section className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-7 lightable-card rounded-3xl p-6 space-y-4">
               <div className="flex items-center justify-between gap-2">
@@ -1861,11 +1939,13 @@ export function TenantOperationsWorkspace({
             <MultimodalUngmControlPanel
               locale={locale === 'ar' ? 'ar' : 'en'}
               tenantSlug={tenant.slug}
+              tenantType={capability.canonicalType}
               onOpenTenders={() => selectTab('TENDERS')}
               onOpenProcurement={() => selectTab('PROCUREMENT')}
             />
             <ManifestAndRateCardBuilder
               locale={locale === 'ar' ? 'ar' : 'en'}
+              tenantType={capability.canonicalType}
               isUnNgoZeroFee={isUnNgoIdentity}
               equipmentUnits={wsEquipmentUnits}
               onEquipmentUnitsChange={setWsEquipmentUnits}

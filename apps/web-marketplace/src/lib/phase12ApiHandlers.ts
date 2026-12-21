@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import * as XLSX from 'xlsx';
 import {
   TENANT_CAPABILITY_MATRIX,
+  getTenantCapabilityProfile,
   normalizeCanonicalTenantType,
   searchGlobalPortsLocal,
   type CargoManifestLine,
@@ -14,6 +15,7 @@ import {
 } from '@trucker-os/shared-contracts';
 import { resolveSessionUserId } from './authSecurity';
 import { getStore, type StoredUser } from './mockStore';
+import { isPlatformAdminUser } from './portalVisibility';
 
 const SESSION_COOKIE_NAME = 'trucker_sid';
 
@@ -448,7 +450,32 @@ export async function handlePhase12Get(req: NextRequest, path: string[]): Promis
 
   // GET /api/v2/phase12/tenders/:tenderId/documents
   if (path[1] === 'tenders' && path[2] && path[3] === 'documents') {
-    const docs = getPhase12DocStore().documentsByTenderId[path[2]] || [];
+    const tenderId = path[2];
+    const tender = getStore().tenders.find((td) => td.id === tenderId);
+    if (tender && !isPlatformAdminUser(user)) {
+      const canonical = normalizeCanonicalTenantType(user.tenant_type, user.role);
+      const isOwn =
+        Boolean(tender.tenant_slug) &&
+        tender.tenant_slug.toLowerCase() === String(user.tenant_slug || '').toLowerCase();
+      if (!isOwn) {
+        if (canonical === 'UN_NGO_HUMANITARIAN' && tender.issuer_type !== 'UN_NGO') {
+          return NextResponse.json(
+            { detail: 'Forbidden: UN_NGO_HUMANITARIAN tenant cannot read commercial tender documents.' },
+            { status: 403 }
+          );
+        }
+        if (
+          (canonical === 'SHIPPER_COMMERCIAL' || canonical === 'WAREHOUSE_OPERATOR') &&
+          tender.issuer_type === 'UN_NGO'
+        ) {
+          return NextResponse.json(
+            { detail: 'Forbidden: Commercial/warehouse tenant cannot read UN_NGO tender documents.' },
+            { status: 403 }
+          );
+        }
+      }
+    }
+    const docs = getPhase12DocStore().documentsByTenderId[tenderId] || [];
     return NextResponse.json({ documents: docs, count: docs.length });
   }
 
@@ -535,6 +562,40 @@ export async function handlePhase12JsonPost(
   // POST /api/v2/phase12/tenders/:tenderId/documents
   if (path[1] === 'tenders' && path[2] && path[3] === 'documents' && !path[4]) {
     const tenderId = path[2];
+    const isAdmin = isPlatformAdminUser(user);
+    const capability = getTenantCapabilityProfile(user.tenant_type, user.role);
+    if (!isAdmin && !capability.canPublishTenders) {
+      return NextResponse.json(
+        {
+          detail: `Forbidden: Tenant type ${capability.canonicalType} cannot publish tender solicitation documents.`,
+        },
+        { status: 403 }
+      );
+    }
+    const tender = getStore().tenders.find((td) => td.id === tenderId);
+    if (tender && !isAdmin) {
+      const isOwn =
+        Boolean(tender.tenant_slug) &&
+        tender.tenant_slug.toLowerCase() === String(user.tenant_slug || '').toLowerCase();
+      if (!isOwn) {
+        return NextResponse.json(
+          { detail: 'Forbidden: Cross-tenant tender document publishing is blocked.' },
+          { status: 403 }
+        );
+      }
+      if (capability.canonicalType === 'UN_NGO_HUMANITARIAN' && tender.issuer_type !== 'UN_NGO') {
+        return NextResponse.json(
+          { detail: 'Forbidden: UN_NGO_HUMANITARIAN tenant cannot publish documents on commercial tenders.' },
+          { status: 403 }
+        );
+      }
+      if (capability.canonicalType === 'SHIPPER_COMMERCIAL' && tender.issuer_type === 'UN_NGO') {
+        return NextResponse.json(
+          { detail: 'Forbidden: SHIPPER_COMMERCIAL tenant cannot publish documents on UN_NGO tenders.' },
+          { status: 403 }
+        );
+      }
+    }
     const docType = String(body.doc_type || 'RFP_ITB_PACK').toUpperCase();
     const title = String(body.title || '').trim();
     const fileUrl = String(body.file_url || '').trim();

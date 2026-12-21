@@ -156,9 +156,7 @@ export function TendersPortalConsole({
   const isStrictUnNgo = effectiveTenantType === 'UN_NGO_HUMANITARIAN';
   const isStrictCommercial =
     effectiveTenantType === 'SHIPPER_COMMERCIAL' || effectiveTenantType === 'WAREHOUSE_OPERATOR';
-  const canSwitchIssuerFilter =
-    effectiveTenantType === 'PLATFORM_SUPER_ADMIN' ||
-    effectiveTenantType === 'FREIGHT_FORWARDER_3PL';
+  const canSwitchIssuerFilter = tenantCapability.canSwitchCrossTypeFilters;
   const lockedIssuerType: TenderIssuerType | null = isStrictUnNgo
     ? 'UN_NGO'
     : isStrictCommercial
@@ -960,7 +958,7 @@ export function TendersPortalConsole({
 
   const mainContent = (
     <div className="space-y-6">
-      {!loading && overview && !viewerCanIssue && (
+      {!loading && overview && !viewerCanIssue && tenantCapability.showsBidderEligibilityBanner && (
         <div className="rounded-2xl border border-amber-500/40 bg-amber-500/8 p-4 space-y-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
@@ -2176,6 +2174,7 @@ export function TendersPortalConsole({
               {wizardStep === 2 && (
                 <ManifestAndRateCardBuilder
                   locale={isAr ? 'ar' : 'en'}
+                  tenantType={effectiveTenantType}
                   isUnNgoZeroFee={formIssuerType === 'UN_NGO'}
                   equipmentUnits={formEquipmentUnits}
                   onEquipmentUnitsChange={setFormEquipmentUnits}
@@ -2193,6 +2192,7 @@ export function TendersPortalConsole({
                 <div className="space-y-4">
                   <ManifestAndRateCardBuilder
                     locale={isAr ? 'ar' : 'en'}
+                    tenantType={effectiveTenantType}
                     isUnNgoZeroFee={formIssuerType === 'UN_NGO'}
                     equipmentUnits={formEquipmentUnits}
                     onEquipmentUnitsChange={setFormEquipmentUnits}

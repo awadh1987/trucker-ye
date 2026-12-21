@@ -25,7 +25,10 @@ import {
   Vault,
   X,
 } from 'lucide-react';
-import type { TenantDbRoutingPublic } from '@trucker-os/shared-contracts';
+import {
+  getTenantCapabilityProfile,
+  type TenantDbRoutingPublic,
+} from '@trucker-os/shared-contracts';
 import type { PartyWorkspaceNavItem, PartyWorkspaceTabId } from './PartyWorkspaceNav';
 
 export const HOVER_CLOSE_DELAY_MS = 280;
@@ -131,6 +134,10 @@ export function HoverHierarchySidebar({
 }: HoverHierarchySidebarProps) {
   const isAr = locale === 'ar';
   const t = (en: string, ar: string) => (isAr ? ar : en);
+  const capability = useMemo(
+    () => getTenantCapabilityProfile(capabilityType),
+    [capabilityType]
+  );
 
   // Collapsed by default; supports edge hover-reveal, 280ms grace delay, Pin toggle, and Esc to close
   const [isOpen, setIsOpen] = useState(false);
@@ -200,14 +207,31 @@ export function HoverHierarchySidebar({
   }, [items]);
 
   // Filter hierarchy groups strictly by tenant_type capability-filtered `items`
+  // and adapt group titles so non-fleet / single-truck tenants never see Fleet or Team labels
   const visibleGroups = useMemo(() => {
-    return HIERARCHY_GROUPS.map((grp) => ({
-      ...grp,
-      children: grp.tabIds
-        .map((id) => itemById.get(id))
-        .filter((x): x is PartyWorkspaceNavItem => Boolean(x)),
-    })).filter((grp) => grp.children.length > 0);
-  }, [itemById]);
+    return HIERARCHY_GROUPS.map((grp) => {
+      let titleEn = grp.titleEn;
+      let titleAr = grp.titleAr;
+      if (grp.id === 'operations' && !showsFleetWidgets) {
+        titleEn = 'Freight, Ports & Operations';
+        titleAr = 'الشحن والموانئ والتشغيل';
+      } else if (grp.id === 'operations' && !capability.showsMultiTruckDispatch) {
+        titleEn = 'My Truck & Loads';
+        titleAr = 'شاحنتي والحمولات';
+      } else if (grp.id === 'governance' && !capability.showsHrRoleMatrix) {
+        titleEn = 'Vault & KYB';
+        titleAr = 'الخزنة والتوثيق';
+      }
+      return {
+        ...grp,
+        titleEn,
+        titleAr,
+        children: grp.tabIds
+          .map((id) => itemById.get(id))
+          .filter((x): x is PartyWorkspaceNavItem => Boolean(x)),
+      };
+    }).filter((grp) => grp.children.length > 0);
+  }, [itemById, showsFleetWidgets, capability.showsMultiTruckDispatch, capability.showsHrRoleMatrix]);
 
   const toggleGroup = (groupId: string) => {
     setExpandedGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
@@ -426,7 +450,7 @@ export function HoverHierarchySidebar({
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {kybApproved
-                  ? showsFleetWidgets
+                  ? showsFleetWidgets && capability.showsMultiTruckDispatch
                     ? `${certifiedTrucksCount}/5`
                     : 'KYB ✓'
                   : 'KYB'}
