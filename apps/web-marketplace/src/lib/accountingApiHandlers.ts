@@ -137,7 +137,7 @@ function mintInternalAccountingJwt(user: {
 async function proxyPhase2AccountingToFastApi(
   req: NextRequest,
   sub: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   user: { id: string; email: string; role: string; tenant_id?: string | null; tenant_slug?: string | null },
   body?: Record<string, unknown>
 ): Promise<NextResponse> {
@@ -166,13 +166,13 @@ async function proxyPhase2AccountingToFastApi(
     } else if (incomingSlug) {
       headers['X-Tenant-Slug'] = incomingSlug;
     }
-    if (method === 'POST') {
+    if (method === 'POST' || method === 'PATCH') {
       headers['Content-Type'] = 'application/json';
     }
     const res = await fetch(`${base}/api/v2/accounting/${sub}${qs}`, {
       method,
       headers,
-      body: method === 'POST' ? JSON.stringify(body || {}) : undefined,
+      body: method === 'POST' || method === 'PATCH' ? JSON.stringify(body || {}) : undefined,
       cache: 'no-store',
       signal: AbortSignal.timeout(8000),
     });
@@ -505,6 +505,8 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('reconciliation/') ||
     sub === 'recurring-schedules' ||
     sub.startsWith('recurring-schedules/') ||
+    sub === 'payment-gateways' ||
+    sub.startsWith('payment-gateways/') ||
     sub === 'cost-centers' ||
     sub.startsWith('cost-centers/') ||
     sub === 'budgets' ||
@@ -524,6 +526,12 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     ) {
       return NextResponse.json(
         { detail: `Forbidden: Role '${user.role}' cannot access '${sub}'.` },
+        { status: 403 }
+      );
+    }
+    if (sub === 'payment-gateways' && !hasTreasuryAdminRole(user.role)) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${user.role}' cannot inspect payment gateway configurations.` },
         { status: 403 }
       );
     }
@@ -577,6 +585,10 @@ export async function handleAccountingPost(
       line_count: validation.lines.length,
       lines: validation.lines,
     });
+  }
+
+  if (sub === 'bank/accounts' && (user.role === 'SHIPPER_ADMIN' || user.role === 'CARRIER_ADMIN')) {
+    return proxyPhase2AccountingToFastApi(req, sub, 'POST', user, body);
   }
 
   if (!hasAccountingPostRole(user.role)) {
@@ -764,6 +776,8 @@ export async function handleAccountingPost(
     sub === 'journals/draft' ||
     sub === 'recurring-schedules' ||
     sub === 'recurring-schedules/run-due' ||
+    sub === 'payment-gateways' ||
+    sub === 'payment-gateways/dispatches' ||
     /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
     /^journals\/[0-9a-f-]{36}\/(submit|approve|reject|reverse)$/i.test(sub)
   ) {
@@ -785,6 +799,8 @@ export async function handleAccountingPost(
       sub === 'outbox/process' ||
       /^outbox\/[0-9a-f-]{36}\/replay$/i.test(sub) ||
       sub === 'policies/approval' ||
+      sub === 'payment-gateways' ||
+      sub === 'payment-gateways/dispatches' ||
       sub === 'recurring-schedules/run-due' ||
       /^recurring-schedules\/[0-9a-f-]{36}\/(approve|status)$/i.test(sub) ||
       /^journals\/[0-9a-f-]{36}\/(approve|reject|reverse)$/i.test(sub);
@@ -799,6 +815,47 @@ export async function handleAccountingPost(
 
   return NextResponse.json(
     { detail: `Unknown accounting POST route: /api/v2/${path.join('/')}` },
+    { status: 404 }
+  );
+}
+
+export async function handleAccountingPatch(
+  req: NextRequest,
+  path: string[],
+  body: Record<string, unknown>
+): Promise<NextResponse> {
+  const user = getRequestUser(req);
+  if (!user) {
+    return NextResponse.json(
+      { detail: 'Authentication required for accounting endpoints.' },
+      { status: 401 }
+    );
+  }
+  const sub = path.slice(1).join('/');
+  if (/^bank\/accounts\/[0-9a-f-]{36}$/i.test(sub)) {
+    const allowed =
+      hasTreasuryAdminRole(user.role) ||
+      user.role === 'SHIPPER_ADMIN' ||
+      user.role === 'CARRIER_ADMIN';
+    if (!allowed) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${user.role}' cannot update treasury accounts.` },
+        { status: 403 }
+      );
+    }
+    return proxyPhase2AccountingToFastApi(req, sub, 'PATCH', user, body);
+  }
+  if (/^payment-gateways\/[0-9a-f-]{36}$/i.test(sub)) {
+    if (!hasTreasuryAdminRole(user.role)) {
+      return NextResponse.json(
+        { detail: `Forbidden: Role '${user.role}' requires SUPER_ADMIN or FINANCE_CONTROLLER.` },
+        { status: 403 }
+      );
+    }
+    return proxyPhase2AccountingToFastApi(req, sub, 'PATCH', user, body);
+  }
+  return NextResponse.json(
+    { detail: `Unknown accounting PATCH route: /api/v2/${path.join('/')}` },
     { status: 404 }
   );
 }

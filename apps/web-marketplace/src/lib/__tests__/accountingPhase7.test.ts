@@ -17,6 +17,8 @@ const componentsDir = path.resolve(__dirname, '../../components');
 const workspaceSrc = fs.readFileSync(path.join(componentsDir, 'UnifiedAccountingWorkspace.tsx'), 'utf8');
 const importModalSrc = fs.readFileSync(path.join(componentsDir, 'JournalCsvImportModal.tsx'), 'utf8');
 const recurringDrawerSrc = fs.readFileSync(path.join(componentsDir, 'RecurringJournalDrawer.tsx'), 'utf8');
+const treasuryDrawerSrc = fs.readFileSync(path.join(componentsDir, 'TreasuryVaultAndGatewayDrawer.tsx'), 'utf8');
+const payoutModalSrc = fs.readFileSync(path.join(componentsDir, 'GatewayPayoutModal.tsx'), 'utf8');
 const phase2Src = fs.readFileSync(path.join(componentsDir, 'Phase2AccountingDeskPanel.tsx'), 'utf8');
 const phase3Src = fs.readFileSync(path.join(componentsDir, 'Phase3StatementsAndClosePanel.tsx'), 'utf8');
 
@@ -52,6 +54,7 @@ for (const panel of [
   'Phase5ConsolidationOutboxPanel',
   'JournalCsvImportModal',
   'RecurringJournalDrawer',
+  'TreasuryVaultAndGatewayDrawer',
 ]) {
   assert.ok(workspaceSrc.includes(`<${panel}`), `UnifiedAccountingWorkspace must mount <${panel} />`);
 }
@@ -61,6 +64,8 @@ for (const file of [
   'UnifiedAccountingWorkspace.tsx',
   'JournalCsvImportModal.tsx',
   'RecurringJournalDrawer.tsx',
+  'TreasuryVaultAndGatewayDrawer.tsx',
+  'GatewayPayoutModal.tsx',
   'Phase2AccountingDeskPanel.tsx',
   'Phase3StatementsAndClosePanel.tsx',
   'Phase4CostBudgetAssetsPanel.tsx',
@@ -102,6 +107,15 @@ assert.ok(recurringDrawerSrc.includes('/run-due'), 'Recurring drawer missing run
 assert.ok(recurringDrawerSrc.includes('1010') && recurringDrawerSrc.includes('2100'), 'Recurring drawer must guard restricted accounts');
 assert.ok(!recurringDrawerSrc.includes('skipApprovalCheck'), 'Recurring drawer must NEVER contain skipApprovalCheck');
 assert.ok(!recurringDrawerSrc.includes('/journals/post'), 'Recurring drawer must NOT bypass SoD via /journals/post');
+
+// 5c. Wave 4 Treasury Vaults, Encrypted Gateways & Payout Modal
+for (const prov of ['KURAIMI', 'QUTAIBI', 'JAWALI', 'FLOSAK', 'JEEB', 'ONECASH']) {
+  assert.ok(treasuryDrawerSrc.includes(prov), `Treasury drawer missing Yemen/GCC provider '${prov}'`);
+}
+assert.ok(treasuryDrawerSrc.includes('/v2/accounting/payment-gateways'), 'Treasury drawer missing payment-gateways route');
+assert.ok(!treasuryDrawerSrc.includes('showSecret'), 'Treasury drawer must NEVER expose plaintext secret toggle');
+assert.ok(payoutModalSrc.includes('FUEL_ADVANCE') && payoutModalSrc.includes('4000'), 'Payout modal missing 40% fuel-advance cap check');
+assert.ok(phase2Src.includes('TreasuryVaultAndGatewayDrawer') && phase2Src.includes('GatewayPayoutModal'), 'Phase 2 desk must mount Wave 4 drawer and payout modal');
 
 // 6. Pure helper tests: Batch Voucher PDF HTML & CSV/XLSX Journal Import Parser
 const batchHtml = buildBatchVouchersPrintHtml({

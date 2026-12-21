@@ -121,6 +121,11 @@ def decrypt_dsn(ciphertext: str | None) -> str | None:
         return None
 
 
+# Shared AES-256-GCM (`enc:v1:...`) aliases for payment gateway & treasury secret encryption
+encrypt_secret = encrypt_dsn
+decrypt_secret = decrypt_dsn
+
+
 def mask_dsn(raw_dsn: str | None) -> str:
     """Redact credentials from any SQLite or PostgreSQL DSN before logging/returning."""
     if not raw_dsn or not isinstance(raw_dsn, str):

@@ -550,3 +550,160 @@ async def test_bank_transfer_escrow_trust_segregation_and_cross_tenant_guard() -
             assert ok_xfer["amount_usd_cents"] == 15_000
     finally:
         await eng.dispose()
+
+
+@pytest.mark.asyncio
+async def test_wave4_vaults_gateways_aes_gcm_redaction_and_40pct_fuel_cap() -> None:
+    """Wave 4: Migration 20261227_0008 chain, AES-256-GCM secret redaction, SUPER_ADMIN 1010 gate, SoD opening balance & 40% fuel cap."""
+    import hashlib
+    import hmac
+    import json
+    from apps.api_python.accounting_service import FuelAdvanceCapExceededError
+    from apps.api_python.models import PaymentGateway
+    from apps.api_python.payment_gateway_service import (
+        PaymentGatewayService,
+        verify_gateway_hmac_signature,
+    )
+
+    # 1. Verify Alembic migration 20261227_0008 chain
+    mig_path = (
+        Path(__file__).resolve().parent
+        / "alembic"
+        / "versions"
+        / "20261227_0008_treasury_wallets_and_gateways.py"
+    )
+    assert mig_path.exists()
+    spec = importlib.util.spec_from_file_location("mig_0008", mig_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "20261227_0008"
+    assert mod.down_revision == "20261226_0007"
+
+    eng, sf = await _make_db()
+    try:
+        async with sf() as s:
+            tenant = Tenant(
+                slug="wave4-fleet",
+                name_en="Wave 4 Fleet",
+                name_ar="أسطول المرحلة 4",
+                tenant_type=TenantType.CARRIER_FLEET,
+            )
+            s.add(tenant)
+            await s.flush()
+
+            admin_id = uuid.uuid4()
+            ctrl_id = uuid.uuid4()
+
+            # 2. Register Kuraimi Wallet with opening balance -> queues PENDING_APPROVAL SoD draft
+            wallet = await PaymentGatewayService.create_vault_or_wallet(
+                s,
+                tenant_id=tenant.id,
+                actor_user_id=ctrl_id,
+                actor_role="FINANCE_CONTROLLER",
+                gl_account_code="1000",
+                bank_name="Al-Kuraimi Islamic Bank",
+                account_name="Kuraimi Operating Wallet",
+                iban_masked="KRM****7701",
+                account_type="WALLET",
+                provider_code="KURAIMI",
+                party_scope="TENANT",
+                is_default_receipt=True,
+                opening_balance_cents=50_000,
+                opening_balance_date=date(2026, 6, 1),
+            )
+            assert wallet["account_type"] == "WALLET"
+            assert wallet["provider_code"] == "KURAIMI"
+            assert wallet["is_default_receipt"] is True
+            assert wallet["opening_journal_entry_id"] is not None
+
+            # 3. Non-SUPER_ADMIN blocked from creating PLATFORM / 1010 Escrow gateway
+            with pytest.raises(PermissionError, match="SUPER_ADMIN"):
+                await PaymentGatewayService.create_gateway(
+                    s,
+                    tenant_id=tenant.id,
+                    actor_user_id=ctrl_id,
+                    actor_role="FINANCE_CONTROLLER",
+                    party_scope="PLATFORM",
+                    provider="KURAIMI_API",
+                    display_name_en="Unauthorized Escrow Gate",
+                    display_name_ar="بوابة غير مصرح بها",
+                    merchant_id="M-UNAUTH",
+                    endpoint_url="https://api.example/v1",
+                    api_secret="should-fail-1234",
+                    webhook_secret=None,
+                    bank_account_id=None,
+                    is_escrow_gateway=True,
+                )
+
+            # 4. SUPER_ADMIN creates AES-256-GCM encrypted gateway; GET never exposes plaintext secret
+            plain_api = "super-secret-kuraimi-9876"
+            plain_wh = "wh-hmac-secret-5555"
+            gw = await PaymentGatewayService.create_gateway(
+                s,
+                tenant_id=None,
+                actor_user_id=admin_id,
+                actor_role="SUPER_ADMIN",
+                party_scope="PLATFORM",
+                provider="KURAIMI_API",
+                display_name_en="Platform Kuraimi Escrow",
+                display_name_ar="بوابة الكريمي للضمان",
+                merchant_id="M-KRM-001",
+                endpoint_url="https://api.kuraimi.example/v1",
+                api_secret=plain_api,
+                webhook_secret=plain_wh,
+                bank_account_id=uuid.UUID(wallet["id"]),
+                sandbox_mode=True,
+                is_escrow_gateway=True,
+            )
+            assert gw["has_api_secret"] is True
+            assert gw["api_secret_masked"] == "••••9876"
+            assert gw["has_webhook_secret"] is True
+            serialized_dump = json.dumps(gw)
+            assert plain_api not in serialized_dump
+            assert plain_wh not in serialized_dump
+
+            # Verify ciphertext stored at rest starts with enc:v1: and HMAC verification works
+            gw_row = await s.get(PaymentGateway, uuid.UUID(gw["id"]))
+            assert gw_row is not None and gw_row.api_secret_enc is not None
+            assert gw_row.api_secret_enc.startswith("enc:v1:")
+            payload_str = '{"event":"PAID","amount":1000}'
+            valid_sig = hmac.new(plain_wh.encode(), payload_str.encode(), hashlib.sha256).hexdigest()
+            assert verify_gateway_hmac_signature(payload_str, f"sha256={valid_sig}", gw_row.webhook_secret_enc) is True
+            assert verify_gateway_hmac_signature(payload_str, "sha256=badhex", gw_row.webhook_secret_enc) is False
+
+            # 5. Live Payout Dispatch enforces 40% Fuel-Advance Cap
+            with pytest.raises(FuelAdvanceCapExceededError):
+                await PaymentGatewayService.dispatch_payout(
+                    s,
+                    tenant_id=tenant.id,
+                    actor_user_id=ctrl_id,
+                    actor_role="FINANCE_CONTROLLER",
+                    bank_account_id=uuid.UUID(wallet["id"]),
+                    gateway_id=None,
+                    source_type="FUEL_ADVANCE",
+                    source_id="SHP-CAP-1",
+                    beneficiary_name="Driver Ahmed",
+                    beneficiary_account="777123456",
+                    amount_cents=45_000,
+                    gross_freight_cents=100_000,
+                )
+
+            ok_dsp = await PaymentGatewayService.dispatch_payout(
+                s,
+                tenant_id=tenant.id,
+                actor_user_id=ctrl_id,
+                actor_role="FINANCE_CONTROLLER",
+                bank_account_id=uuid.UUID(wallet["id"]),
+                gateway_id=None,
+                source_type="FUEL_ADVANCE",
+                source_id="SHP-CAP-1",
+                beneficiary_name="Driver Ahmed",
+                beneficiary_account="777123456",
+                amount_cents=40_000,
+                gross_freight_cents=100_000,
+            )
+            assert ok_dsp["status"] == "EXECUTED"
+            assert ok_dsp["amount_cents"] == 40_000
+    finally:
+        await eng.dispose()

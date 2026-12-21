@@ -1604,6 +1604,107 @@ class BankAccount(Base, TimestampMixin):
     )
     is_escrow_trust: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Wave 4: Vault / Bank / E-Wallet metadata, default routing & SoD opening balance link
+    account_type: Mapped[str] = mapped_column(String(16), default="BANK", server_default=text("'BANK'"), nullable=False)
+    provider_code: Mapped[str] = mapped_column(String(32), default="MANUAL", server_default=text("'MANUAL'"), nullable=False)
+    party_scope: Mapped[str] = mapped_column(String(16), default="TENANT", server_default=text("'TENANT'"), nullable=False)
+    account_holder_name: Mapped[str] = mapped_column(String(160), default="", server_default=text("''"), nullable=False)
+    wallet_phone_or_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    branch_or_agent: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    transfer_fee_bps: Mapped[int] = mapped_column(Integer, default=0, server_default=text("0"), nullable=False)
+    daily_limit_cents: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
+    is_default_receipt: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    is_default_disbursement: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"), nullable=False)
+    opening_balance_cents: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"), nullable=False)
+    opening_balance_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    opening_journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class PaymentGateway(Base, TimestampMixin):
+    """Wave 4: Per-party API payment gateway config with AES-256-GCM encrypted secrets."""
+
+    __tablename__ = "payment_gateways"
+    __table_args__ = (
+        CheckConstraint("party_scope IN ('PLATFORM', 'TENANT')", name="ck_pgw_party_scope"),
+        UniqueConstraint("tenant_id", "provider", "merchant_id", name="uq_pgw_tenant_provider_merchant"),
+        Index("ix_payment_gateways_tenant_active", "tenant_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    party_scope: Mapped[str] = mapped_column(String(16), default="TENANT", nullable=False)
+    bank_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    display_name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    display_name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    merchant_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    endpoint_url: Mapped[str] = mapped_column(String(512), default="", nullable=False)
+    api_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    api_secret_last4: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    webhook_secret_enc: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sandbox_mode: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_escrow_gateway: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class PaymentGatewayTransaction(Base):
+    """Wave 4: Live gateway payout dispatch & inbound webhook callback audit log."""
+
+    __tablename__ = "payment_gateway_transactions"
+    __table_args__ = (
+        CheckConstraint("amount_cents > 0 AND fee_cents >= 0", name="ck_pgw_tx_amounts"),
+        CheckConstraint("direction IN ('PAYOUT', 'COLLECTION', 'WEBHOOK_CALLBACK')", name="ck_pgw_tx_direction"),
+        CheckConstraint("status IN ('QUEUED', 'PENDING_OTP', 'EXECUTED', 'FAILED', 'RECONCILED')", name="ck_pgw_tx_status"),
+        Index("ix_pgw_tx_tenant_created", "tenant_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="RESTRICT"), nullable=True, index=True
+    )
+    gateway_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("payment_gateways.id", ondelete="RESTRICT"), nullable=True
+    )
+    bank_account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("bank_accounts.id", ondelete="RESTRICT"), nullable=False
+    )
+    dispatch_number: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    idempotency_key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    direction: Mapped[str] = mapped_column(String(24), default="PAYOUT", nullable=False)
+    source_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    source_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    beneficiary_name: Mapped[str] = mapped_column(String(160), nullable=False)
+    beneficiary_account: Mapped[str] = mapped_column(String(80), nullable=False)
+    amount_cents: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    fee_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    currency_code: Mapped[CurrencyCode] = mapped_column(
+        SAEnum(CurrencyCode, name="currency_code_enum"), default=CurrencyCode.USD, nullable=False
+    )
+    status: Mapped[str] = mapped_column(String(24), default="QUEUED", nullable=False)
+    external_reference_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    redacted_response_json: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    error_message: Mapped[str | None] = mapped_column(String(320), nullable=True)
+    journal_entry_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("journal_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    initiated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    executed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
 class BankStatementImport(Base):

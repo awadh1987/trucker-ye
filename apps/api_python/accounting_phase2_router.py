@@ -22,12 +22,17 @@ from apps.api_python.accounting_auth import (
     require_accounting_reader,
     require_treasury_admin,
 )
-from apps.api_python.accounting_service import AccountingError
+from apps.api_python.accounting_service import (
+    AccountingError,
+    FuelAdvanceCapExceededError,
+    InvalidSettlementStateError,
+)
 from apps.api_python.bank_reconciliation_service import (
     BankReconciliationService,
     DuplicateStatementImportError,
     ReconciliationUnbalancedError,
 )
+from apps.api_python.payment_gateway_service import PaymentGatewayService
 from apps.api_python.fx_revaluation_service import FxRevaluationService
 from apps.api_python.models import ArInvoice, BankAccount, CurrencyCode, TaxCode
 from apps.api_python.subledger_service import (
@@ -205,6 +210,74 @@ class CreateBankAccountRequest(BaseModel):
     currency_code: CurrencyCode = CurrencyCode.USD
     swift_code: str | None = Field(default=None, max_length=32)
     is_escrow_trust: bool = False
+    account_type: str = Field(default="BANK", pattern="^(VAULT|BANK|WALLET)$")
+    provider_code: str = Field(default="MANUAL", min_length=2, max_length=32)
+    party_scope: str = Field(default="TENANT", pattern="^(PLATFORM|TENANT|SHIPPER|CARRIER)$")
+    account_holder_name: str = Field(default="", max_length=160)
+    wallet_phone_or_number: str | None = Field(default=None, max_length=64)
+    branch_or_agent: str | None = Field(default=None, max_length=120)
+    transfer_fee_bps: int = Field(default=0, ge=0, le=2500)
+    daily_limit_cents: int = Field(default=0, ge=0)
+    is_default_receipt: bool = False
+    is_default_disbursement: bool = False
+    opening_balance_cents: int = Field(default=0, ge=0)
+    opening_balance_date: date | None = None
+
+
+class UpdateBankAccountRequest(BaseModel):
+    bank_name: str | None = Field(default=None, min_length=2, max_length=160)
+    account_name: str | None = Field(default=None, min_length=2, max_length=160)
+    iban_masked: str | None = Field(default=None, min_length=4, max_length=64)
+    swift_code: str | None = Field(default=None, max_length=32)
+    account_holder_name: str | None = Field(default=None, max_length=160)
+    wallet_phone_or_number: str | None = Field(default=None, max_length=64)
+    branch_or_agent: str | None = Field(default=None, max_length=120)
+    provider_code: str | None = Field(default=None, min_length=2, max_length=32)
+    transfer_fee_bps: int | None = Field(default=None, ge=0, le=2500)
+    daily_limit_cents: int | None = Field(default=None, ge=0)
+    is_default_receipt: bool | None = None
+    is_default_disbursement: bool | None = None
+    is_active: bool | None = None
+
+
+class CreatePaymentGatewayRequest(BaseModel):
+    party_scope: str = Field(default="TENANT", pattern="^(PLATFORM|TENANT)$")
+    bank_account_id: uuid.UUID | None = None
+    provider: str = Field(..., min_length=2, max_length=32)
+    display_name_en: str = Field(..., min_length=2, max_length=160)
+    display_name_ar: str = Field(..., min_length=2, max_length=160)
+    merchant_id: str = Field(..., min_length=2, max_length=128)
+    endpoint_url: str = Field(default="", max_length=512)
+    api_secret: str | None = Field(default=None, max_length=512)
+    webhook_secret: str | None = Field(default=None, max_length=512)
+    sandbox_mode: bool = True
+    is_escrow_gateway: bool = False
+    is_active: bool = True
+
+
+class UpdatePaymentGatewayRequest(BaseModel):
+    display_name_en: str | None = Field(default=None, min_length=2, max_length=160)
+    display_name_ar: str | None = Field(default=None, min_length=2, max_length=160)
+    merchant_id: str | None = Field(default=None, min_length=2, max_length=128)
+    endpoint_url: str | None = Field(default=None, max_length=512)
+    api_secret: str | None = Field(default=None, max_length=512)
+    webhook_secret: str | None = Field(default=None, max_length=512)
+    bank_account_id: uuid.UUID | None = None
+    sandbox_mode: bool | None = None
+    is_active: bool | None = None
+
+
+class DispatchGatewayPayoutRequest(BaseModel):
+    bank_account_id: uuid.UUID
+    gateway_id: uuid.UUID | None = None
+    source_type: str = Field(..., pattern="^(ESCROW_SETTLEMENT|FUEL_ADVANCE|QUICKPAY|AP_BILL|AR_INVOICE|SUBSCRIPTION)$")
+    source_id: str = Field(..., min_length=1, max_length=64)
+    beneficiary_name: str = Field(..., min_length=2, max_length=160)
+    beneficiary_account: str = Field(..., min_length=3, max_length=80)
+    amount_cents: int = Field(..., gt=0)
+    gross_freight_cents: int | None = Field(default=None, gt=0)
+    currency_code: CurrencyCode = CurrencyCode.USD
+    idempotency_key: str | None = Field(default=None, max_length=128)
 
 
 class ImportBankStatementRequest(BaseModel):
@@ -244,14 +317,30 @@ async def list_bank_accounts(
 @router.post("/bank/accounts", status_code=status.HTTP_201_CREATED)
 async def create_bank_account(
     body: CreateBankAccountRequest,
-    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    scope = body.party_scope.strip().upper()
+    if actor.role in {"SHIPPER_ADMIN", "CARRIER_ADMIN"}:
+        expected_scope = "SHIPPER" if actor.role == "SHIPPER_ADMIN" else "CARRIER"
+        if scope != expected_scope or body.is_escrow_trust or body.gl_account_code.strip() == "1010":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Forbidden: {actor.role} may only register {expected_scope} operating methods.",
+            )
+    elif actor.role not in {"SUPER_ADMIN", "FINANCE_CONTROLLER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Treasury admin role required to create vault/bank accounts.",
+        )
+
     scoped_tid = enforce_tenant_scope(actor, None)
     try:
-        res = await BankReconciliationService.create_bank_account(
+        res = await PaymentGatewayService.create_vault_or_wallet(
             session,
             tenant_id=scoped_tid,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
             gl_account_code=body.gl_account_code,
             bank_name=body.bank_name,
             account_name=body.account_name,
@@ -259,10 +348,206 @@ async def create_bank_account(
             currency_code=body.currency_code,
             swift_code=body.swift_code,
             is_escrow_trust=body.is_escrow_trust,
+            account_type=body.account_type,
+            provider_code=body.provider_code,
+            party_scope=scope,
+            account_holder_name=body.account_holder_name,
+            wallet_phone_or_number=body.wallet_phone_or_number,
+            branch_or_agent=body.branch_or_agent,
+            transfer_fee_bps=body.transfer_fee_bps,
+            daily_limit_cents=body.daily_limit_cents,
+            is_default_receipt=body.is_default_receipt,
+            is_default_disbursement=body.is_default_disbursement,
+            opening_balance_cents=body.opening_balance_cents,
+            opening_balance_date=body.opening_balance_date,
+            client_ip=actor.client_ip,
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.patch("/bank/accounts/{bank_account_id}")
+async def update_bank_account(
+    bank_account_id: uuid.UUID,
+    body: UpdateBankAccountRequest,
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    if actor.role not in {"SUPER_ADMIN", "FINANCE_CONTROLLER", "SHIPPER_ADMIN", "CARRIER_ADMIN"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden: Insufficient role to edit treasury account.")
+    scoped_tid = enforce_tenant_scope(actor, None)
+    try:
+        res = await PaymentGatewayService.update_vault_or_wallet(
+            session,
+            bank_account_id=bank_account_id,
+            tenant_id=scoped_tid,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            updates=body.model_dump(exclude_unset=True),
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except InvalidSettlementStateError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+# ==============================================================================
+# Wave 4 — Payment Gateways (AES-256-GCM Encrypted) & Payout Dispatch Log
+# ==============================================================================
+
+
+@router.get("/payment-gateways/public-channels")
+async def list_public_payment_channels(
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    items = await PaymentGatewayService.list_public_channels(session, tenant_id=scoped_tid)
+    return {"items": items, "count": len(items)}
+
+
+@router.get("/payment-gateways")
+async def list_payment_gateways(
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    items = await PaymentGatewayService.list_gateways(
+        session, tenant_id=scoped_tid, actor_role=actor.role
+    )
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/payment-gateways", status_code=status.HTTP_201_CREATED)
+async def create_payment_gateway(
+    body: CreatePaymentGatewayRequest,
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    try:
+        res = await PaymentGatewayService.create_gateway(
+            session,
+            tenant_id=scoped_tid,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            party_scope=body.party_scope,
+            provider=body.provider,
+            display_name_en=body.display_name_en,
+            display_name_ar=body.display_name_ar,
+            merchant_id=body.merchant_id,
+            endpoint_url=body.endpoint_url,
+            api_secret=body.api_secret,
+            webhook_secret=body.webhook_secret,
+            bank_account_id=body.bank_account_id,
+            sandbox_mode=body.sandbox_mode,
+            is_escrow_gateway=body.is_escrow_gateway,
+            is_active=body.is_active,
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.patch("/payment-gateways/{gateway_id}")
+async def update_payment_gateway(
+    gateway_id: uuid.UUID,
+    body: UpdatePaymentGatewayRequest,
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    try:
+        res = await PaymentGatewayService.update_gateway(
+            session,
+            gateway_id=gateway_id,
+            tenant_id=scoped_tid,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            updates=body.model_dump(exclude_unset=True),
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except InvalidSettlementStateError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except AccountingError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.get("/payment-gateways/dispatches")
+async def list_gateway_dispatches(
+    limit: int = Query(default=50, ge=1, le=200),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    items = await PaymentGatewayService.list_dispatches(session, tenant_id=scoped_tid, limit=limit)
+    return {"items": items, "count": len(items)}
+
+
+@router.post("/payment-gateways/dispatches", status_code=status.HTTP_201_CREATED)
+async def dispatch_gateway_payout(
+    body: DispatchGatewayPayoutRequest,
+    actor: VerifiedAccountingActor = Depends(require_treasury_admin),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, None)
+    try:
+        res = await PaymentGatewayService.dispatch_payout(
+            session,
+            tenant_id=scoped_tid,
+            actor_user_id=actor.user_id,
+            actor_role=actor.role,
+            bank_account_id=body.bank_account_id,
+            gateway_id=body.gateway_id,
+            source_type=body.source_type,
+            source_id=body.source_id,
+            beneficiary_name=body.beneficiary_name,
+            beneficiary_account=body.beneficiary_account,
+            amount_cents=body.amount_cents,
+            gross_freight_cents=body.gross_freight_cents,
+            currency_code=body.currency_code,
+            idempotency_key=body.idempotency_key,
+            client_ip=actor.client_ip,
+        )
+        await session.commit()
+        return res
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except InvalidSettlementStateError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (FuelAdvanceCapExceededError, AccountingError) as exc:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 

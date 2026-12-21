@@ -239,5 +239,39 @@ async def test_phase7_cross_tenant_blocking_across_phases_2_to_5(
                 json={"as_of_date": "2026-05-15"},
             )
             assert r12.status_code == 403
+
+            # Wave 4: Shipper cannot access private payment gateways -> 403, but can read sanitized public-channels -> 200
+            r13 = await client.get(
+                "/api/v2/accounting/payment-gateways",
+                headers={"Authorization": f"Bearer {tok_b_shipper}"},
+            )
+            assert r13.status_code == 403
+
+            r14 = await client.get(
+                "/api/v2/accounting/payment-gateways/public-channels",
+                headers={"Authorization": f"Bearer {tok_b_shipper}"},
+            )
+            assert r14.status_code == 200
+
+            # Wave 4: Tenant B controller cannot inspect Tenant A gateways or create PLATFORM 1010 escrow gateway -> 403
+            r15 = await client.get(
+                f"/api/v2/accounting/payment-gateways?tenant_id={tid_a}",
+                headers=hdr_b,
+            )
+            assert r15.status_code == 403
+
+            r16 = await client.post(
+                "/api/v2/accounting/payment-gateways",
+                headers=hdr_b,
+                json={
+                    "party_scope": "PLATFORM",
+                    "provider": "KURAIMI_API",
+                    "display_name_en": "Hijack Escrow",
+                    "display_name_ar": "محاولة اختراق",
+                    "merchant_id": "M-BAD",
+                    "is_escrow_gateway": True,
+                },
+            )
+            assert r16.status_code == 403
     finally:
         app.dependency_overrides.clear()

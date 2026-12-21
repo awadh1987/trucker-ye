@@ -50,6 +50,7 @@ import { Phase3StatementsAndClosePanel } from './Phase3StatementsAndClosePanel';
 import { Phase4CostBudgetAssetsPanel } from './Phase4CostBudgetAssetsPanel';
 import { Phase5ConsolidationOutboxPanel } from './Phase5ConsolidationOutboxPanel';
 import { RecurringJournalDrawer } from './RecurringJournalDrawer';
+import { TreasuryVaultAndGatewayDrawer } from './TreasuryVaultAndGatewayDrawer';
 
 export type UnifiedAccountingMode = 'SUPER_ADMIN' | 'TENANT_ADMIN' | 'SHIPPER' | 'CARRIER';
 
@@ -256,6 +257,7 @@ export function UnifiedAccountingWorkspace({
   const [selectedVoucherIds, setSelectedVoucherIds] = useState<string[]>([]);
   const [importModalMode, setImportModalMode] = useState<'JOURNAL_ENTRY' | 'OPENING_BALANCE' | null>(null);
   const [recurringDrawerOpen, setRecurringDrawerOpen] = useState(false);
+  const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
   const [drillAccount, setDrillAccount] = useState<{
     account_code: string;
     account_name: string;
@@ -1053,6 +1055,28 @@ export function UnifiedAccountingWorkspace({
               </ul>
             </div>
           </div>
+
+          {/* Wave 4 Party Billing Gates & Encrypted Payment Gateways Card */}
+          <div className="rounded-xl border border-amber-500/30 bg-slate-950/60 p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div>
+              <div className="font-extrabold text-amber-400">
+                {t(`Party Billing Gates, Vaults & Encrypted Payment Gateways (${mode})`, `بوابات الدفع المشفرة والخزائن المالية (${mode})`)}
+              </div>
+              <div className="text-[11px] theme-muted">
+                {t(
+                  'Configure Kuraimi, Qutaibi, Jawali, Flosak, Jeeb, OneCash, and Bank Wire rails with AES-256-GCM write-only secrets.',
+                  'تهيئة قنوات الكريمي، القطيبي، جوالي، فلوسك، جيب، ون كاش والحوالات البنكية مع تشفير المفاتيح.'
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setGatewayDrawerOpen(true)}
+              className="rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              {t('Manage Vaults & Gateways', 'إدارة الخزائن والبوابات')}
+            </button>
+          </div>
         </div>
       )}
 
@@ -1073,6 +1097,13 @@ export function UnifiedAccountingWorkspace({
         onBatchExecuted={() => {
           void loadGlVouchers();
         }}
+      />
+
+      {/* Wave 4 Treasury Vaults & Encrypted Payment Gateways Drawer */}
+      <TreasuryVaultAndGatewayDrawer
+        open={gatewayDrawerOpen}
+        initialTab="GATEWAY"
+        onClose={() => setGatewayDrawerOpen(false)}
       />
 
       {/* Report -> JV Drill-Down Modal */}

@@ -127,6 +127,7 @@ import { handleTendersGet, handleTendersPost } from '@/lib/tendersApiHandlers';
 import { handleWmsGet, handleWmsPost } from '@/lib/wmsApiHandlers';
 import {
   handleAccountingGet,
+  handleAccountingPatch,
   handleAccountingPost,
   hasAccountingReadRole,
 } from '@/lib/accountingApiHandlers';
@@ -1512,6 +1513,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route.startsWith('accounting/reconciliation/') ||
     route === 'accounting/recurring-schedules' ||
     route.startsWith('accounting/recurring-schedules/') ||
+    route === 'accounting/payment-gateways' ||
+    route.startsWith('accounting/payment-gateways/') ||
     route === 'accounting/cost-centers' ||
     route.startsWith('accounting/cost-centers/') ||
     route === 'accounting/budgets' ||
@@ -2349,6 +2352,8 @@ export async function POST(req: NextRequest, context: RouteContext) {
     route === 'accounting/policies/approval' ||
     route === 'accounting/recurring-schedules' ||
     route.startsWith('accounting/recurring-schedules/') ||
+    route === 'accounting/payment-gateways' ||
+    route.startsWith('accounting/payment-gateways/') ||
     route.startsWith('accounting/ar/') ||
     route.startsWith('accounting/ap/') ||
     route.startsWith('accounting/bank/') ||
@@ -7596,6 +7601,24 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
       truck_id: truck.id,
       plate: truck.plate,
     });
+  }
+
+  return NextResponse.json({ detail: 'Endpoint not found' }, { status: 404 });
+}
+
+export async function PATCH(
+  req: NextRequest,
+  context: { params: Promise<{ path: string[] }> }
+): Promise<NextResponse> {
+  const { path } = await context.params;
+  const route = path.join('/');
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+
+  if (
+    /^accounting\/bank\/accounts\/[0-9a-f-]{36}$/i.test(route) ||
+    /^accounting\/payment-gateways\/[0-9a-f-]{36}$/i.test(route)
+  ) {
+    return handleAccountingPatch(req, path, body);
   }
 
   return NextResponse.json({ detail: 'Endpoint not found' }, { status: 404 });

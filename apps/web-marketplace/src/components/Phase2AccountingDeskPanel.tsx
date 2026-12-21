@@ -1,21 +1,15 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Globe2, Landmark, Lock, ReceiptText, RefreshCw, Scale, Wallet } from 'lucide-react';
+import { Download, Edit3, Globe2, KeyRound, Landmark, Lock, Plus, ReceiptText, RefreshCw, Scale, Send, Wallet } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
 import { exportRowsToCsv, exportRowsToExcel } from '../lib/excelPdfToolkit';
+import { GatewayPayoutModal } from './GatewayPayoutModal';
+import { TreasuryVaultAndGatewayDrawer, type TreasuryVaultItem } from './TreasuryVaultAndGatewayDrawer';
 
-interface BankAccountCardItem {
-  id: string;
-  bank_name: string;
-  account_name: string;
-  iban_masked: string;
-  swift_code: string | null;
-  gl_account_code: string;
+interface BankAccountCardItem extends TreasuryVaultItem {
   gl_account_name_en: string;
   gl_account_name_ar: string;
-  currency_code: string;
-  is_escrow_trust: boolean;
   gl_balance_cents: number;
   unmatched_statement_lines_count: number;
   last_reconciled_date: string | null;
@@ -75,6 +69,10 @@ export function Phase2AccountingDeskPanel() {
   const [taxSummary, setTaxSummary] = useState<TaxReturnSummary | null>(null);
   const [fxPreview, setFxPreview] = useState<FxRevalPreview | null>(null);
   const [bankAccounts, setBankAccounts] = useState<BankAccountCardItem[]>([]);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerTab, setDrawerTab] = useState<'VAULT' | 'GATEWAY'>('VAULT');
+  const [editingVault, setEditingVault] = useState<TreasuryVaultItem | null>(null);
+  const [payoutAccount, setPayoutAccount] = useState<TreasuryVaultItem | null>(null);
   const [loading, setLoading] = useState(false);
 
   const loadAll = useCallback(async () => {
@@ -172,7 +170,29 @@ export function Phase2AccountingDeskPanel() {
               )}
             </p>
           </div>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVault(null);
+                setDrawerTab('VAULT');
+                setDrawerOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+            >
+              <Plus className="w-3 h-3" /> {t('New Vault / Wallet', 'خزينة / محفظة جديدة')}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingVault(null);
+                setDrawerTab('GATEWAY');
+                setDrawerOpen(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-slate-950/60 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+            >
+              <KeyRound className="w-3 h-3" /> {t('API Gateways', 'بوابات الدفع')}
+            </button>
             <button
               type="button"
               onClick={() => handleExportCarrierBatchPayout('xlsx')}
@@ -234,6 +254,45 @@ export function Phase2AccountingDeskPanel() {
                   <span>
                     {t('Last Recon', 'آخر تسوية')}: <strong className="font-mono">{ba.last_reconciled_date || '—'}</strong>
                   </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/10">
+                  <div className="flex flex-wrap gap-1">
+                    {ba.provider_code && (
+                      <span className="rounded bg-slate-900 border border-white/10 px-1.5 py-0.5 text-[10px] font-mono text-amber-300">
+                        {ba.provider_code}
+                      </span>
+                    )}
+                    {ba.is_default_receipt && (
+                      <span className="rounded bg-emerald-500/15 border border-emerald-500/35 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                        DEF-IN
+                      </span>
+                    )}
+                    {ba.is_default_disbursement && (
+                      <span className="rounded bg-amber-500/15 border border-amber-500/35 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                        DEF-OUT
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPayoutAccount(ba)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      <Send className="w-2.5 h-2.5" /> {t('Payout', 'صرف')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingVault(ba);
+                        setDrawerTab('VAULT');
+                        setDrawerOpen(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-slate-950/60 px-2 py-0.5 text-[10px] font-bold theme-muted hover:text-amber-300 cursor-pointer"
+                    >
+                      <Edit3 className="w-2.5 h-2.5" /> {t('Edit', 'تعديل')}
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
@@ -355,6 +414,23 @@ export function Phase2AccountingDeskPanel() {
           )}
         </div>
       </div>
+
+      {/* Wave 4 Treasury Vault/Wallet & Encrypted API Gateway Drawer */}
+      <TreasuryVaultAndGatewayDrawer
+        open={drawerOpen}
+        initialTab={drawerTab}
+        editingVault={editingVault}
+        onClose={() => setDrawerOpen(false)}
+        onSaved={() => void loadAll()}
+      />
+
+      {/* Wave 4 Live Gateway Payout Modal */}
+      <GatewayPayoutModal
+        open={payoutAccount !== null}
+        bankAccount={payoutAccount}
+        onClose={() => setPayoutAccount(null)}
+        onDispatched={() => void loadAll()}
+      />
     </div>
   );
 }
