@@ -14,6 +14,8 @@ import {
   CANONICAL_TENANT_TYPES,
   GLOBAL_PORTS_STARTER_PACK,
   TENANT_CAPABILITY_MATRIX,
+  VIEWER_PERSONAS,
+  VIEWER_PERSONA_PROFILES,
   calculateManifestAndRateCardSummary,
   canTenantIssueTenderType,
   getTenantCapabilityProfile,
@@ -21,6 +23,7 @@ import {
   isModalityAllowedForTenant,
   isTabEnabledForTenant,
   normalizeCanonicalTenantType,
+  resolveViewerPersona,
   searchGlobalPortsLocal,
 } from '../../../../../packages/shared-contracts/src/index';
 import { createSignedSessionToken } from '../authSecurity';
@@ -554,6 +557,48 @@ async function runCrossTenantTendersApiIsolationAssertions() {
       const taxJson = (await resTax.json()) as { profile: { allowedModes: string[]; showsAirUldAwbControls: boolean } };
       assert.deepEqual(taxJson.profile.allowedModes, ['SEA']);
       assert.strictEqual(taxJson.profile.showsAirUldAwbControls, false);
+
+      // =========================================================================
+      // 9. Viewer Persona Framing Checks (All 10 Personas)
+      // =========================================================================
+      assert.equal(VIEWER_PERSONAS.length, 10);
+      assert.equal(resolveViewerPersona('UN_NGO_HUMANITARIAN'), 'ISSUER_NGO');
+      assert.equal(resolveViewerPersona('NGO_HUMANITARIAN'), 'ISSUER_NGO');
+      assert.equal(resolveViewerPersona('SHIPPER_COMMERCIAL'), 'ISSUER_COMMERCIAL');
+      assert.equal(resolveViewerPersona('CARRIER_FLEET'), 'BIDDER_CARRIER');
+      assert.equal(resolveViewerPersona('OWNER_OPERATOR'), 'OPERATOR_SINGLE_TRUCK');
+      assert.equal(resolveViewerPersona('SEA_CARRIER_LINE'), 'OPERATOR_SEA');
+      assert.equal(resolveViewerPersona('AIR_CARRIER_CARGO'), 'OPERATOR_AIR');
+      assert.equal(resolveViewerPersona('CUSTOMS_BROKER'), 'CLEARANCE_BROKER');
+      assert.equal(resolveViewerPersona('WAREHOUSE_OPERATOR'), 'WAREHOUSE_WH');
+      assert.equal(resolveViewerPersona('FREIGHT_FORWARDER_3PL'), 'FORWARDER_3PL');
+      assert.equal(resolveViewerPersona('PLATFORM_SUPER_ADMIN'), 'SUPER_ADMIN');
+
+      // ISSUER_NGO must frame as Tender Issuer / Evaluation Desk with zero 5+ trucks bidder badges or redundant الأممية
+      const ngoPersona = VIEWER_PERSONA_PROFILES.ISSUER_NGO;
+      assert.equal(ngoPersona.roleFraming, 'ISSUER');
+      assert.equal(ngoPersona.showBidderTruckGateBadge, false);
+      assert.ok(!ngoPersona.kpiSecondaryLabelAr.includes('5+ شاحنات'));
+      assert.ok(!ngoPersona.emptyDescAr.includes('5+ شاحنات'));
+      assert.ok(!ngoPersona.deskTitleAr.includes('الأممية'));
+      assert.ok(ngoPersona.deskSubtitleEn.includes('FM-Sheet') && ngoPersona.deskSubtitleEn.includes('Maker-Checker'));
+
+      // Non-fleet / single-truck / issuer personas must NOT show 5+ trucks bidder badge
+      for (const p of ['ISSUER_NGO', 'ISSUER_COMMERCIAL', 'OPERATOR_SINGLE_TRUCK', 'OPERATOR_SEA', 'OPERATOR_AIR', 'CLEARANCE_BROKER', 'WAREHOUSE_WH'] as const) {
+        assert.equal(VIEWER_PERSONA_PROFILES[p].showBidderTruckGateBadge, false, `${p} must not show 5+ trucks bidder badge`);
+      }
+      assert.equal(VIEWER_PERSONA_PROFILES.BIDDER_CARRIER.showBidderTruckGateBadge, true);
+
+      // UI wiring check: TendersPortalConsole & TenantOperationsWorkspace use resolveViewerPersona & pass tenant context
+      assert.ok(
+        tendersSrc.includes('resolveViewerPersona') &&
+          tendersSrc.includes('personaMeta.showBidderTruckGateBadge') &&
+          tendersSrc.includes('FM-Sheet & Exemptions') &&
+          workspaceSrc.includes('resolveViewerPersona') &&
+          workspaceSrc.includes('isolatedDbName={dbNameDisplay}') &&
+          workspaceSrc.includes('onSwitchToMultimodal'),
+        'TendersPortalConsole and TenantOperationsWorkspace must wire resolveViewerPersona, tenant DB context & FM-Sheet link'
+      );
     } finally {
       store.users = store.users.filter((u) => u.id !== carrierUser.id && u.id !== whUser.id);
     }

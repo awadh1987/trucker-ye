@@ -38,6 +38,8 @@ import {
   getTenantCapabilityProfile,
   isTabEnabledForTenant,
   isTenantKybApproved,
+  resolveViewerPersona,
+  VIEWER_PERSONA_PROFILES,
   type CargoManifestLine,
   type EquipmentUnitAllocation,
   type PricingRateLine,
@@ -683,6 +685,11 @@ export function TenantOperationsWorkspace({
     () => getTenantCapabilityProfile(tenant.tenant_type || user?.tenant_type, roleLabel),
     [tenant.tenant_type, user?.tenant_type, roleLabel]
   );
+  const viewerPersona = useMemo(
+    () => resolveViewerPersona(capability.canonicalType, roleLabel),
+    [capability.canonicalType, roleLabel]
+  );
+  const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
   const isCarrierIdentity =
     capability.canonicalType === 'CARRIER_FLEET' || capability.canonicalType === 'OWNER_OPERATOR';
   const isCustomsIdentity = capability.canonicalType === 'CUSTOMS_BROKER';
@@ -844,7 +851,7 @@ export function TenantOperationsWorkspace({
                   {capability.canonicalType}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-400 font-bold">
-                  {t(capability.badgeEn, capability.badgeAr)}
+                  {t(personaMeta.workspaceBadgeEn, personaMeta.workspaceBadgeAr)}
                 </span>
                 <span className="px-2.5 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
                   <Database className="w-3.5 h-3.5" />
@@ -857,8 +864,8 @@ export function TenantOperationsWorkspace({
               </h1>
               <p className="text-xs sm:text-sm theme-muted">
                 {t(
-                  `${capability.identityEn} · Sovereign tenant operations workspace tailored strictly to ${capability.canonicalType} capabilities.`,
-                  `${capability.identityAr} · مساحة عمل مؤسسية سيادية مخصصة لصلاحيات ${capability.canonicalType}.`
+                  `${personaMeta.deskTitleEn} · ${capability.identityEn} (${viewerPersona}).`,
+                  `${personaMeta.deskTitleAr} · ${capability.identityAr} (${viewerPersona}).`
                 )}
               </p>
             </div>
@@ -1056,8 +1063,8 @@ export function TenantOperationsWorkspace({
                   <div className="text-xs text-slate-300 leading-relaxed">
                     {isUnNgoIdentity
                       ? t(
-                        'Humanitarian UN/NGO workspace: publish sealed tenders, import FM-Sheet freight manifests, track donor batches & customs exemptions with 0% platform fee and 1010 escrow segregation.',
-                        'بوابة المنظمات الأممية والإنسانية: إصدار المناقصات المختومة، استيراد منافيست الشحن FM-Sheet، متابعة دفعات المانحين والإعفاءات الجمركية بعمولة 0%.'
+                        'Humanitarian Tender Issuer & Evaluation Desk: publish sealed tenders, import FM-Sheet freight manifests, track donor batches & customs exemptions at 0% platform fee with 1010 escrow segregation.',
+                        'مكتب إصدار وتقييم المناقصات الإغاثية: إصدار المناقصات المختومة، استيراد منافيست الشحن FM-Sheet، متابعة دفعات المانحين والإعفاءات الجمركية بعمولة 0% وعزل الضمان 1010.'
                       )
                       : t(
                         `${capability.identityEn}: manage multi-unit freight manifests, rate cards, global ports, and ${capability.primaryCtaEn}.`,
@@ -1912,8 +1919,12 @@ export function TenantOperationsWorkspace({
             <TendersPortalConsole
               tenantSlug={tenant.slug}
               tenantType={capability.canonicalType}
+              tenantNameEn={tenant.name_en}
+              tenantNameAr={tenant.name_ar}
+              isolatedDbName={dbNameDisplay}
               embedded
               onSwitchToProcurement={() => selectTab('PROCUREMENT')}
+              onSwitchToMultimodal={() => selectTab('MULTIMODAL')}
             />
           </section>
         )}

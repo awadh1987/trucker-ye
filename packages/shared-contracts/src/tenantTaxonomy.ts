@@ -570,3 +570,459 @@ export function canTenantIssueTenderType(
   if (profile.allowedTenderIssuerScope === 'BOTH') return true;
   return profile.allowedTenderIssuerScope === issuerType;
 }
+
+// ============================================================================
+// Viewer Persona Framing (10 Canonical Tenant Personas)
+// ============================================================================
+
+export type ViewerPersona =
+  | 'ISSUER_NGO'
+  | 'ISSUER_COMMERCIAL'
+  | 'BIDDER_CARRIER'
+  | 'OPERATOR_SINGLE_TRUCK'
+  | 'OPERATOR_SEA'
+  | 'OPERATOR_AIR'
+  | 'CLEARANCE_BROKER'
+  | 'WAREHOUSE_WH'
+  | 'FORWARDER_3PL'
+  | 'SUPER_ADMIN';
+
+export const VIEWER_PERSONAS: readonly ViewerPersona[] = [
+  'ISSUER_NGO',
+  'ISSUER_COMMERCIAL',
+  'BIDDER_CARRIER',
+  'OPERATOR_SINGLE_TRUCK',
+  'OPERATOR_SEA',
+  'OPERATOR_AIR',
+  'CLEARANCE_BROKER',
+  'WAREHOUSE_WH',
+  'FORWARDER_3PL',
+  'SUPER_ADMIN',
+] as const;
+
+export interface ViewerPersonaProfile {
+  persona: ViewerPersona;
+  canonicalType: CanonicalTenantType;
+  roleFraming: 'ISSUER' | 'BIDDER' | 'OPERATOR' | 'DUAL' | 'ADMIN';
+  showBidderTruckGateBadge: boolean;
+  workspaceBadgeEn: string;
+  workspaceBadgeAr: string;
+  deskTitleEn: string;
+  deskTitleAr: string;
+  deskSubtitleEn: string;
+  deskSubtitleAr: string;
+  controlTabLabelEn: string;
+  controlTabLabelAr: string;
+  scopeBadgeEn: string;
+  scopeBadgeAr: string;
+  kpiPrimaryLabelEn: string;
+  kpiPrimaryLabelAr: string;
+  kpiPrimarySubEn: string;
+  kpiPrimarySubAr: string;
+  kpiSecondaryLabelEn: string;
+  kpiSecondaryLabelAr: string;
+  kpiSecondarySubEn: string;
+  kpiSecondarySubAr: string;
+  kpiAwardSubEn: string;
+  kpiAwardSubAr: string;
+  kpiPortfolioSubEn: string;
+  kpiPortfolioSubAr: string;
+  emptyTitleEn: string;
+  emptyTitleAr: string;
+  emptyDescEn: string;
+  emptyDescAr: string;
+}
+
+export const VIEWER_PERSONA_PROFILES: Record<ViewerPersona, ViewerPersonaProfile> = {
+  ISSUER_NGO: {
+    persona: 'ISSUER_NGO',
+    canonicalType: 'UN_NGO_HUMANITARIAN',
+    roleFraming: 'ISSUER',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Tender Issuer & Evaluation Desk · 0% Fee',
+    workspaceBadgeAr: 'مكتب إصدار وتقييم المناقصات الإغاثية · عمولة 0%',
+    deskTitleEn: 'Humanitarian Tender Issuer & Evaluation Desk',
+    deskTitleAr: 'مكتب إصدار وتقييم المناقصات الإغاثية',
+    deskSubtitleEn:
+      'Publish multi-lot relief tenders, link FM-Sheet manifests & customs exemptions, evaluate encrypted sealed bids, and execute Maker-Checker awards at 0% platform fee.',
+    deskSubtitleAr:
+      'أصدر مناقصات الإغاثة متعددة الدفعات، اربط منافيست FM-Sheet والإعفاءات الجمركية، قيّم العطاءات المختومة ونفّذ الترسية بموافقة صانع-مدقق بعمولة 0%.',
+    controlTabLabelEn: 'Issued Tenders & Bid Evaluation',
+    controlTabLabelAr: 'المناقصات الصادرة وتقييم العطاءات',
+    scopeBadgeEn: 'Humanitarian Issuer & Evaluation Desk · 0% Fee',
+    scopeBadgeAr: 'مكتب الجهة الطارحة والتقييم الإغاثي · عمولة 0%',
+    kpiPrimaryLabelEn: 'Issued Relief Tenders',
+    kpiPrimaryLabelAr: 'المناقصات الإغاثية الصادرة',
+    kpiPrimarySubEn: '0% Platform Fee · Sealed Envelopes',
+    kpiPrimarySubAr: 'عمولة 0% · مظاريف مختومة',
+    kpiSecondaryLabelEn: 'Received Sealed Bids & Maker-Checker',
+    kpiSecondaryLabelAr: 'العطاءات المختومة وجاهزية الترسية',
+    kpiSecondarySubEn: 'Encrypted sealed bids · Two-person Maker-Checker approval',
+    kpiSecondarySubAr: 'عطاءات مختومة مشفرة · ترسية بموافقة صانع-مدقق',
+    kpiAwardSubEn: 'Maker-Checker Award → PO & Customs Exemptions',
+    kpiAwardSubAr: 'ترسية صانع-مدقق ← أمر شراء وإعفاءات جمركية',
+    kpiPortfolioSubEn: 'FM-Sheet manifests & multi-line rate cards',
+    kpiPortfolioSubAr: 'منافيست FM-Sheet وبطاقات الأسعار متعددة البنود',
+    emptyTitleEn: 'No relief tenders published from this desk yet.',
+    emptyTitleAr: 'لم يتم إصدار أي مناقصة إغاثية من هذا المكتب بعد.',
+    emptyDescEn:
+      'Use Create & Manage Tenders to publish a sealed multi-lot tender, attach FM-Sheet cargo manifests and exemption certificates, and evaluate carrier bids under Maker-Checker control.',
+    emptyDescAr:
+      'استخدم تبويب إنشاء وإدارة المناقصات لإصدار مناقصة مختومة متعددة الدفعات، إرفاق منافيست FM-Sheet وشهادات الإعفاء، وتقييم عروض الناقلين عبر موافقة صانع-مدقق.',
+  },
+  ISSUER_COMMERCIAL: {
+    persona: 'ISSUER_COMMERCIAL',
+    canonicalType: 'SHIPPER_COMMERCIAL',
+    roleFraming: 'ISSUER',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Commercial Shipper Issuer Desk',
+    workspaceBadgeAr: 'مكتب إصدار المناقصات التجارية للشاحن',
+    deskTitleEn: 'Commercial Freight Tender Issuer & Award Desk',
+    deskTitleAr: 'مكتب إصدار وترسية المناقصات التجارية',
+    deskSubtitleEn:
+      'Publish commercial multi-lot corridor tenders, configure carrier fleet requirements, evaluate sealed bids, and convert Maker-Checker awards directly to escrow shipments.',
+    deskSubtitleAr:
+      'أصدر المناقصات التجارية متعددة الدفعات، حدّد متطلبات الأسطول، قيّم العروض المختومة وحوّل الترسية مباشرة إلى شحنات مضمونة.',
+    controlTabLabelEn: 'Commercial Tenders & Bid Evaluation',
+    controlTabLabelAr: 'المناقصات التجارية وتقييم العروض',
+    scopeBadgeEn: 'Commercial Shipper Issuer Desk',
+    scopeBadgeAr: 'مكتب الجهة الطارحة للمناقصات التجارية',
+    kpiPrimaryLabelEn: 'Active Commercial Tenders',
+    kpiPrimaryLabelAr: 'المناقصات التجارية النشطة',
+    kpiPrimarySubEn: 'Enterprise Corridor & Contract Freight',
+    kpiPrimarySubAr: 'مناقصات النقل التجاري والعقود',
+    kpiSecondaryLabelEn: 'Received Bids & Qualification',
+    kpiSecondaryLabelAr: 'العروض المستلمة وتأهيل الناقلين',
+    kpiSecondarySubEn: 'Weighted price, KYB & transit scoring',
+    kpiSecondarySubAr: 'تقييم مرجح للسعر والتوثيق والسرعة',
+    kpiAwardSubEn: 'Award → Escrow 1010 Contract & Customs File',
+    kpiAwardSubAr: 'ترسية ← عقد ضمان 1010 وملف جمركي',
+    kpiPortfolioSubEn: 'All 9 commercial freight pricing modes',
+    kpiPortfolioSubAr: 'يدعم جميع نماذج التسعير التجاري الـ 9',
+    emptyTitleEn: 'No commercial freight tenders issued yet.',
+    emptyTitleAr: 'لا توجد مناقصات نقل تجاري صادرة بعد.',
+    emptyDescEn:
+      'Create a commercial freight tender with corridor ports, cargo lines, and commercial rate cards from Create & Manage Tenders.',
+    emptyDescAr:
+      'أنشئ مناقصة نقل تجاري بمسارات الموانئ وقوائم الشحن وبطاقات الأسعار من تبويب إنشاء وإدارة المناقصات.',
+  },
+  BIDDER_CARRIER: {
+    persona: 'BIDDER_CARRIER',
+    canonicalType: 'CARRIER_FLEET',
+    roleFraming: 'BIDDER',
+    showBidderTruckGateBadge: true,
+    workspaceBadgeEn: 'Fleet Carrier & Qualified Bidding Desk',
+    workspaceBadgeAr: 'مكتب أسطول النقل وتقديم العطاءات المؤهلة',
+    deskTitleEn: 'Fleet Carrier Bidding & Eligibility Workbench',
+    deskTitleAr: 'منصة تقديم العطاءات وتأهيل أسطول النقل',
+    deskSubtitleEn:
+      'Review open corridor tenders, verify your >= 5 certified trucks fleet readiness, submit sealed technical & financial bids, and track awards.',
+    deskSubtitleAr:
+      'استعرض المناقصات المفتوحة، تحقق من جاهزية أسطولك (5+ شاحنات معتمدة)، قدّم عطاءاتك المختومة وتابع الترسية.',
+    controlTabLabelEn: 'Open Tenders & Fleet Eligibility',
+    controlTabLabelAr: 'دليل المناقصات وأهلية الأسطول',
+    scopeBadgeEn: 'Fleet Carrier Bidder Workbench',
+    scopeBadgeAr: 'منصة الناقل لتقديم العطاءات',
+    kpiPrimaryLabelEn: 'Open Tenders Available',
+    kpiPrimaryLabelAr: 'المناقصات المفتوحة للعطاءات',
+    kpiPrimarySubEn: 'Matched to Road Fleet Capacity',
+    kpiPrimarySubAr: 'متوافقة مع طاقة الأسطول البري',
+    kpiSecondaryLabelEn: 'Bidder Vetting Gate (>= 5 Trucks)',
+    kpiSecondaryLabelAr: 'بوابة أهلية الأسطول (5+ شاحنات)',
+    kpiSecondarySubEn: 'Server-enforced fleet & KYB certification',
+    kpiSecondarySubAr: 'تحقق إلزامي من توثيق الأسطول وKYB',
+    kpiAwardSubEn: 'Awarded Contracts → Fleet Dispatch',
+    kpiAwardSubAr: 'العقود المرساة ← تشغيل وتوجيه الأسطول',
+    kpiPortfolioSubEn: 'All 9 road freight pricing modes',
+    kpiPortfolioSubAr: 'جميع نماذج تسعير النقل البري',
+    emptyTitleEn: 'No open road tenders matching your fleet right now.',
+    emptyTitleAr: 'لا توجد مناقصات نقل بري مفتوحة حالياً.',
+    emptyDescEn:
+      'Keep your fleet trucks certified in Fleet Control Panel to unlock instant sealed bidding as soon as new tenders open.',
+    emptyDescAr:
+      'حافظ على توثيق شاحناتك في لوحة الأسطول لتتمكن من تقديم العطاءات فور طرح مناقصات جديدة.',
+  },
+  OPERATOR_SINGLE_TRUCK: {
+    persona: 'OPERATOR_SINGLE_TRUCK',
+    canonicalType: 'OWNER_OPERATOR',
+    roleFraming: 'OPERATOR',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Owner-Operator Direct Loads Desk',
+    workspaceBadgeAr: 'مكتب السائق المستقل والحمولات المباشرة',
+    deskTitleEn: 'Owner-Operator Open Loads & Direct Bidding',
+    deskTitleAr: 'حمولات ومناقصات السائق المستقل (شاحنة واحدة)',
+    deskSubtitleEn:
+      'Browse single-truck commercial loads and spot tenders suited to your registered truck, submit direct quotes, and manage instant ePOD.',
+    deskSubtitleAr:
+      'تصفح الحمولات والمناقصات الفورية المناسبة لشاحنتك الفردية، قدّم عروض الأسعار المباشرة وأدر تسليم ePOD.',
+    controlTabLabelEn: 'Single-Truck Spot Tenders',
+    controlTabLabelAr: 'المناقصات الفورية للشاحنة الفردية',
+    scopeBadgeEn: 'Single-Truck Owner-Operator Scope',
+    scopeBadgeAr: 'نطاق السائق المستقل (شاحنة واحدة)',
+    kpiPrimaryLabelEn: 'Eligible Single-Truck Tenders',
+    kpiPrimaryLabelAr: 'المناقصات المتاحة لشاحنتك',
+    kpiPrimarySubEn: 'Spot & Direct Corridor Loads',
+    kpiPrimarySubAr: 'حمولات فورية ومسارات مباشرة',
+    kpiSecondaryLabelEn: 'Submitted Direct Quotes',
+    kpiSecondaryLabelAr: 'العروض المباشرة المقدمة',
+    kpiSecondarySubEn: 'Verified single-truck compliance',
+    kpiSecondarySubAr: 'تحقق سريع من أهلية الشاحنة',
+    kpiAwardSubEn: 'Awarded Trips → Direct ePOD & QuickPay',
+    kpiAwardSubAr: 'الرحلات المسندة ← تسليم ePOD وسداد سريع',
+    kpiPortfolioSubEn: 'Per-Load, Per-KM & Spot Trip pricing',
+    kpiPortfolioSubAr: 'تسعير بالرحلة أو الكيلومتر أو الفوري',
+    emptyTitleEn: 'No single-truck spot tenders open right now.',
+    emptyTitleAr: 'لا توجد مناقصات فورية للشاحنات الفردية حالياً.',
+    emptyDescEn:
+      'Check your Operations tab for direct corridor load assignments or refresh to see newly opened spot tenders.',
+    emptyDescAr:
+      'راجع تبويب العمليات للحمولات المباشرة أو حدّث الصفحة لمتابعة المناقصات الفورية الجديدة.',
+  },
+  OPERATOR_SEA: {
+    persona: 'OPERATOR_SEA',
+    canonicalType: 'SEA_CARRIER_LINE',
+    roleFraming: 'OPERATOR',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Ocean Shipping Line & B/L Desk',
+    workspaceBadgeAr: 'مكتب الخط الملاحي وبوالص الشحن البحري',
+    deskTitleEn: 'Ocean Line Tender Bidding & Vessel Charter Desk',
+    deskTitleAr: 'مكتب عطاءات الشحن البحري واستئجار السفن',
+    deskSubtitleEn:
+      'Bid on ocean container (TEU/FEU) and breakbulk charter tenders, attach vessel schedules & Master B/L specs, and track quayside tally awards.',
+    deskSubtitleAr:
+      'قدّم عطاءاتك على مناقصات الحاويات البحرية (TEU/FEU) واستئجار السفن، أرفق جداول الرحلات وبوالص B/L وتابع الترسية.',
+    controlTabLabelEn: 'Ocean & Charter Tenders',
+    controlTabLabelAr: 'مناقصات الشحن البحري والسفن',
+    scopeBadgeEn: 'Ocean Carrier Line (SEA / B-L) Scope',
+    scopeBadgeAr: 'نطاق الخط الملاحي البحري (SEA / B-L)',
+    kpiPrimaryLabelEn: 'Open Ocean & Charter Tenders',
+    kpiPrimaryLabelAr: 'مناقصات الشحن البحري المفتوحة',
+    kpiPrimarySubEn: 'TEU / FEU & Vessel Charter Corridors',
+    kpiPrimarySubAr: 'ممرات الحاويات واستئجار السفن',
+    kpiSecondaryLabelEn: 'Ocean Bid Qualification',
+    kpiSecondaryLabelAr: 'تأهيل العروض البحرية',
+    kpiSecondarySubEn: 'Vessel IMO/SOLAS & Master B/L compliance',
+    kpiSecondarySubAr: 'امتثال السفن IMO/SOLAS وبوالص B/L',
+    kpiAwardSubEn: 'Awarded Voyages → Quayside Outturn Tally',
+    kpiAwardSubAr: 'الرحلات المرساة ← محضر فرز الرصيف',
+    kpiPortfolioSubEn: 'Per-FEU (49.2 CBM), Per-CBM & Lump-Sum Charter',
+    kpiPortfolioSubAr: 'تسعير بالحاوية FEU أو CBM أو استئجار مقطوع',
+    emptyTitleEn: 'No ocean or vessel charter tenders open right now.',
+    emptyTitleAr: 'لا توجد مناقصات شحن بحري مفتوحة حالياً.',
+    emptyDescEn:
+      'Open your Ocean Voyages & B/L workspace to prepare vessel landed-cost quotes and TEU/FEU schedules.',
+    emptyDescAr:
+      'انتقل إلى مكتب الرحلات البحرية لإعداد عروض تكلفة الوصول وجداول الحاويات TEU/FEU.',
+  },
+  OPERATOR_AIR: {
+    persona: 'OPERATOR_AIR',
+    canonicalType: 'AIR_CARRIER_CARGO',
+    roleFraming: 'OPERATOR',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Air Cargo & e-AWB Desk',
+    workspaceBadgeAr: 'مكتب الشحن الجوي وبوالص e-AWB',
+    deskTitleEn: 'Air Cargo Tender Bidding & Charter Desk',
+    deskTitleAr: 'مكتب عطاءات الشحن الجوي والاستئجار',
+    deskSubtitleEn:
+      'Bid on urgent air-cargo, cold-chain pharma, and multi-stop aircraft charter tenders with IATA e-AWB and ULD allocations.',
+    deskSubtitleAr:
+      'قدّم عطاءاتك على مناقصات الشحن الجوي السريع وسلسلة التبريد الدوائية واستئجار الطائرات ببوالص e-AWB ووحدات ULD.',
+    controlTabLabelEn: 'Air Cargo & Charter Tenders',
+    controlTabLabelAr: 'مناقصات الشحن الجوي والطائرات',
+    scopeBadgeEn: 'Air Cargo Carrier (AIR / e-AWB) Scope',
+    scopeBadgeAr: 'نطاق الشحن الجوي (AIR / e-AWB)',
+    kpiPrimaryLabelEn: 'Open Air Cargo Tenders',
+    kpiPrimaryLabelAr: 'مناقصات الشحن الجوي المفتوحة',
+    kpiPrimarySubEn: 'ULD, Pharma Cold-Chain & Air Charter',
+    kpiPrimarySubAr: 'وحدات ULD وسلسلة التبريد والاستئجار الجوي',
+    kpiSecondaryLabelEn: 'Air Cargo Bid Qualification',
+    kpiSecondaryLabelAr: 'تأهيل عروض الشحن الجوي',
+    kpiSecondarySubEn: 'IATA e-AWB & cold-chain compliance',
+    kpiSecondarySubAr: 'امتثال IATA e-AWB وسلسلة التبريد',
+    kpiAwardSubEn: 'Awarded Flights → Airport Handling & Handover',
+    kpiAwardSubAr: 'الرحلات المرساة ← مناولة المطار والتسليم',
+    kpiPortfolioSubEn: 'Per-KG, Per-CBM & Multi-Stop Air Charter',
+    kpiPortfolioSubAr: 'تسعير بالكيلو أو CBM أو استئجار جوي',
+    emptyTitleEn: 'No air cargo tenders open right now.',
+    emptyTitleAr: 'لا توجد مناقصات شحن جوي مفتوحة حالياً.',
+    emptyDescEn:
+      'Open your Air Flights & e-AWB desk to prepare ULD allocations and airport landed-cost quotes.',
+    emptyDescAr:
+      'انتقل إلى مكتب الرحلات الجوية لإعداد حصص ULD وعروض تكلفة الوصول الجوي.',
+  },
+  CLEARANCE_BROKER: {
+    persona: 'CLEARANCE_BROKER',
+    canonicalType: 'CUSTOMS_BROKER',
+    roleFraming: 'OPERATOR',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Customs Clearance & Exemptions Desk',
+    workspaceBadgeAr: 'مكتب التخليص الجمركي والإعفاءات',
+    deskTitleEn: 'Customs Clearance & Border Checkpoint Tender Desk',
+    deskTitleAr: 'مكتب مناقصات التخليص الجمركي والمنافذ الحدودية',
+    deskSubtitleEn:
+      'Bid on customs clearance, Aden/Sanaa exemption filing, Direct Release Order, and Shahen/Afar checkpoint lots.',
+    deskSubtitleAr:
+      'قدّم عروضك على حزم التخليص الجمركي وملفات الإعفاءات وأوامر الإفراج المباشر وتخليص منافذ شحن وعفار.',
+    controlTabLabelEn: 'Clearance & Exemption Lots',
+    controlTabLabelAr: 'حزم التخليص الجمركي والإعفاءات',
+    scopeBadgeEn: 'Licensed Customs Broker (HS / ACD) Scope',
+    scopeBadgeAr: 'نطاق المخلص الجمركي المرخص (HS / ACD)',
+    kpiPrimaryLabelEn: 'Clearance-Linked Tenders',
+    kpiPrimaryLabelAr: 'المناقصات المرتبطة بالتخليص',
+    kpiPrimarySubEn: 'Exemptions, Release Orders & Borders',
+    kpiPrimarySubAr: 'الإعفاءات وأوامر الإفراج والمنافذ',
+    kpiSecondaryLabelEn: 'Broker Bid Qualification',
+    kpiSecondaryLabelAr: 'تأهيل عروض التخليص',
+    kpiSecondarySubEn: 'Licensed customs & HS/ACD compliance',
+    kpiSecondarySubAr: 'توثيق رخصة التخليص ورموز HS/ACD',
+    kpiAwardSubEn: 'Awarded Files → /customs-portal Clearance',
+    kpiAwardSubAr: 'الملفات المرساة ← بوابة التخليص الجمركي',
+    kpiPortfolioSubEn: 'Itemized clearance & checkpoint fee schedules',
+    kpiPortfolioSubAr: 'جداول رسوم التخليص والمنافذ المفصلة',
+    emptyTitleEn: 'No clearance-linked tenders open right now.',
+    emptyTitleAr: 'لا توجد مناقصات مرتبطة بالتخليص الجمركي حالياً.',
+    emptyDescEn:
+      'Open your HS / ACD & Exemptions desk to manage customs exemption filings and landed-cost calculations.',
+    emptyDescAr:
+      'انتقل إلى مكتب التخليص وHS لإدارة شهادات الإعفاء وحسابات تكلفة الوصول.',
+  },
+  WAREHOUSE_WH: {
+    persona: 'WAREHOUSE_WH',
+    canonicalType: 'WAREHOUSE_OPERATOR',
+    roleFraming: 'OPERATOR',
+    showBidderTruckGateBadge: false,
+    workspaceBadgeEn: 'Bonded Warehouse & SLED Desk',
+    workspaceBadgeAr: 'مكتب المستودع الجمركي وحجر الصلاحية SLED',
+    deskTitleEn: 'Warehouse Receiving & Storage Scope',
+    deskTitleAr: 'نطاق استلام وتخزين المستودع الجمركي',
+    deskSubtitleEn:
+      'Track inbound manifests, pallet/CBM storage allocations, GRN receiving, and batch SLED quarantine alerts.',
+    deskSubtitleAr:
+      'تابع منافيست الاستلام، سعة الطبالي وCBM، سندات GRN وتنبيهات حجر صلاحية الدفعات SLED.',
+    controlTabLabelEn: 'Warehouse Receiving Overview',
+    controlTabLabelAr: 'نظرة عامة لاستلام المستودع',
+    scopeBadgeEn: 'Bonded Warehouse Operator Scope',
+    scopeBadgeAr: 'نطاق مشغل المستودعات الجمركية',
+    kpiPrimaryLabelEn: 'Linked Inbound Orders',
+    kpiPrimaryLabelAr: 'أوامر الاستلام المرتبطة',
+    kpiPrimarySubEn: 'GRN & Bonded Storage Manifests',
+    kpiPrimarySubAr: 'سندات GRN ومنافيست التخزين',
+    kpiSecondaryLabelEn: 'Quality & SLED Compliance',
+    kpiSecondaryLabelAr: 'مطابقة الجودة وصلاحية SLED',
+    kpiSecondarySubEn: 'Zone/Bin allocation & cold-chain hold',
+    kpiSecondarySubAr: 'توزيع المواقع والحجر الحراري',
+    kpiAwardSubEn: 'Inbound Dispatches → GRN Verification',
+    kpiAwardSubAr: 'الشحنات الواردة ← مطابقة سند الاستلام GRN',
+    kpiPortfolioSubEn: 'Storage handling & pallet unit tracking',
+    kpiPortfolioSubAr: 'تتبع الطبالي ووحدات التخزين',
+    emptyTitleEn: 'Tendering is not active for Bonded Warehouse workspaces.',
+    emptyTitleAr: 'المناقصات غير مفعلة لمساحة عمل المستودعات الجمركية.',
+    emptyDescEn:
+      'Manage inbound FM-Sheet stock manifests, zone/bin storage, and SLED quarantine directly from Stock Manifests & Operations.',
+    emptyDescAr:
+      'أدر منافيست المخزون الوارد وتوزيع المواقع وحجر الصلاحية SLED مباشرة من تبويب المخزون والعمليات.',
+  },
+  FORWARDER_3PL: {
+    persona: 'FORWARDER_3PL',
+    canonicalType: 'FREIGHT_FORWARDER_3PL',
+    roleFraming: 'DUAL',
+    showBidderTruckGateBadge: true,
+    workspaceBadgeEn: 'Dual 3PL & Multimodal Forwarder Desk',
+    workspaceBadgeAr: 'مكتب وكيل الشحن الدولي و3PL متعدد الوسائط',
+    deskTitleEn: 'Dual 3PL Tendering, Sub-Contracting & Bidding Desk',
+    deskTitleAr: 'مكتب 3PL المزدوج لإصدار المناقصات وتقديم العطاءات',
+    deskSubtitleEn:
+      'Operate in dual mode: bid on humanitarian & commercial multimodal tenders and issue sub-carrier convoy lots across Sea, Air, and Road.',
+    deskSubtitleAr:
+      'اعمل بالوضع المزدوج: قدّم عطاءاتك على المناقصات متعددة الوسائط وأصدر حزم النقل الفرعية بحرياً وجوياً وبرياً.',
+    controlTabLabelEn: 'Dual 3PL Tenders Control Panel',
+    controlTabLabelAr: 'لوحة تحكم مناقصات 3PL المزدوجة',
+    scopeBadgeEn: 'Dual 3PL Multimodal Scope (Issuer + Bidder)',
+    scopeBadgeAr: 'نطاق 3PL المزدوج (جهة طارحة + مقدم عطاء)',
+    kpiPrimaryLabelEn: 'Managed & Open Tenders',
+    kpiPrimaryLabelAr: 'المناقصات المدارة والمفتوحة',
+    kpiPrimarySubEn: 'Multimodal Humanitarian & Commercial',
+    kpiPrimarySubAr: 'مناقصات إغاثية وتجارية متعددة الوسائط',
+    kpiSecondaryLabelEn: 'Bidder Vetting Gate (>= 5 Trucks)',
+    kpiSecondaryLabelAr: 'بوابة أهلية الأسطول (5+ شاحنات)',
+    kpiSecondarySubEn: 'Fleet readiness & dual-mode compliance',
+    kpiSecondarySubAr: 'جاهزية الأسطول والامتثال المزدوج',
+    kpiAwardSubEn: 'Awarded Lots → Customs, Manifests & Escrow',
+    kpiAwardSubAr: 'الحزم المرساة ← الجمارك والمنافيست والضمان',
+    kpiPortfolioSubEn: 'All 9 pricing modes + Sea/Air/Road rate cards',
+    kpiPortfolioSubAr: 'جميع نماذج التسعير + بطاقات الأسعار المتعددة',
+    emptyTitleEn: 'No tenders published or open for this filter yet.',
+    emptyTitleAr: 'لا توجد مناقصات ضمن هذا التصنيف بعد.',
+    emptyDescEn:
+      'Switch between Humanitarian and Commercial scopes, publish a sub-carrier tender, or open the Bidding Workbench.',
+    emptyDescAr:
+      'بدّل بين النطاقين الإغاثي والتجاري، أصدر مناقصة ناقلين فرعيين، أو افتح منصة تقديم العطاءات.',
+  },
+  SUPER_ADMIN: {
+    persona: 'SUPER_ADMIN',
+    canonicalType: 'PLATFORM_SUPER_ADMIN',
+    roleFraming: 'ADMIN',
+    showBidderTruckGateBadge: true,
+    workspaceBadgeEn: 'Platform Control Tower · Super Admin',
+    workspaceBadgeAr: 'برج التحكم المركزي للمنصة',
+    deskTitleEn: 'Platform Tendering Control Tower & Oversight',
+    deskTitleAr: 'برج التحكم والإشراف المركزي على المناقصات',
+    deskSubtitleEn:
+      'Cross-tenant oversight across humanitarian and commercial tenders, sealed-bid auditing, Maker-Checker governance, and 1010 escrow segregation.',
+    deskSubtitleAr:
+      'إشراف مركزي على المناقصات الإغاثية والتجارية وتدقيق العطاءات المختومة وحوكمة صانع-مدقق وعزل الضمان 1010.',
+    controlTabLabelEn: 'All Platform Tenders Control Tower',
+    controlTabLabelAr: 'برج التحكم بجميع مناقصات المنصة',
+    scopeBadgeEn: 'Platform Super Admin (All Scopes)',
+    scopeBadgeAr: 'إشراف المنصة المركزي (جميع النطاقات)',
+    kpiPrimaryLabelEn: 'Platform Active & Total Tenders',
+    kpiPrimaryLabelAr: 'إجمالي مناقصات المنصة',
+    kpiPrimarySubEn: 'Cross-Tenant Oversight (Humanitarian & Commercial)',
+    kpiPrimarySubAr: 'إشراف شامل (إغاثي وتجاري)',
+    kpiSecondaryLabelEn: 'Bidder Vetting & Sealed Bids',
+    kpiSecondaryLabelAr: 'تدقيق الأهلية والعطاءات المختومة',
+    kpiSecondarySubEn: 'Platform-wide fleet & Maker-Checker audit',
+    kpiSecondarySubAr: 'تدقيق شامل للأساطيل وموافقات صانع-مدقق',
+    kpiAwardSubEn: 'Auto-linked to Customs & 1010 Escrow Settlement',
+    kpiAwardSubAr: 'مرتبطة تلقائياً بالجمارك وتسوية الضمان 1010',
+    kpiPortfolioSubEn: 'All 9 platform pricing modes supported',
+    kpiPortfolioSubAr: 'يدعم جميع نماذج التسعير الـ 9',
+    emptyTitleEn: 'No platform tenders published for this filter yet.',
+    emptyTitleAr: 'لا توجد مناقصات منشورة ضمن هذا التصنيف بعد.',
+    emptyDescEn:
+      'Select All Issuers or create a new tender from Create & Manage Tenders.',
+    emptyDescAr:
+      'اختر الكل أو أنشئ مناقصة جديدة من تبويب إنشاء وإدارة المناقصات.',
+  },
+};
+
+export function resolveViewerPersona(
+  rawTenantType?: string | null,
+  roleHint?: string | null
+): ViewerPersona {
+  const canonical = normalizeCanonicalTenantType(rawTenantType, roleHint);
+  switch (canonical) {
+    case 'UN_NGO_HUMANITARIAN':
+      return 'ISSUER_NGO';
+    case 'SHIPPER_COMMERCIAL':
+      return 'ISSUER_COMMERCIAL';
+    case 'CARRIER_FLEET':
+      return 'BIDDER_CARRIER';
+    case 'OWNER_OPERATOR':
+      return 'OPERATOR_SINGLE_TRUCK';
+    case 'SEA_CARRIER_LINE':
+      return 'OPERATOR_SEA';
+    case 'AIR_CARRIER_CARGO':
+      return 'OPERATOR_AIR';
+    case 'CUSTOMS_BROKER':
+      return 'CLEARANCE_BROKER';
+    case 'WAREHOUSE_OPERATOR':
+      return 'WAREHOUSE_WH';
+    case 'FREIGHT_FORWARDER_3PL':
+      return 'FORWARDER_3PL';
+    case 'PLATFORM_SUPER_ADMIN':
+      return 'SUPER_ADMIN';
+    default:
+      return 'BIDDER_CARRIER';
+  }
+}
