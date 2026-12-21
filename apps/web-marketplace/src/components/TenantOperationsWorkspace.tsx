@@ -1888,11 +1888,11 @@ export function TenantOperationsWorkspace({
               </div>
             </div>
 
-            {/* Tenant Qualification & UNGM Readiness */}
+            {/* Tenant Qualification & Sealed-Tender Readiness */}
             <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/90 p-5 space-y-3">
               <h3 className="text-sm font-black text-amber-300 flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-amber-400" />
-                {t('Tenant Qualification & UNGM', 'التأهيل القانوني وجاهزية المناقصات')}
+                {t('Tenant Qualification & Tender Readiness', 'التأهيل القانوني وجاهزية المناقصات')}
               </h3>
               <p className="text-xs text-slate-300 leading-relaxed">
                 {isTenantKybApproved(tenant)

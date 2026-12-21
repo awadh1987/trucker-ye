@@ -155,6 +155,27 @@ assert.ok(hoverSidebarSrc.includes("dir={isAr ? 'rtl' : 'ltr'}"), 'HoverHierarch
 assert.ok(hoverSidebarSrc.includes('bg-slate-950') && hoverSidebarSrc.includes('amber-500'), 'HoverHierarchySidebar must use obsidian/amber tokens');
 assert.ok(workspaceSrc.includes('<HoverHierarchySidebar'), 'TenantOperationsWorkspace must mount HoverHierarchySidebar');
 
+// Zero user-facing UNGM/UNMG branding across UI copy & glossary
+const navSrc = fs.readFileSync(path.join(componentsDir, 'PartyWorkspaceNav.tsx'), 'utf8');
+const multimodalSrc = fs.readFileSync(path.join(componentsDir, 'MultimodalUngmControlPanel.tsx'), 'utf8');
+const scopedChatSrc = fs.readFileSync(path.join(componentsDir, 'ScopedChatAndSolverPanel.tsx'), 'utf8');
+const copilotCfgSrc = fs.readFileSync(path.resolve(__dirname, '../aiVoiceCopilotConfig.ts'), 'utf8');
+for (const [name, src] of [
+  ['HoverHierarchySidebar.tsx', hoverSidebarSrc],
+  ['PartyWorkspaceNav.tsx', navSrc],
+  ['ScopedChatAndSolverPanel.tsx', scopedChatSrc],
+  ['TendersPortalConsole.tsx', tendersSrc],
+  ['aiVoiceCopilotConfig.ts', copilotCfgSrc],
+]) {
+  assert.ok(!/ungm|unmg/i.test(src), `${name} must NOT contain user-facing UNGM/UNMG branding`);
+}
+assert.ok(
+  multimodalSrc.includes('مسار المناقصات المختومة (من طلب الشراء حتى أمر الشراء)') &&
+    !multimodalSrc.includes('UNGM Procurement') &&
+    !multimodalSrc.includes('مناقصات UNGM'),
+  'MultimodalUngmControlPanel must use de-branded Sealed-Tender labels'
+);
+
 assert.ok(portBoxSrc.includes("dir={isAr ? 'rtl' : 'ltr'}") && portBoxSrc.includes('/api/v2/phase12/ports'));
 assert.ok(builderSrc.includes("dir={isAr ? 'rtl' : 'ltr'}") && builderSrc.includes('/api/v2/phase12/import/freight-manifest'));
 assert.ok(builderSrc.includes('/api/v2/phase12/import/rate-card') && builderSrc.includes('Escrow 1010'));

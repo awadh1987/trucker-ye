@@ -101,7 +101,7 @@ export function MultimodalUngmControlPanel({
   const [handlingUsd, setHandlingUsd] = useState('480');
   const [drayageUsd, setDrayageUsd] = useState('650');
   const [exemptionActive, setExemptionActive] = useState(true);
-  const [exemptionCert, setExemptionCert] = useState('UNGM-EXEMPT-YE-2026-001');
+  const [exemptionCert, setExemptionCert] = useState('EXEMPT-YE-2026-001');
 
   const meta = MODE_META[mode];
 
@@ -277,15 +277,15 @@ export function MultimodalUngmControlPanel({
         </div>
       </div>
 
-      {/* UNGM 7-Stage Workflow: PR -> RFQ/Tender -> Documents -> Q&A -> Sealed Bids -> Maker-Checker Award -> PO */}
+      {/* Sealed-Tender 7-Stage Workflow: PR -> RFQ/Tender -> Documents -> Q&A -> Sealed Bids -> Maker-Checker Award -> PO */}
       <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/95 p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-black text-amber-300 flex items-center gap-2">
               <ShieldCheck className="w-4 h-4 text-amber-400" />
               {t(
-                'UNGM Procurement & Sealed-Tender Pipeline (PR → PO)',
-                'مسار مناقصات UNGM المختومة (من طلب الشراء حتى أمر الشراء)'
+                'Sealed-Tender Procurement Pipeline (PR → PO)',
+                'مسار المناقصات المختومة (من طلب الشراء حتى أمر الشراء)'
               )}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">

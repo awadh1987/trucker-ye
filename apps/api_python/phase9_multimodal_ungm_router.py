@@ -41,7 +41,7 @@ from apps.api_python.models import (
 )
 from apps.api_python.tenant_db import get_tenant_async_session
 
-router = APIRouter(prefix="/api/v2/phase9", tags=["Phase 9 Multimodal & UNGM Procurement"])
+router = APIRouter(prefix="/api/v2/phase9", tags=["Phase 9 Multimodal & Sealed-Tender Procurement"])
 
 VALID_TRANSPORT_MODES = frozenset({"SEA", "AIR", "ROAD", "RAIL"})
 EAWB_RE = re.compile(r"^\d{3}-\d{8}$")
@@ -369,7 +369,7 @@ async def promote_pr_to_ungm_tender(
             pass
 
     tender_id = f"tnd-{uuid.uuid4().hex[:10]}"
-    tender_number = f"UNGM-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:5].upper()}"
+    tender_number = f"TND-{datetime.now(timezone.utc).year}-{uuid.uuid4().hex[:5].upper()}"
     tender = TenderDbRecord(
         id=tender_id,
         tender_number=tender_number,
@@ -555,12 +555,12 @@ async def award_ungm_tender_to_po(
     ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="UNGM award blocked: requires two-person APPROVED Maker-Checker TENDER_AWARD approval.",
+            detail="Sealed tender award blocked: requires two-person APPROVED Maker-Checker TENDER_AWARD approval.",
         )
 
     now = datetime.now(timezone.utc)
     po_id = f"po-{uuid.uuid4().hex[:10]}"
-    po_number = f"PO-UNGM-{now.year}-{uuid.uuid4().hex[:5].upper()}"
+    po_number = f"PO-TND-{now.year}-{uuid.uuid4().hex[:5].upper()}"
     po = ProcurementOrderRecord(
         id=po_id,
         tenant_id=str(scoped_tid) if scoped_tid else tender.tenant_id,

@@ -12,9 +12,9 @@ export const AR_YE_LOGISTICS_GLOSSARY_TERMS = [
   { ar: 'صانع-مدقق', en: 'Maker-Checker SoD', domain: 'GOVERNANCE' },
   { ar: 'بوليصة شحن بحري B/L', en: 'Ocean Master B/L', domain: 'MULTIMODAL' },
   { ar: 'بوليصة شحن جوي e-AWB', en: 'IATA e-AWB', domain: 'MULTIMODAL' },
-  { ar: 'إعفاء جمركي UNGM', en: 'UNGM Customs Exemption', domain: 'CUSTOMS' },
+  { ar: 'إعفاء جمركي إنساني', en: 'Humanitarian Customs Exemption', domain: 'CUSTOMS' },
   { ar: 'منفذ الوديعة', en: 'Al-Wadiah Crossing', domain: 'CORRIDOR' },
-  { ar: 'مناقصة مختومة', en: 'Sealed UNGM Tender', domain: 'TENDERING' },
+  { ar: 'مناقصة مختومة', en: 'Sealed Enterprise Tender', domain: 'TENDERING' },
 ] as const;
 
 const DEEP_REASONING_RE =

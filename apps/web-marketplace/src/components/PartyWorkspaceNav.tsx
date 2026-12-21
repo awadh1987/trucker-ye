@@ -162,7 +162,7 @@ export function PartyWorkspaceNav({
               {kybApproved
                 ? showsFleetWidgets
                   ? t(
-                      `Qualified (${certifiedTrucksCount}/5 UNGM)`,
+                      `Qualified (${certifiedTrucksCount}/5 Sealed Tenders)`,
                       `مؤهل (${certifiedTrucksCount}/5 مناقصات)`
                     )
                   : t('KYB Verified Organization', 'مؤسسة موثقة قانونياً (KYB)')

@@ -37,14 +37,14 @@ const SAMPLE_SCOPED_THREADS: ScopedThreadSample[] = [
   {
     code: 'THR-PO-9041A2',
     channelType: 'PO',
-    entityRef: 'PO-UNGM-2026-441',
+    entityRef: 'PO-TND-2026-441',
     titleEn: 'Aden Port → Sanaa Cold-Chain PO Thread',
     titleAr: 'سلسلة أمر الشراء — قافلة التبريد عدن ← صنعاء',
     cardKind: 'PO_CARD',
     amountCents: 260_000_00,
     currency: 'USD',
     auditShaShort: 'sha256:9f4c2a8b1e7d',
-    attachmentName: 'UNGM_PO_2026_441_Signed.pdf',
+    attachmentName: 'PO_TND_2026_441_Signed.pdf',
   },
   {
     code: 'THR-TENDER-71B8C0',

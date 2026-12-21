@@ -57,7 +57,7 @@ from apps.api_python.tenant_db import (
     get_tenant_async_session,
 )
 
-router = APIRouter(tags=["Phase 8 Global Upgrade: Sovereign, UNGM & AI Governance"])
+router = APIRouter(tags=["Phase 8 Global Upgrade: Sovereign, Sealed Tenders & AI Governance"])
 
 SENSITIVE_ARG_KEYS = ("secret", "token", "password", "passwd", "dsn", "api_key", "private_key")
 
