@@ -501,6 +501,8 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
     sub.startsWith('tax/') ||
     sub.startsWith('close/') ||
     sub.startsWith('reports/') ||
+    sub.startsWith('statements/') ||
+    sub.startsWith('reconciliation/') ||
     sub === 'cost-centers' ||
     sub.startsWith('cost-centers/') ||
     sub === 'budgets' ||

@@ -87,6 +87,78 @@ class BankReconciliationService:
         }
 
     @staticmethod
+    async def list_bank_accounts(
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID | None = None,
+    ) -> list[dict[str, Any]]:
+        """List active bank/wallet sub-ledger accounts with live GL balances & recon status."""
+        stmt = (
+            select(BankAccount, GlAccount)
+            .join(GlAccount, GlAccount.id == BankAccount.gl_account_id)
+            .where(BankAccount.is_active.is_(True))
+            .order_by(BankAccount.is_escrow_trust.desc(), BankAccount.bank_name.asc())
+        )
+        if tenant_id is not None:
+            stmt = stmt.where(BankAccount.tenant_id == tenant_id)
+
+        rows = (await session.execute(stmt)).all()
+        items: list[dict[str, Any]] = []
+        for acct, gl in rows:
+            gl_stmt = (
+                select(JournalLine.debit_cents, JournalLine.credit_cents)
+                .join(JournalEntry, JournalEntry.id == JournalLine.journal_entry_id)
+                .where(
+                    JournalLine.gl_account_id == acct.gl_account_id,
+                    JournalEntry.status.in_([JournalStatus.POSTED, JournalStatus.REVERSED]),
+                )
+            )
+            if tenant_id is not None:
+                gl_stmt = gl_stmt.where(JournalLine.tenant_id == tenant_id)
+            gl_lines = (await session.execute(gl_stmt)).all()
+            gl_balance_cents = sum(int(dr) - int(cr) for dr, cr in gl_lines)
+
+            unmatched_rows = (
+                await session.scalars(
+                    select(BankStatementLine.id).where(
+                        BankStatementLine.bank_account_id == acct.id,
+                        BankStatementLine.match_status == "UNMATCHED",
+                    )
+                )
+            ).all()
+
+            last_recon = await session.scalar(
+                select(BankReconciliation)
+                .where(
+                    BankReconciliation.bank_account_id == acct.id,
+                    BankReconciliation.status == "RECONCILED",
+                )
+                .order_by(BankReconciliation.as_of_date.desc())
+                .limit(1)
+            )
+
+            items.append(
+                {
+                    "id": str(acct.id),
+                    "tenant_id": str(acct.tenant_id) if acct.tenant_id else None,
+                    "bank_name": acct.bank_name,
+                    "account_name": acct.account_name,
+                    "iban_masked": acct.iban_masked,
+                    "swift_code": acct.swift_code,
+                    "gl_account_code": gl.account_code,
+                    "gl_account_name_en": gl.name_en,
+                    "gl_account_name_ar": gl.name_ar,
+                    "currency_code": acct.currency_code.value,
+                    "is_escrow_trust": bool(acct.is_escrow_trust or gl.account_code == "1010"),
+                    "is_active": bool(acct.is_active),
+                    "gl_balance_cents": gl_balance_cents,
+                    "unmatched_statement_lines_count": len(unmatched_rows),
+                    "last_reconciled_date": last_recon.as_of_date.isoformat() if last_recon else None,
+                }
+            )
+        return items
+
+    @staticmethod
     async def import_csv_statement(
         session: AsyncSession,
         *,
@@ -312,10 +384,23 @@ class BankReconciliationService:
         dst = await session.scalar(select(BankAccount).where(BankAccount.id == to_bank_account_id))
         if src is None or dst is None:
             raise AccountingError("Source or destination bank account not found.")
+        if src.id == dst.id:
+            raise AccountingError("Source and destination bank accounts must be distinct.")
+        if (src.tenant_id is not None or dst.tenant_id is not None) and src.tenant_id != dst.tenant_id:
+            raise AccountingError(
+                "Cross-tenant bank transfer blocked: source and destination accounts belong to different tenants."
+            )
         src_gl = await session.scalar(select(GlAccount).where(GlAccount.id == src.gl_account_id))
         dst_gl = await session.scalar(select(GlAccount).where(GlAccount.id == dst.gl_account_id))
         if src_gl is None or dst_gl is None:
             raise AccountingError("Mapped GL account not found.")
+        src_is_trust = bool(src.is_escrow_trust or src_gl.account_code == "1010")
+        dst_is_trust = bool(dst.is_escrow_trust or dst_gl.account_code == "1010")
+        if src_is_trust != dst_is_trust:
+            raise AccountingError(
+                "Escrow trust cash segregation violation: direct transfer between 1010 Escrow Trust Cash "
+                "and Operating Cash is forbidden; use escrow settlement or fuel-advance workflows."
+            )
         if amount_usd_cents <= 0:
             raise AccountingError("Transfer amount_usd_cents must be strictly positive.")
 

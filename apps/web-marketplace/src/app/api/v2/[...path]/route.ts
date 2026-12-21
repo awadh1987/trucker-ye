@@ -1508,6 +1508,8 @@ export async function GET(req: NextRequest, context: RouteContext) {
     route.startsWith('accounting/tax/') ||
     route.startsWith('accounting/close/') ||
     route.startsWith('accounting/reports/') ||
+    route.startsWith('accounting/statements/') ||
+    route.startsWith('accounting/reconciliation/') ||
     route === 'accounting/cost-centers' ||
     route.startsWith('accounting/cost-centers/') ||
     route === 'accounting/budgets' ||

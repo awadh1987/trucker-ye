@@ -311,6 +311,11 @@ class JournalApprovalService:
                     original_amount_minor=local_minor,
                     fx_rate_to_usd=fx_rate,
                     memo=ln.memo,
+                    cost_center_id=ln.cost_center_id,
+                    corridor_code=ln.corridor_code.strip().upper() if ln.corridor_code else None,
+                    truck_id=ln.truck_id,
+                    shipment_id=ln.shipment_id,
+                    tender_ref=ln.tender_ref.strip() if ln.tender_ref else None,
                 )
             )
         await session.flush()
@@ -566,6 +571,11 @@ class JournalApprovalService:
                     "original_amount_minor": int(ln.original_amount_minor),
                     "fx_rate_to_usd": str(ln.fx_rate_to_usd),
                     "memo": ln.memo,
+                    "cost_center_id": str(ln.cost_center_id) if ln.cost_center_id else None,
+                    "corridor_code": ln.corridor_code,
+                    "truck_id": str(ln.truck_id) if ln.truck_id else None,
+                    "shipment_id": str(ln.shipment_id) if ln.shipment_id else None,
+                    "tender_ref": ln.tender_ref,
                 }
                 for ln, acct in rows
             ],
@@ -576,6 +586,7 @@ class JournalApprovalService:
         session: AsyncSession,
         *,
         tenant_id: uuid.UUID | None = None,
+        actor_user_id: uuid.UUID | None = None,
         entity_type: str | None = None,
         action: str | None = None,
         from_date: date | None = None,
@@ -586,6 +597,8 @@ class JournalApprovalService:
         stmt = select(AccountingAuditLog)
         if tenant_id is not None:
             stmt = stmt.where(AccountingAuditLog.tenant_id == tenant_id)
+        if actor_user_id is not None:
+            stmt = stmt.where(AccountingAuditLog.actor_user_id == actor_user_id)
         if entity_type:
             stmt = stmt.where(AccountingAuditLog.entity_type == entity_type.strip().upper())
         if action:

@@ -33,11 +33,17 @@ import {
   ShieldCheck,
   TrendingUp,
   Truck,
+  Upload,
+  X,
 } from 'lucide-react';
 import type { PostedJournalEntry } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
-import { exportRowsToPrintablePdf } from '../lib/excelPdfToolkit';
+import {
+  exportBatchVouchersToPrintablePdf,
+  exportRowsToPrintablePdf,
+} from '../lib/excelPdfToolkit';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
+import { JournalCsvImportModal } from './JournalCsvImportModal';
 import { Phase2AccountingDeskPanel } from './Phase2AccountingDeskPanel';
 import { Phase3StatementsAndClosePanel } from './Phase3StatementsAndClosePanel';
 import { Phase4CostBudgetAssetsPanel } from './Phase4CostBudgetAssetsPanel';
@@ -245,6 +251,25 @@ export function UnifiedAccountingWorkspace({
   const [voucherFromDate, setVoucherFromDate] = useState('');
   const [voucherToDate, setVoucherToDate] = useState('');
   const [expandedVoucherId, setExpandedVoucherId] = useState<string | null>(null);
+  const [selectedVoucherIds, setSelectedVoucherIds] = useState<string[]>([]);
+  const [importModalMode, setImportModalMode] = useState<'JOURNAL_ENTRY' | 'OPENING_BALANCE' | null>(null);
+  const [drillAccount, setDrillAccount] = useState<{
+    account_code: string;
+    account_name: string;
+    opening_balance_cents: number;
+    closing_balance_cents: number;
+    entries: Array<{
+      journal_entry_id: string;
+      entry_number: string;
+      entry_date: string;
+      reference_type: string;
+      description: string;
+      debit_cents: number;
+      credit_cents: number;
+      running_balance_cents: number;
+    }>;
+  } | null>(null);
+  const [drillLoading, setDrillLoading] = useState(false);
   const [reversingId, setReversingId] = useState<string | null>(null);
   const [glFeedback, setGlFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [loadingSub, setLoadingSub] = useState(false);
@@ -341,6 +366,55 @@ export function UnifiedAccountingWorkspace({
       }),
     [glOverview?.journals, voucherQuery, voucherAccount, voucherFromDate, voucherToDate]
   );
+
+  const toggleSelectVoucher = (id: string) => {
+    setSelectedVoucherIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
+  const handlePrintSelectedVouchersPdf = () => {
+    const selected = filteredVouchers.filter((v) => selectedVoucherIds.includes(v.id));
+    if (selected.length === 0) return;
+    exportBatchVouchersToPrintablePdf({
+      vouchers: selected,
+      locale,
+      subtitleEn: `Selected Vouchers (${selected.length}) — Trucker OS General Ledger`,
+      subtitleAr: `السندات المحددة (${selected.length}) — دفتر الأستاذ العام`,
+    });
+  };
+
+  const handlePrintRegisterPdf = () => {
+    if (filteredVouchers.length === 0) return;
+    exportRowsToPrintablePdf({
+      titleEn: `General Ledger Register (${filteredVouchers.length} Vouchers)`,
+      titleAr: `سجل اليومية العامة (${filteredVouchers.length} سند)`,
+      subtitleEn: 'Trucker OS (US GAAP · Immutable Double-Entry)',
+      subtitleAr: 'Trucker OS (القيد المزدوج غير القابل للتعديل)',
+      locale,
+      rows: filteredVouchers.map((v) => ({
+        EntryNumber: v.entryNumber,
+        Date: v.postedAt.slice(0, 10),
+        Status: (v.status || 'POSTED').toUpperCase(),
+        RefType: v.referenceType,
+        Description: isAr ? v.descriptionAr : v.descriptionEn,
+        DebitUsd: (v.totalDebitCents / 100).toFixed(2),
+        CreditUsd: (v.totalCreditCents / 100).toFixed(2),
+      })),
+    });
+  };
+
+  const openAccountDrilldown = async (accountCode: string) => {
+    setDrillLoading(true);
+    try {
+      const res = await authFetch(`/v2/accounting/reports/account-ledger/${encodeURIComponent(accountCode)}?locale=${locale}`);
+      if (res.ok) {
+        setDrillAccount(await res.json());
+      }
+    } finally {
+      setDrillLoading(false);
+    }
+  };
 
   const handlePrintVoucherPdf = (v: VoucherJournalRecord) => {
     exportRowsToPrintablePdf({
@@ -498,6 +572,32 @@ export function UnifiedAccountingWorkspace({
                 )}
                 <button
                   type="button"
+                  onClick={() => setImportModalMode('JOURNAL_ENTRY')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  <Upload className="h-3.5 w-3.5" />
+                  {t('Import CSV/XLSX', 'استيراد CSV/XLSX')}
+                </button>
+                <button
+                  type="button"
+                  disabled={filteredVouchers.length === 0}
+                  onClick={handlePrintRegisterPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 px-3 py-1.5 text-xs font-bold theme-muted hover:text-amber-300 disabled:opacity-40 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  {t('Print Register PDF', 'طباعة السجل PDF')}
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedVoucherIds.length === 0}
+                  onClick={handlePrintSelectedVouchersPdf}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40 cursor-pointer"
+                >
+                  <Printer className="h-3.5 w-3.5" />
+                  {t(`Batch PDF (${selectedVoucherIds.length})`, `طباعة مجمعة (${selectedVoucherIds.length})`)}
+                </button>
+                <button
+                  type="button"
                   onClick={() => void loadGlVouchers()}
                   disabled={loadingSub}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
@@ -559,18 +659,54 @@ export function UnifiedAccountingWorkspace({
               />
             </div>
 
+            {/* Batch Selection Bar */}
+            {filteredVouchers.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] theme-muted px-1">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSelectedVoucherIds(
+                        selectedVoucherIds.length === filteredVouchers.length
+                          ? []
+                          : filteredVouchers.map((v) => v.id)
+                      )
+                    }
+                    className="font-bold text-amber-300 hover:underline cursor-pointer"
+                  >
+                    {selectedVoucherIds.length === filteredVouchers.length
+                      ? t('Clear Selection', 'إلغاء التحديد')
+                      : t(`Select All (${filteredVouchers.length})`, `تحديد الكل (${filteredVouchers.length})`)}
+                  </button>
+                  <span>
+                    {t(`${selectedVoucherIds.length} selected for batch PDF`, `${selectedVoucherIds.length} محدد للطباعة المجمعة`)}
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Expandable Voucher Cards */}
             <div className="space-y-2.5">
               {filteredVouchers.map((v) => {
                 const isExpanded = expandedVoucherId === v.id;
+                const isSelected = selectedVoucherIds.includes(v.id);
                 const statusLabel = (v.status || 'POSTED').toUpperCase();
                 const allowReverse = canExecuteVoucherReversal(user?.role, statusLabel);
                 return (
                   <div
                     key={v.id}
-                    className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 overflow-hidden"
+                    className={`rounded-xl border bg-slate-950/60 overflow-hidden ${
+                      isSelected ? 'border-amber-500/50' : 'border-[var(--border-subtle)]'
+                    }`}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => toggleSelectVoucher(v.id)}
+                        aria-label={`Select ${v.entryNumber}`}
+                        className="h-3.5 w-3.5 accent-amber-500 cursor-pointer shrink-0"
+                      />
                       <button
                         type="button"
                         onClick={() => setExpandedVoucherId(isExpanded ? null : v.id)}
@@ -773,10 +909,15 @@ export function UnifiedAccountingWorkspace({
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-3.5 space-y-2">
                   <div className="text-xs font-extrabold uppercase text-emerald-400">{t('Revenue Lines', 'بنود الإيرادات')}</div>
                   {(pnl.revenue_lines || []).map((ln) => (
-                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-white/10 py-1">
+                    <button
+                      key={ln.account_code}
+                      type="button"
+                      onClick={() => void openAccountDrilldown(ln.account_code)}
+                      className="w-full flex justify-between text-xs border-b border-white/10 py-1 hover:bg-amber-500/10 rounded px-1 cursor-pointer text-start"
+                    >
                       <span><strong className="font-mono text-amber-300 me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
                       <span className="font-mono font-semibold text-emerald-300" dir="ltr">{ln.display_amount}</span>
-                    </div>
+                    </button>
                   ))}
                   {(!pnl.revenue_lines || pnl.revenue_lines.length === 0) && (
                     <div className="text-xs theme-muted">{t('No posted revenue yet.', 'لا توجد إيرادات مرحلة بعد.')}</div>
@@ -786,10 +927,15 @@ export function UnifiedAccountingWorkspace({
                 <div className="rounded-xl border border-[var(--border-subtle)] bg-slate-950/60 p-3.5 space-y-2">
                   <div className="text-xs font-extrabold uppercase text-rose-400">{t('Expense Lines', 'بنود المصروفات')}</div>
                   {(pnl.expense_lines || []).map((ln) => (
-                    <div key={ln.account_code} className="flex justify-between text-xs border-b border-white/10 py-1">
+                    <button
+                      key={ln.account_code}
+                      type="button"
+                      onClick={() => void openAccountDrilldown(ln.account_code)}
+                      className="w-full flex justify-between text-xs border-b border-white/10 py-1 hover:bg-amber-500/10 rounded px-1 cursor-pointer text-start"
+                    >
                       <span><strong className="font-mono text-amber-300 me-1.5">{ln.account_code}</strong>{ln.account_name}</span>
                       <span className="font-mono font-semibold text-rose-300" dir="ltr">{ln.display_amount}</span>
-                    </div>
+                    </button>
                   ))}
                   {(!pnl.expense_lines || pnl.expense_lines.length === 0) && (
                     <div className="text-xs theme-muted">{t('No posted expenses yet.', 'لا توجد مصروفات مرحلة بعد.')}</div>
@@ -805,7 +951,31 @@ export function UnifiedAccountingWorkspace({
 
       {(activeTab === 'BALANCE_CASH_FLOW' ||
         activeTab === 'ANNUAL_STATEMENTS' ||
-        activeTab === 'PERIODS_GOVERNANCE') && <Phase3StatementsAndClosePanel />}
+        activeTab === 'PERIODS_GOVERNANCE') && (
+        <div className="space-y-4">
+          {activeTab === 'PERIODS_GOVERNANCE' && (
+            <div className="theme-card rounded-2xl border border-amber-500/25 bg-slate-950/60 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-extrabold text-amber-400">
+                  {t('Opening-Balance & Period-Adjustment CSV/XLSX Import', 'استيراد الأرصدة الافتتاحية وقيود التسوية (CSV/XLSX)')}
+                </div>
+                <div className="text-[11px] theme-muted">
+                  {t('Dry-run validated opening balances submitted via Maker-Checker SoD workflow.', 'تحقق تجريبي للأرصدة الافتتاحية مع الالتزام الكامل بالرقابة الثنائية.')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalMode('OPENING_BALANCE')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-amber-500 px-3.5 py-1.5 text-xs font-extrabold text-slate-950 hover:bg-amber-400 cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                {t('Opening Balance Wizard', 'معالج الأرصدة الافتتاحية')}
+              </button>
+            </div>
+          )}
+          <Phase3StatementsAndClosePanel />
+        </div>
+      )}
 
       {(activeTab === 'EXPENSES' || activeTab === 'BUDGETS' || activeTab === 'FIXED_ASSETS') && (
         <Phase4CostBudgetAssetsPanel />
@@ -871,6 +1041,81 @@ export function UnifiedAccountingWorkspace({
                 )}
               </ul>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* CSV/XLSX Journal & Opening-Balance Import Wizard */}
+      <JournalCsvImportModal
+        open={importModalMode !== null}
+        defaultMode={importModalMode || 'JOURNAL_ENTRY'}
+        onClose={() => setImportModalMode(null)}
+        onImported={() => {
+          void loadGlVouchers();
+        }}
+      />
+
+      {/* Report -> JV Drill-Down Modal */}
+      {(drillAccount || drillLoading) && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-sm p-4">
+          <div className="theme-card w-full max-w-4xl max-h-[85vh] overflow-y-auto rounded-2xl border border-amber-500/30 bg-[#0F172A] p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-white/10 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-amber-400">
+                  {drillAccount
+                    ? `${drillAccount.account_code} — ${drillAccount.account_name}`
+                    : t('Loading Account Ledger...', 'جاري تحميل كشف الحساب...')}
+                </h3>
+                {drillAccount && (
+                  <p className="text-xs theme-muted">
+                    {t('Opening', 'الافتتاحي')}: {formatMoney(drillAccount.opening_balance_cents)} →{' '}
+                    {t('Closing', 'الختامي')}: <strong className="text-emerald-400">{formatMoney(drillAccount.closing_balance_cents)}</strong>
+                  </p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrillAccount(null)}
+                className="rounded-lg border border-white/10 p-1.5 theme-muted hover:text-amber-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {drillAccount && (
+              <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-slate-950/60">
+                <table className="min-w-full text-xs">
+                  <thead className="bg-slate-950/80 theme-muted border-b border-white/10">
+                    <tr>
+                      <th className="px-3 py-2 text-start">Date</th>
+                      <th className="px-3 py-2 text-start">Entry #</th>
+                      <th className="px-3 py-2 text-start">Description</th>
+                      <th className="px-3 py-2 text-end">Debit</th>
+                      <th className="px-3 py-2 text-end">Credit</th>
+                      <th className="px-3 py-2 text-end">Running</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {drillAccount.entries.map((e, idx) => (
+                      <tr key={`${e.journal_entry_id}-${idx}`}>
+                        <td className="px-3 py-1.5 font-mono">{e.entry_date}</td>
+                        <td className="px-3 py-1.5 font-mono text-amber-300">{e.entry_number}</td>
+                        <td className="px-3 py-1.5">{e.description}</td>
+                        <td className="px-3 py-1.5 text-end font-mono">{e.debit_cents > 0 ? formatMoney(e.debit_cents) : '—'}</td>
+                        <td className="px-3 py-1.5 text-end font-mono">{e.credit_cents > 0 ? formatMoney(e.credit_cents) : '—'}</td>
+                        <td className="px-3 py-1.5 text-end font-mono font-bold text-emerald-400">{formatMoney(e.running_balance_cents)}</td>
+                      </tr>
+                    ))}
+                    {drillAccount.entries.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="px-3 py-4 text-center theme-muted">
+                          {t('No posted vouchers for this GL account.', 'لا توجد قيود مرحلة لهذا الحساب.')}
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         </div>
       )}

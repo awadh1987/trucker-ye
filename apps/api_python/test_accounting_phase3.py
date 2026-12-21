@@ -424,5 +424,77 @@ async def test_phase3_http_auth_and_sod_rbac(
             assert r_csv.status_code == 200
             assert "text/csv" in r_csv.headers["content-type"]
             assert r_csv.content.startswith(b"\xef\xbb\xbf")
+
+            # Wave 1.2: Draft journal with logistics dimensions (corridor_code, tender_ref)
+            r_dim = await client.post(
+                "/api/v2/accounting/journals/draft",
+                headers={"Authorization": f"Bearer {maker_tok}"},
+                json={
+                    "idempotency_key": "http-wave1-dims-1",
+                    "description_en": "Corridor accrual import",
+                    "description_ar": "استيراد استحقاق مسار",
+                    "entry_date": "2026-04-12",
+                    "auto_submit": False,
+                    "lines": [
+                        {
+                            "account_code": "5010",
+                            "debit_cents": 22000,
+                            "credit_cents": 0,
+                            "corridor_code": "ade-ruh",
+                            "tender_ref": "TND-2026-099",
+                        },
+                        {
+                            "account_code": "2000",
+                            "debit_cents": 0,
+                            "credit_cents": 22000,
+                            "corridor_code": "ade-ruh",
+                            "tender_ref": "TND-2026-099",
+                        },
+                    ],
+                },
+            )
+            assert r_dim.status_code == 201
+            dim_lines = r_dim.json()["lines"]
+            assert dim_lines[0]["corridor_code"] == "ADE-RUH"
+            assert dim_lines[0]["tender_ref"] == "TND-2026-099"
+
+            # Wave 1.3: Audit log query filter by actor_user_id & action
+            r_aud = await client.get(
+                f"/api/v2/accounting/audit-logs?actor_user_id={maker_id}&action=JOURNAL_DRAFT_CREATED",
+                headers={"Authorization": f"Bearer {controller_tok}"},
+            )
+            assert r_aud.status_code == 200
+            aud_items = r_aud.json()["items"]
+            assert len(aud_items) >= 1
+            assert all(item["actor_user_id"] == str(maker_id) for item in aud_items)
+            assert all(item["action"] == "JOURNAL_DRAFT_CREATED" for item in aud_items)
+
+            # Wave 2.5: Shipper & Carrier Statement Ledgers
+            r_ship_stmt = await client.get(
+                "/api/v2/accounting/statements/counterparty?party_type=SHIPPER",
+                headers={"Authorization": f"Bearer {controller_tok}"},
+            )
+            assert r_ship_stmt.status_code == 200
+            assert r_ship_stmt.json()["report_type"] == "COUNTERPARTY_STATEMENT"
+            assert r_ship_stmt.json()["party_type"] == "SHIPPER"
+
+            r_car_stmt = await client.get(
+                "/api/v2/accounting/statements/counterparty?party_type=CARRIER",
+                headers={"Authorization": f"Bearer {controller_tok}"},
+            )
+            assert r_car_stmt.status_code == 200
+            assert r_car_stmt.json()["party_type"] == "CARRIER"
+
+            # Wave 2.5: Sub-Ledger vs GL Tie-Out
+            r_tie = await client.get(
+                "/api/v2/accounting/reconciliation/tieout?as_of_date=2026-04-30",
+                headers={"Authorization": f"Bearer {controller_tok}"},
+            )
+            assert r_tie.status_code == 200
+            tie_body = r_tie.json()
+            assert tie_body["report_type"] == "SUBLEDGER_GL_TIEOUT"
+            check_keys = {c["key"] for c in tie_body["checks"]}
+            assert {"AR_1100", "AP_2000", "ESCROW_1010", "ESCROW_2100", "FUEL_1150", "BANK_GL"}.issubset(check_keys)
+            assert tie_body["escrow_trust_coverage_ok"] is True
     finally:
         app.dependency_overrides.clear()

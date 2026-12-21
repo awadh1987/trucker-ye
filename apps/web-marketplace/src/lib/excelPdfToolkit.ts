@@ -423,3 +423,310 @@ export function exportRowsToPrintablePdf(params: {
 </html>`;
   printHtmlViaHiddenIframe(html);
 }
+
+export interface BatchVoucherPdfLine {
+  accountCode: string;
+  accountNameEn: string;
+  accountNameAr: string;
+  debitCents: number;
+  creditCents: number;
+  memoEn?: string;
+  memoAr?: string;
+  corridorCode?: string;
+  truckId?: string;
+  shipmentId?: string;
+  tenderRef?: string;
+}
+
+export interface BatchVoucherPdfItem {
+  id: string;
+  entryNumber: string;
+  postedAt: string;
+  status?: string;
+  referenceType: string;
+  referenceId: string;
+  descriptionEn: string;
+  descriptionAr: string;
+  totalDebitCents: number;
+  totalCreditCents: number;
+  lines: BatchVoucherPdfLine[];
+}
+
+export function buildBatchVouchersPrintHtml(params: {
+  vouchers: BatchVoucherPdfItem[];
+  locale: LocaleCode;
+  subtitleEn?: string;
+  subtitleAr?: string;
+}): string {
+  const isAr = params.locale === 'ar';
+  const title = isAr
+    ? `حزمة سندات القيد المحاسبية (${params.vouchers.length})`
+    : `Accounting Voucher Packet (${params.vouchers.length})`;
+  const subtitle = isAr
+    ? params.subtitleAr || 'دفتر الأستاذ العام — Trucker OS (US GAAP)'
+    : params.subtitleEn || 'General Ledger — Trucker OS (US GAAP)';
+
+  const cardsHtml = params.vouchers
+    .map((v, idx) => {
+      const balanced = v.totalDebitCents === v.totalCreditCents && v.totalDebitCents > 0;
+      const statusLabel = (v.status || 'POSTED').toUpperCase();
+      const rowsHtml = (v.lines || [])
+        .map((ln) => {
+          const dims = [ln.corridorCode, ln.tenderRef, ln.shipmentId, ln.truckId].filter(Boolean).join(' · ');
+          const memo = (isAr ? ln.memoAr : ln.memoEn) || '';
+          const memoCell = dims ? `${memo ? `${memo} — ` : ''}${dims}` : memo || '—';
+          return `<tr>
+            <td style="font-family:monospace;font-weight:700;">${escapeHtml(String(sanitizeExportCell(ln.accountCode)))}</td>
+            <td>${escapeHtml(String(sanitizeExportCell(isAr ? ln.accountNameAr : ln.accountNameEn)))}</td>
+            <td>${escapeHtml(String(sanitizeExportCell(memoCell)))}</td>
+            <td style="text-align:end;font-family:monospace;">${ln.debitCents > 0 ? `$${(ln.debitCents / 100).toFixed(2)}` : '—'}</td>
+            <td style="text-align:end;font-family:monospace;">${ln.creditCents > 0 ? `$${(ln.creditCents / 100).toFixed(2)}` : '—'}</td>
+          </tr>`;
+        })
+        .join('');
+
+      return `<section class="voucher-card${idx > 0 ? ' page-break' : ''}">
+        <div class="v-header">
+          <div>
+            <div class="v-num">${escapeHtml(String(sanitizeExportCell(v.entryNumber)))}</div>
+            <div class="v-desc">${escapeHtml(String(sanitizeExportCell(isAr ? v.descriptionAr : v.descriptionEn)))}</div>
+            <div class="v-meta">${escapeHtml(String(sanitizeExportCell(v.referenceType)))} · ${escapeHtml(String(sanitizeExportCell(v.referenceId)))}</div>
+          </div>
+          <div style="text-align:end;">
+            <span class="badge ${balanced ? 'badge-ok' : 'badge-err'}">${escapeHtml(statusLabel)} · ${balanced ? 'DR == CR' : 'UNBALANCED'}</span>
+            <div class="v-meta" style="margin-top:4px;">${escapeHtml(v.postedAt.slice(0, 10))}</div>
+          </div>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>${isAr ? 'الكود' : 'Code'}</th>
+              <th>${isAr ? 'الحساب' : 'GL Account'}</th>
+              <th>${isAr ? 'البيان / الأبعاد' : 'Memo / Logistics Dims'}</th>
+              <th style="text-align:end;">${isAr ? 'مدين (USD)' : 'Debit (USD)'}</th>
+              <th style="text-align:end;">${isAr ? 'دائن (USD)' : 'Credit (USD)'}</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+          <tfoot>
+            <tr>
+              <td colspan="3" style="font-weight:700;">${isAr ? 'الإجمالي' : 'Totals'}</td>
+              <td style="text-align:end;font-family:monospace;font-weight:700;">$${(v.totalDebitCents / 100).toFixed(2)}</td>
+              <td style="text-align:end;font-family:monospace;font-weight:700;">$${(v.totalCreditCents / 100).toFixed(2)}</td>
+            </tr>
+          </tfoot>
+        </table>
+      </section>`;
+    })
+    .join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="${isAr ? 'ar' : 'en'}" dir="${isAr ? 'rtl' : 'ltr'}">
+<head>
+  <meta charset="utf-8" />
+  <title>${escapeHtml(title)}</title>
+  <style>
+    @page { size: A4 portrait; margin: 12mm; }
+    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; }
+    .top { border-bottom: 2px solid #d97706; padding-bottom: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: baseline; }
+    .top h1 { font-size: 16px; margin: 0; }
+    .top p { font-size: 11px; color: #475569; margin: 0; }
+    .voucher-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 14px; }
+    .page-break { page-break-before: always; }
+    .v-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 10px; }
+    .v-num { font-family: monospace; font-size: 14px; font-weight: 800; color: #b45309; }
+    .v-desc { font-size: 12px; font-weight: 600; margin-top: 2px; }
+    .v-meta { font-size: 10px; color: #64748b; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+    .badge-ok { background: #dcfce7; color: #166534; }
+    .badge-err { background: #fee2e2; color: #991b1b; }
+    table { width: 100%; border-collapse: collapse; font-size: 11px; }
+    th { background: #f8fafc; border-bottom: 1.5px solid #94a3b8; padding: 6px 8px; text-align: start; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 5px 8px; }
+    tfoot td { border-top: 2px solid #94a3b8; background: #f8fafc; }
+  </style>
+</head>
+<body>
+  <div class="top">
+    <h1>${escapeHtml(title)}</h1>
+    <p>${escapeHtml(subtitle)} · ${new Date().toLocaleString(isAr ? 'ar-YE' : 'en-US')}</p>
+  </div>
+  ${cardsHtml}
+</body>
+</html>`;
+}
+
+export function exportBatchVouchersToPrintablePdf(params: {
+  vouchers: BatchVoucherPdfItem[];
+  locale: LocaleCode;
+  subtitleEn?: string;
+  subtitleAr?: string;
+}): void {
+  if (params.vouchers.length === 0) return;
+  const html = buildBatchVouchersPrintHtml(params);
+  printHtmlViaHiddenIframe(html);
+}
+
+export interface ParsedJournalImportLine {
+  rowNumber: number;
+  account_code: string;
+  debit_cents: number;
+  credit_cents: number;
+  memo?: string;
+  corridor_code?: string;
+  truck_id?: string;
+  shipment_id?: string;
+  tender_ref?: string;
+}
+
+export interface ParsedJournalImportResult {
+  lines: ParsedJournalImportLine[];
+  errors: string[];
+  totalDebitCents: number;
+  totalCreditCents: number;
+  isBalanced: boolean;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function parseMoneyToCents(rawCents: unknown, rawUsd: unknown): number {
+  if (rawCents !== undefined && rawCents !== null && String(rawCents).trim() !== '') {
+    const n = Number(String(rawCents).replace(/,/g, '').trim());
+    return Number.isFinite(n) && n >= 0 ? Math.round(n) : -1;
+  }
+  if (rawUsd !== undefined && rawUsd !== null && String(rawUsd).trim() !== '') {
+    const n = Number(String(rawUsd).replace(/[$,\s]/g, '').trim());
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : -1;
+  }
+  return 0;
+}
+
+export function parseJournalImportRows(rawRows: Record<string, unknown>[]): ParsedJournalImportResult {
+  const lines: ParsedJournalImportLine[] = [];
+  const errors: string[] = [];
+  let totalDebitCents = 0;
+  let totalCreditCents = 0;
+
+  rawRows.forEach((raw, idx) => {
+    const rowNum = idx + 2;
+    const norm: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(raw || {})) {
+      norm[k.trim().toLowerCase().replace(/[\s-]+/g, '_')] = v;
+    }
+
+    const code = String(norm.account_code ?? norm.gl_account ?? norm.account ?? '').trim();
+    if (!code) {
+      errors.push(`Row ${rowNum}: missing account_code.`);
+      return;
+    }
+
+    const debitCents = parseMoneyToCents(norm.debit_cents, norm.debit_usd ?? norm.debit);
+    const creditCents = parseMoneyToCents(norm.credit_cents, norm.credit_usd ?? norm.credit);
+    if (debitCents < 0 || creditCents < 0) {
+      errors.push(`Row ${rowNum} (${code}): invalid negative or non-numeric debit/credit amount.`);
+      return;
+    }
+    if ((debitCents > 0 && creditCents > 0) || (debitCents === 0 && creditCents === 0)) {
+      errors.push(`Row ${rowNum} (${code}): provide strictly either Debit OR Credit > 0.`);
+      return;
+    }
+
+    const rawMemo = String(norm.memo ?? norm.description ?? '').trim();
+    const safeMemo = rawMemo ? String(sanitizeExportCell(rawMemo)).slice(0, 240) : undefined;
+    const rawCorridor = String(norm.corridor_code ?? norm.corridor ?? '').trim().toUpperCase();
+    const rawTruckId = String(norm.truck_id ?? '').trim();
+    const rawShipmentId = String(norm.shipment_id ?? '').trim();
+    const rawTenderRef = String(norm.tender_ref ?? '').trim();
+
+    if (rawTruckId && !UUID_RE.test(rawTruckId)) {
+      errors.push(`Row ${rowNum} (${code}): truck_id must be a valid UUID when provided.`);
+      return;
+    }
+    if (rawShipmentId && !UUID_RE.test(rawShipmentId)) {
+      errors.push(`Row ${rowNum} (${code}): shipment_id must be a valid UUID when provided.`);
+      return;
+    }
+
+    totalDebitCents += debitCents;
+    totalCreditCents += creditCents;
+    lines.push({
+      rowNumber: rowNum,
+      account_code: code,
+      debit_cents: debitCents,
+      credit_cents: creditCents,
+      memo: safeMemo,
+      corridor_code: rawCorridor ? String(sanitizeExportCell(rawCorridor)).slice(0, 32) : undefined,
+      truck_id: rawTruckId || undefined,
+      shipment_id: rawShipmentId || undefined,
+      tender_ref: rawTenderRef ? String(sanitizeExportCell(rawTenderRef)).slice(0, 64) : undefined,
+    });
+  });
+
+  if (lines.length < 2) {
+    errors.push('Import must contain at least 2 valid double-entry lines.');
+  }
+  const isBalanced = totalDebitCents > 0 && totalDebitCents === totalCreditCents;
+  if (lines.length >= 2 && !isBalanced) {
+    errors.push(
+      `Out of balance: Total Debit $${(totalDebitCents / 100).toFixed(2)} != Total Credit $${(totalCreditCents / 100).toFixed(2)}.`
+    );
+  }
+
+  return { lines, errors, totalDebitCents, totalCreditCents, isBalanced };
+}
+
+export function downloadJournalImportTemplate(format: 'csv' | 'xlsx', mode: 'JOURNAL_ENTRY' | 'OPENING_BALANCE'): void {
+  const sampleRows =
+    mode === 'OPENING_BALANCE'
+      ? [
+          {
+            account_code: '1000',
+            debit_usd: '25000.00',
+            credit_usd: '0',
+            memo: 'Opening Operating Cash Balance',
+            corridor_code: 'ADE-SAH',
+            truck_id: '',
+            shipment_id: '',
+            tender_ref: '',
+          },
+          {
+            account_code: '3000',
+            debit_usd: '0',
+            credit_usd: '25000.00',
+            memo: 'Opening Retained Earnings Offset',
+            corridor_code: 'ADE-SAH',
+            truck_id: '',
+            shipment_id: '',
+            tender_ref: '',
+          },
+        ]
+      : [
+          {
+            account_code: '5010',
+            debit_usd: '1250.00',
+            credit_usd: '0',
+            memo: 'Linehaul corridor accrual',
+            corridor_code: 'ADE-RUH',
+            truck_id: '',
+            shipment_id: '',
+            tender_ref: 'TND-2026-001',
+          },
+          {
+            account_code: '2000',
+            debit_usd: '0',
+            credit_usd: '1250.00',
+            memo: 'Carrier payable accrual',
+            corridor_code: 'ADE-RUH',
+            truck_id: '',
+            shipment_id: '',
+            tender_ref: 'TND-2026-001',
+          },
+        ];
+
+  const baseName = mode === 'OPENING_BALANCE' ? 'trucker-opening-balance-template' : 'trucker-journal-import-template';
+  if (format === 'csv') {
+    exportRowsToCsv(sampleRows, baseName);
+  } else {
+    exportRowsToExcel(sampleRows, baseName, 'JournalImport');
+  }
+}

@@ -27,13 +27,21 @@ from apps.api_python.currency_and_accounting_v2 import (
 )
 from apps.api_python.models import (
     AccountCategory,
+    ApBill,
+    ArInvoice,
+    BankAccount,
+    BankReconciliation,
     CurrencyCode,
+    EscrowContract,
+    EscrowStatus,
     GlAccount,
     JournalEntry,
     JournalLine,
     JournalStatus,
     LocaleCode,
     NormalBalance,
+    PaymentAllocation,
+    Tenant,
 )
 
 # IAS 1 Current vs Non-Current & IAS 7 Cash Flow classification maps
@@ -680,6 +688,406 @@ class FinancialStatementsService:
             "limit": limit,
             "offset": offset,
             "entries": paged_entries,
+        }
+
+    @classmethod
+    async def build_counterparty_statement(
+        cls,
+        session: AsyncSession,
+        *,
+        party_type: str,
+        party_tenant_id: uuid.UUID | None = None,
+        from_date: date | None = None,
+        to_date: date | None = None,
+        tenant_id: uuid.UUID | None = None,
+        display_currency: CurrencyCode = CurrencyCode.USD,
+        locale: LocaleCode = LocaleCode.EN,
+    ) -> dict[str, Any]:
+        """Build a chronological running-balance Shipper (AR + Escrow) or Carrier (AP + Escrow/Fuel) Statement Ledger."""
+        pt = party_type.strip().upper()
+        if pt not in {"SHIPPER", "CARRIER"}:
+            raise ValueError("party_type must be 'SHIPPER' or 'CARRIER'.")
+
+        fx_snap = await MultiCurrencyFxService.get_latest_rate_snapshot(session, display_currency)
+        fx_rate = fx_snap.rate_per_usd
+
+        def fmt(cents: int) -> str:
+            return format_currency_from_usd_cents(cents, display_currency, fx_rate, locale)
+
+        party_name_en: str | None = None
+        party_name_ar: str | None = None
+        if party_tenant_id is not None:
+            party_row = await session.scalar(select(Tenant).where(Tenant.id == party_tenant_id))
+            if party_row is not None:
+                party_name_en = party_row.company_name_en
+                party_name_ar = party_row.company_name_ar
+
+        raw_events: list[dict[str, Any]] = []
+        total_billed_cents = 0
+        total_paid_cents = 0
+        total_escrow_cents = 0
+        total_fuel_advance_cents = 0
+
+        if pt == "SHIPPER":
+            inv_stmt = select(ArInvoice).where(ArInvoice.status != "VOID")
+            if tenant_id is not None:
+                inv_stmt = inv_stmt.where(ArInvoice.tenant_id == tenant_id)
+            if party_tenant_id is not None:
+                inv_stmt = inv_stmt.where(ArInvoice.customer_tenant_id == party_tenant_id)
+            if from_date is not None:
+                inv_stmt = inv_stmt.where(ArInvoice.issue_date >= from_date)
+            if to_date is not None:
+                inv_stmt = inv_stmt.where(ArInvoice.issue_date <= to_date)
+            invoices = list((await session.scalars(inv_stmt)).all())
+            inv_ids = [inv.id for inv in invoices]
+            for inv in invoices:
+                amt = int(inv.total_cents)
+                total_billed_cents += amt
+                raw_events.append(
+                    {
+                        "event_date": inv.issue_date.isoformat(),
+                        "doc_type": "AR_INVOICE",
+                        "doc_number": inv.invoice_number,
+                        "status": inv.status,
+                        "party_tenant_id": str(inv.customer_tenant_id),
+                        "journal_entry_id": str(inv.journal_entry_id) if inv.journal_entry_id else None,
+                        "description_en": f"AR Invoice {inv.invoice_number} (Due {inv.due_date.isoformat()})",
+                        "description_ar": f"فاتورة ذمم مدينة {inv.invoice_number} (الاستحقاق {inv.due_date.isoformat()})",
+                        "debit_cents": amt,
+                        "credit_cents": 0,
+                    }
+                )
+
+            if inv_ids:
+                alloc_stmt = select(PaymentAllocation).where(
+                    PaymentAllocation.direction == "AR_RECEIPT",
+                    PaymentAllocation.ar_invoice_id.in_(inv_ids),
+                )
+                if tenant_id is not None:
+                    alloc_stmt = alloc_stmt.where(PaymentAllocation.tenant_id == tenant_id)
+                for alloc in (await session.scalars(alloc_stmt)).all():
+                    alloc_day = alloc.allocated_at.date()
+                    if from_date is not None and alloc_day < from_date:
+                        continue
+                    if to_date is not None and alloc_day > to_date:
+                        continue
+                    paid = int(alloc.allocated_usd_cents)
+                    total_paid_cents += paid
+                    raw_events.append(
+                        {
+                            "event_date": alloc_day.isoformat(),
+                            "doc_type": "AR_RECEIPT",
+                            "doc_number": f"RCPT-{str(alloc.id)[:8].upper()}",
+                            "status": "ALLOCATED",
+                            "party_tenant_id": str(party_tenant_id) if party_tenant_id else None,
+                            "journal_entry_id": str(alloc.payment_journal_entry_id),
+                            "description_en": "Customer Receipt Allocation",
+                            "description_ar": "تحصيل وتخصيص دفعة عميل",
+                            "debit_cents": 0,
+                            "credit_cents": paid,
+                        }
+                    )
+
+            esc_stmt = select(EscrowContract)
+            if party_tenant_id is not None:
+                esc_stmt = esc_stmt.where(EscrowContract.shipper_tenant_id == party_tenant_id)
+            elif tenant_id is not None:
+                esc_stmt = esc_stmt.where(EscrowContract.shipper_tenant_id == tenant_id)
+            for esc in (await session.scalars(esc_stmt)).all():
+                esc_day = (esc.funded_at or esc.created_at).date()
+                if from_date is not None and esc_day < from_date:
+                    continue
+                if to_date is not None and esc_day > to_date:
+                    continue
+                gross = int(esc.gross_amount_cents)
+                total_escrow_cents += gross
+                raw_events.append(
+                    {
+                        "event_date": esc_day.isoformat(),
+                        "doc_type": "ESCROW_CONTRACT",
+                        "doc_number": f"ESC-{str(esc.id)[:8].upper()}",
+                        "status": esc.status.value,
+                        "party_tenant_id": str(esc.shipper_tenant_id),
+                        "journal_entry_id": None,
+                        "description_en": f"Escrow Trust Deposit ({esc.status.value})",
+                        "description_ar": f"وديعة ضمان مالي ({esc.status.value})",
+                        "debit_cents": 0,
+                        "credit_cents": gross if esc.status in {EscrowStatus.FUNDED, EscrowStatus.FUEL_ADVANCE_DISBURSED} else 0,
+                    }
+                )
+        else:
+            bill_stmt = select(ApBill).where(ApBill.status != "VOID")
+            if tenant_id is not None:
+                bill_stmt = bill_stmt.where(ApBill.tenant_id == tenant_id)
+            if party_tenant_id is not None:
+                bill_stmt = bill_stmt.where(ApBill.vendor_tenant_id == party_tenant_id)
+            if from_date is not None:
+                bill_stmt = bill_stmt.where(ApBill.bill_date >= from_date)
+            if to_date is not None:
+                bill_stmt = bill_stmt.where(ApBill.bill_date <= to_date)
+            bills = list((await session.scalars(bill_stmt)).all())
+            bill_ids = [b.id for b in bills]
+            for bill in bills:
+                amt = int(bill.total_cents)
+                total_billed_cents += amt
+                raw_events.append(
+                    {
+                        "event_date": bill.bill_date.isoformat(),
+                        "doc_type": "AP_BILL",
+                        "doc_number": bill.bill_number,
+                        "status": bill.status,
+                        "party_tenant_id": str(bill.vendor_tenant_id),
+                        "journal_entry_id": str(bill.journal_entry_id) if bill.journal_entry_id else None,
+                        "description_en": f"Carrier/Vendor Bill {bill.bill_number} (Inv {bill.vendor_invoice_number})",
+                        "description_ar": f"فاتورة ناقل/مورد {bill.bill_number} ({bill.vendor_invoice_number})",
+                        "debit_cents": 0,
+                        "credit_cents": amt,
+                    }
+                )
+
+            if bill_ids:
+                alloc_stmt = select(PaymentAllocation).where(
+                    PaymentAllocation.direction == "AP_PAYMENT",
+                    PaymentAllocation.ap_bill_id.in_(bill_ids),
+                )
+                if tenant_id is not None:
+                    alloc_stmt = alloc_stmt.where(PaymentAllocation.tenant_id == tenant_id)
+                for alloc in (await session.scalars(alloc_stmt)).all():
+                    alloc_day = alloc.allocated_at.date()
+                    if from_date is not None and alloc_day < from_date:
+                        continue
+                    if to_date is not None and alloc_day > to_date:
+                        continue
+                    paid = int(alloc.allocated_usd_cents)
+                    total_paid_cents += paid
+                    raw_events.append(
+                        {
+                            "event_date": alloc_day.isoformat(),
+                            "doc_type": "AP_PAYMENT",
+                            "doc_number": f"PAY-{str(alloc.id)[:8].upper()}",
+                            "status": "ALLOCATED",
+                            "party_tenant_id": str(party_tenant_id) if party_tenant_id else None,
+                            "journal_entry_id": str(alloc.payment_journal_entry_id),
+                            "description_en": "Carrier Payout Allocation",
+                            "description_ar": "صرف وتخصيص دفعة ناقل",
+                            "debit_cents": paid,
+                            "credit_cents": 0,
+                        }
+                    )
+
+            esc_stmt = select(EscrowContract)
+            if party_tenant_id is not None:
+                esc_stmt = esc_stmt.where(EscrowContract.carrier_tenant_id == party_tenant_id)
+            elif tenant_id is not None:
+                esc_stmt = esc_stmt.where(EscrowContract.carrier_tenant_id == tenant_id)
+            for esc in (await session.scalars(esc_stmt)).all():
+                esc_day = (esc.released_at or esc.funded_at or esc.created_at).date()
+                if from_date is not None and esc_day < from_date:
+                    continue
+                if to_date is not None and esc_day > to_date:
+                    continue
+                net_payout = int(esc.carrier_net_payout_cents)
+                fuel_adv = int(esc.fuel_advance_cents)
+                total_escrow_cents += net_payout
+                total_fuel_advance_cents += fuel_adv
+                raw_events.append(
+                    {
+                        "event_date": esc_day.isoformat(),
+                        "doc_type": "CARRIER_ESCROW",
+                        "doc_number": f"ESC-{str(esc.id)[:8].upper()}",
+                        "status": esc.status.value,
+                        "party_tenant_id": str(esc.carrier_tenant_id),
+                        "journal_entry_id": None,
+                        "description_en": f"Carrier Escrow Net Payout (Fuel Adv ${fuel_adv / 100:.2f}, {esc.status.value})",
+                        "description_ar": f"صافي تسوية ضمان الناقل (سلفة وقود ${fuel_adv / 100:.2f}، {esc.status.value})",
+                        "debit_cents": fuel_adv,
+                        "credit_cents": net_payout + fuel_adv,
+                    }
+                )
+
+        raw_events.sort(key=lambda e: (e["event_date"], e["doc_number"]))
+        running = 0
+        lines: list[dict[str, Any]] = []
+        for ev in raw_events:
+            dr = int(ev["debit_cents"])
+            cr = int(ev["credit_cents"])
+            running += (dr - cr) if pt == "SHIPPER" else (cr - dr)
+            lines.append(
+                {
+                    **ev,
+                    "description": ev["description_ar"] if locale == LocaleCode.AR else ev["description_en"],
+                    "running_balance_cents": running,
+                    "display_running_balance": fmt(running),
+                }
+            )
+
+        return {
+            "report_type": "COUNTERPARTY_STATEMENT",
+            "party_type": pt,
+            "party_tenant_id": str(party_tenant_id) if party_tenant_id else None,
+            "party_name_en": party_name_en,
+            "party_name_ar": party_name_ar,
+            "from_date": from_date.isoformat() if from_date else None,
+            "to_date": to_date.isoformat() if to_date else None,
+            "display_currency": display_currency.value,
+            "totals": {
+                "total_billed_cents": total_billed_cents,
+                "total_paid_cents": total_paid_cents,
+                "total_escrow_cents": total_escrow_cents,
+                "total_fuel_advance_cents": total_fuel_advance_cents,
+                "closing_balance_cents": running,
+                "display_closing_balance": fmt(running),
+            },
+            "count": len(lines),
+            "entries": lines,
+        }
+
+    @classmethod
+    async def build_subledger_gl_tieout(
+        cls,
+        session: AsyncSession,
+        *,
+        as_of_date: date | None = None,
+        tenant_id: uuid.UUID | None = None,
+        display_currency: CurrencyCode = CurrencyCode.USD,
+        locale: LocaleCode = LocaleCode.EN,
+    ) -> dict[str, Any]:
+        """Reconcile operational sub-ledgers against posted GL control balances (1100, 2000, 1010/2100, 1150, Bank GLs)."""
+        target_date = as_of_date or datetime.now(timezone.utc).date()
+        fx_snap = await MultiCurrencyFxService.get_latest_rate_snapshot(session, display_currency)
+        fx_rate = fx_snap.rate_per_usd
+
+        def fmt(cents: int) -> str:
+            return format_currency_from_usd_cents(cents, display_currency, fx_rate, locale)
+
+        gl_rows = await _fetch_account_totals(session, as_of_date=target_date, tenant_id=tenant_id)
+        gl_map = {r["account_code"]: int(r["balance_cents"]) for r in gl_rows}
+
+        # 1. AR Sub-Ledger (Open AR Invoices) vs GL 1100
+        ar_stmt = select(func.coalesce(func.sum(ArInvoice.total_cents - ArInvoice.paid_cents), 0)).where(
+            ArInvoice.status.in_(["POSTED", "PARTIALLY_PAID"]),
+            ArInvoice.issue_date <= target_date,
+        )
+        if tenant_id is not None:
+            ar_stmt = ar_stmt.where(ArInvoice.tenant_id == tenant_id)
+        ar_sub = int((await session.scalar(ar_stmt)) or 0)
+        ar_gl = gl_map.get("1100", 0)
+
+        # 2. AP Sub-Ledger (Open AP Bills) vs GL 2000
+        ap_stmt = select(func.coalesce(func.sum(ApBill.total_cents - ApBill.paid_cents), 0)).where(
+            ApBill.status.in_(["POSTED", "PARTIALLY_PAID"]),
+            ApBill.bill_date <= target_date,
+        )
+        if tenant_id is not None:
+            ap_stmt = ap_stmt.where(ApBill.tenant_id == tenant_id)
+        ap_sub = int((await session.scalar(ap_stmt)) or 0)
+        ap_gl = gl_map.get("2000", 0)
+
+        # 3. Escrow Trust Cash (1010) + Fuel Advances (1150) vs Shipper Escrow Liability (2100)
+        esc_stmt = select(EscrowContract).where(
+            EscrowContract.status.in_([EscrowStatus.FUNDED, EscrowStatus.FUEL_ADVANCE_DISBURSED])
+        )
+        if tenant_id is not None:
+            esc_stmt = esc_stmt.where(
+                (EscrowContract.shipper_tenant_id == tenant_id)
+                | (EscrowContract.carrier_tenant_id == tenant_id)
+            )
+        active_escrows = list((await session.scalars(esc_stmt)).all())
+        escrow_trust_sub = sum(int(e.gross_amount_cents) - int(e.fuel_advance_cents) for e in active_escrows)
+        escrow_liab_sub = sum(int(e.gross_amount_cents) for e in active_escrows)
+        fuel_adv_sub = sum(int(e.fuel_advance_cents) for e in active_escrows)
+
+        gl_1010 = gl_map.get("1010", 0)
+        gl_2100 = gl_map.get("2100", 0)
+        gl_1150 = gl_map.get("1150", 0)
+
+        # 4. Bank Accounts vs Mapped Cash GLs (1000 / 1010)
+        ba_stmt = select(BankAccount, GlAccount).join(GlAccount, GlAccount.id == BankAccount.gl_account_id).where(
+            BankAccount.is_active.is_(True)
+        )
+        if tenant_id is not None:
+            ba_stmt = ba_stmt.where(BankAccount.tenant_id == tenant_id)
+        bank_rows = (await session.execute(ba_stmt)).all()
+        bank_gl_codes = sorted({gl.account_code for _, gl in bank_rows})
+        bank_recon_sum = 0
+        bank_details: list[dict[str, Any]] = []
+        for acct, gl in bank_rows:
+            last_rec = await session.scalar(
+                select(BankReconciliation)
+                .where(
+                    BankReconciliation.bank_account_id == acct.id,
+                    BankReconciliation.as_of_date <= target_date,
+                )
+                .order_by(BankReconciliation.as_of_date.desc())
+                .limit(1)
+            )
+            stmt_bal = int(last_rec.statement_ending_balance_cents) if last_rec else gl_map.get(gl.account_code, 0)
+            bank_recon_sum += stmt_bal
+            bank_details.append(
+                {
+                    "bank_account_id": str(acct.id),
+                    "bank_name": acct.bank_name,
+                    "account_name": acct.account_name,
+                    "gl_account_code": gl.account_code,
+                    "is_escrow_trust": bool(acct.is_escrow_trust or gl.account_code == "1010"),
+                    "last_reconciled_status": last_rec.status if last_rec else "UNRECONCILED",
+                    "statement_balance_cents": stmt_bal,
+                    "gl_balance_cents": gl_map.get(gl.account_code, 0),
+                }
+            )
+        bank_gl_total = sum(gl_map.get(code, 0) for code in bank_gl_codes) if bank_gl_codes else gl_map.get("1000", 0)
+
+        def build_check(
+            key: str,
+            label_en: str,
+            label_ar: str,
+            gl_code: str,
+            sub_cents: int,
+            gl_cents: int,
+        ) -> dict[str, Any]:
+            var = sub_cents - gl_cents
+            return {
+                "key": key,
+                "label_en": label_en,
+                "label_ar": label_ar,
+                "gl_account_code": gl_code,
+                "subledger_cents": sub_cents,
+                "gl_balance_cents": gl_cents,
+                "variance_cents": var,
+                "is_tied": var == 0,
+                "display_subledger": fmt(sub_cents),
+                "display_gl_balance": fmt(gl_cents),
+                "display_variance": fmt(var),
+            }
+
+        checks = [
+            build_check("AR_1100", "Accounts Receivable vs GL 1100", "الذمم المدينة مقابل 1100", "1100", ar_sub, ar_gl),
+            build_check("AP_2000", "Carrier/Vendor Payables vs GL 2000", "الذمم الدائنة مقابل 2000", "2000", ap_sub, ap_gl),
+            build_check("ESCROW_1010", "Active Escrow Trust vs GL 1010", "نقد الضمان المقيد مقابل 1010", "1010", escrow_trust_sub, gl_1010),
+            build_check("ESCROW_2100", "Shipper Escrow Liability vs GL 2100", "التزام ودائع الشاحنين مقابل 2100", "2100", escrow_liab_sub, gl_2100),
+            build_check("FUEL_1150", "Fuel Advances Receivable vs GL 1150", "سلف الوقود المستحقة مقابل 1150", "1150", fuel_adv_sub, gl_1150),
+            build_check(
+                "BANK_GL",
+                "Bank Sub-Ledger vs Cash GLs",
+                "الحسابات البنكية مقابل نقدية الأستاذ",
+                ",".join(bank_gl_codes) if bank_gl_codes else "1000",
+                bank_recon_sum if bank_rows else bank_gl_total,
+                bank_gl_total,
+            ),
+        ]
+
+        # Escrow coverage invariant: GL 1010 + GL 1150 >= GL 2100 (no trust shortfall)
+        escrow_coverage_surplus_cents = (gl_1010 + gl_1150) - gl_2100
+
+        return {
+            "report_type": "SUBLEDGER_GL_TIEOUT",
+            "as_of_date": target_date.isoformat(),
+            "display_currency": display_currency.value,
+            "is_all_tied": all(c["is_tied"] for c in checks),
+            "escrow_trust_coverage_ok": escrow_coverage_surplus_cents >= 0,
+            "escrow_coverage_surplus_cents": escrow_coverage_surplus_cents,
+            "checks": checks,
+            "bank_accounts": bank_details,
         }
 
     @staticmethod

@@ -63,6 +63,11 @@ class DraftJournalLineRequest(BaseModel):
     debit_cents: int = Field(default=0, ge=0)
     credit_cents: int = Field(default=0, ge=0)
     memo: str | None = Field(default=None, max_length=240)
+    cost_center_id: uuid.UUID | None = None
+    corridor_code: str | None = Field(default=None, max_length=32)
+    truck_id: uuid.UUID | None = None
+    shipment_id: uuid.UUID | None = None
+    tender_ref: str | None = Field(default=None, max_length=64)
 
 
 class CreateDraftJournalRequest(BaseModel):
@@ -420,6 +425,11 @@ async def create_draft_journal(
                     credit_cents=ln.credit_cents,
                     memo=ln.memo,
                     tenant_id=scoped_tid,
+                    cost_center_id=ln.cost_center_id,
+                    corridor_code=ln.corridor_code,
+                    truck_id=ln.truck_id,
+                    shipment_id=ln.shipment_id,
+                    tender_ref=ln.tender_ref,
                 )
                 for ln in payload.lines
             ],
@@ -598,6 +608,7 @@ async def update_approval_policy(
 
 @router.get("/audit-logs")
 async def list_accounting_audit_logs(
+    actor_user_id: uuid.UUID | None = Query(default=None),
     entity_type: str | None = Query(default=None),
     action: str | None = Query(default=None),
     from_date: date | None = Query(default=None),
@@ -612,10 +623,67 @@ async def list_accounting_audit_logs(
     return await JournalApprovalService.list_audit_logs(
         session,
         tenant_id=scoped_tid,
+        actor_user_id=actor_user_id,
         entity_type=entity_type,
         action=action,
         from_date=from_date,
         to_date=to_date,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get("/statements/counterparty")
+async def get_counterparty_statement(
+    party_type: str = Query(..., pattern="^(SHIPPER|CARRIER)$"),
+    party_tenant_id: uuid.UUID | None = Query(default=None),
+    from_date: date | None = Query(default=None),
+    to_date: date | None = Query(default=None),
+    display_currency: CurrencyCode = Query(default=CurrencyCode.USD),
+    locale: LocaleCode = Query(default=LocaleCode.EN),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_read),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    effective_party_id = party_tenant_id
+    # Shipper/Carrier admins may only inspect their own organization's statement
+    if actor.role in {"SHIPPER_ADMIN", "CARRIER_ADMIN"}:
+        if party_tenant_id is not None and actor.tenant_id is not None and party_tenant_id != actor.tenant_id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cross-organization counterparty statement access blocked.",
+            )
+        effective_party_id = actor.tenant_id
+    try:
+        return await FinancialStatementsService.build_counterparty_statement(
+            session,
+            party_type=party_type,
+            party_tenant_id=effective_party_id,
+            from_date=from_date,
+            to_date=to_date,
+            tenant_id=scoped_tid,
+            display_currency=display_currency,
+            locale=locale,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.get("/reconciliation/tieout")
+async def get_subledger_gl_tieout(
+    as_of_date: date | None = Query(default=None),
+    display_currency: CurrencyCode = Query(default=CurrencyCode.USD),
+    locale: LocaleCode = Query(default=LocaleCode.EN),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_read),
+    session: AsyncSession = Depends(get_tenant_scoped_session),
+) -> dict[str, Any]:
+    scoped_tid = resolve_scoped_tenant_id(actor, tenant_id)
+    return await FinancialStatementsService.build_subledger_gl_tieout(
+        session,
+        as_of_date=as_of_date,
+        tenant_id=scoped_tid,
+        display_currency=display_currency,
+        locale=locale,
     )

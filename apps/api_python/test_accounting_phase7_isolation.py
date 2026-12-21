@@ -193,5 +193,37 @@ async def test_phase7_cross_tenant_blocking_across_phases_2_to_5(
                 json={"payload_override": {"advance_cents": 300_00}},
             )
             assert r6.status_code == 403
+
+            # Wave 1/2: Cross-tenant Bank Accounts, Tie-Out & Counterparty Statements -> 403
+            r7 = await client.get(
+                f"/api/v2/accounting/bank/accounts?tenant_id={tid_a}",
+                headers=hdr_b,
+            )
+            assert r7.status_code == 403
+
+            r8 = await client.get(
+                f"/api/v2/accounting/reconciliation/tieout?tenant_id={tid_a}",
+                headers=hdr_b,
+            )
+            assert r8.status_code == 403
+
+            r9 = await client.get(
+                f"/api/v2/accounting/statements/counterparty?party_type=SHIPPER&tenant_id={tid_a}",
+                headers=hdr_b,
+            )
+            assert r9.status_code == 403
+
+            # Shipper Admin of Tenant B cannot inspect Tenant A's party statement -> 403
+            tok_b_shipper = create_accounting_jwt(
+                user_id=uuid.uuid4(),
+                role="SHIPPER_ADMIN",
+                tenant_id=tid_b,
+                tenant_slug="tenant-beta",
+            )
+            r10 = await client.get(
+                f"/api/v2/accounting/statements/counterparty?party_type=SHIPPER&party_tenant_id={tid_a}",
+                headers={"Authorization": f"Bearer {tok_b_shipper}"},
+            )
+            assert r10.status_code == 403
     finally:
         app.dependency_overrides.clear()

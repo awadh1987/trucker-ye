@@ -1,9 +1,25 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Globe2, Landmark, ReceiptText, RefreshCw, Scale } from 'lucide-react';
+import { Download, Globe2, Landmark, Lock, ReceiptText, RefreshCw, Scale, Wallet } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
 import { exportRowsToCsv, exportRowsToExcel } from '../lib/excelPdfToolkit';
+
+interface BankAccountCardItem {
+  id: string;
+  bank_name: string;
+  account_name: string;
+  iban_masked: string;
+  swift_code: string | null;
+  gl_account_code: string;
+  gl_account_name_en: string;
+  gl_account_name_ar: string;
+  currency_code: string;
+  is_escrow_trust: boolean;
+  gl_balance_cents: number;
+  unmatched_statement_lines_count: number;
+  last_reconciled_date: string | null;
+}
 
 interface AgingReport {
   kind: 'AR' | 'AP';
@@ -58,12 +74,13 @@ export function Phase2AccountingDeskPanel() {
   const [apAging, setApAging] = useState<AgingReport | null>(null);
   const [taxSummary, setTaxSummary] = useState<TaxReturnSummary | null>(null);
   const [fxPreview, setFxPreview] = useState<FxRevalPreview | null>(null);
+  const [bankAccounts, setBankAccounts] = useState<BankAccountCardItem[]>([]);
   const [loading, setLoading] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [arRes, apRes, taxRes, fxRes] = await Promise.all([
+      const [arRes, apRes, taxRes, fxRes, bankRes] = await Promise.all([
         authFetch(`/v2/accounting/ar/aging?as_of_date=${today}`),
         authFetch(`/v2/accounting/ap/aging?as_of_date=${today}`),
         authFetch(`/v2/accounting/tax/returns/summary?from_date=${yearStart}&to_date=${today}`),
@@ -72,15 +89,36 @@ export function Phase2AccountingDeskPanel() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ as_of_date: today }),
         }),
+        authFetch('/v2/accounting/bank/accounts'),
       ]);
       if (arRes.ok) setArAging(await arRes.json());
       if (apRes.ok) setApAging(await apRes.json());
       if (taxRes.ok) setTaxSummary(await taxRes.json());
       if (fxRes.ok) setFxPreview(await fxRes.json());
+      if (bankRes.ok) {
+        const bj = await bankRes.json();
+        setBankAccounts(Array.isArray(bj.items) ? bj.items : []);
+      }
     } finally {
       setLoading(false);
     }
   }, [authFetch, today, yearStart]);
+
+  const handleExportCarrierBatchPayout = (format: 'xlsx' | 'csv') => {
+    const items = apAging?.items || [];
+    const rows = items.map((item) => ({
+      BillNumber: item.number,
+      DueDate: item.due_date,
+      DaysOverdue: item.days_overdue,
+      AgingBucket: item.bucket,
+      PayoutAmountUsd: (item.open_cents / 100).toFixed(2),
+      FundingSourceGl: '1000',
+      PayoutStatus: 'READY_FOR_BANK_DISPATCH',
+    }));
+    const base = `trucker-carrier-batch-payout-${today}`;
+    if (format === 'csv') exportRowsToCsv(rows, base);
+    else exportRowsToExcel(rows, base, 'CarrierBatchPayout');
+  };
 
   useEffect(() => {
     void loadAll();
@@ -117,6 +155,94 @@ export function Phase2AccountingDeskPanel() {
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           {t('Refresh', 'تحديث')}
         </button>
+      </div>
+
+      {/* Wallet & Bank Sub-Ledger Cards (Operating vs 1010 Escrow Trust Cash) */}
+      <div className="theme-card rounded-2xl p-4 space-y-3 border border-amber-500/25 bg-slate-950/60">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-extrabold flex items-center gap-1.5 text-amber-400">
+              <Wallet className="w-4 h-4" />
+              {t('Wallet & Bank Sub-Ledger Accounts (1010 Escrow Trust Segregated)', 'حسابات البنوك والمحافظ الفرعية (فصل نقد الضمان المقيد 1010)')}
+            </div>
+            <p className="text-[11px] theme-muted">
+              {t(
+                'Direct transfers between 1010 Escrow Trust Cash and 1000 Operating Cash are blocked at the ledger layer.',
+                'التحويلات المباشرة بين حساب الضمان المقيد 1010 والنقد التشغيلي 1000 محظورة على مستوى الأستاذ.'
+              )}
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleExportCarrierBatchPayout('xlsx')}
+              disabled={!apAging || apAging.items.length === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 disabled:opacity-40 cursor-pointer"
+            >
+              <Download className="w-3 h-3" /> {t('Batch Payout XLSX', 'دفعة صرف XLSX')}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExportCarrierBatchPayout('csv')}
+              disabled={!apAging || apAging.items.length === 0}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-slate-950/60 px-2.5 py-1 text-[11px] font-bold theme-muted hover:text-amber-300 disabled:opacity-40 cursor-pointer"
+            >
+              <Download className="w-3 h-3" /> {t('Batch Payout CSV', 'دفعة صرف CSV')}
+            </button>
+          </div>
+        </div>
+
+        {bankAccounts.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {bankAccounts.map((ba) => (
+              <div
+                key={ba.id}
+                className={`rounded-xl p-3.5 border bg-slate-950/70 space-y-2 ${
+                  ba.is_escrow_trust ? 'border-amber-500/50' : 'border-white/10'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-extrabold text-[var(--text-primary)] truncate">{ba.account_name}</div>
+                    <div className="text-[11px] theme-muted truncate">
+                      {ba.bank_name} · <span className="font-mono">{ba.iban_masked}</span>
+                    </div>
+                  </div>
+                  {ba.is_escrow_trust ? (
+                    <span className="inline-flex items-center gap-1 shrink-0 rounded-full bg-amber-500/20 border border-amber-500/50 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                      <Lock className="w-2.5 h-2.5" /> 1010 RESTRICTED
+                    </span>
+                  ) : (
+                    <span className="shrink-0 rounded-full bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                      GL {ba.gl_account_code}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between text-xs pt-1 border-t border-white/10">
+                  <span className="theme-muted">{t('GL Book Balance', 'رصيد الأستاذ')}</span>
+                  <span className="font-mono font-extrabold text-emerald-400" dir="ltr">
+                    {formatMoney(ba.gl_balance_cents)} ({ba.currency_code})
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] theme-muted">
+                  <span>
+                    {t('Unmatched Lines', 'بنود غير مطابقة')}:{' '}
+                    <strong className={ba.unmatched_statement_lines_count > 0 ? 'text-amber-300' : 'text-emerald-400'}>
+                      {ba.unmatched_statement_lines_count}
+                    </strong>
+                  </span>
+                  <span>
+                    {t('Last Recon', 'آخر تسوية')}: <strong className="font-mono">{ba.last_reconciled_date || '—'}</strong>
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-white/15 p-3.5 text-xs theme-muted">
+            {t('No bank/wallet sub-ledger accounts registered yet. Register Operating (1000) or Escrow Trust (1010) accounts via Treasury Admin.', 'لا توجد حسابات بنكية/محافظ مسجلة بعد.')}
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

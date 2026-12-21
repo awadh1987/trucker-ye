@@ -230,6 +230,17 @@ class BankTransferRequest(BaseModel):
     idempotency_key: str | None = Field(default=None, max_length=128)
 
 
+@router.get("/bank/accounts")
+async def list_bank_accounts(
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    items = await BankReconciliationService.list_bank_accounts(session, tenant_id=scoped_tid)
+    return {"items": items, "count": len(items)}
+
+
 @router.post("/bank/accounts", status_code=status.HTTP_201_CREATED)
 async def create_bank_account(
     body: CreateBankAccountRequest,

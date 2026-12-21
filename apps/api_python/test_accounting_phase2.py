@@ -12,6 +12,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from apps.api_python.accounting_service import (
+    AccountingError,
     AccountingService,
     ControlAccountPostingError,
     JournalLineInput,
@@ -444,3 +445,108 @@ def test_alembic_migration_20261222_0003_chain() -> None:
     spec.loader.exec_module(mod)
     assert mod.revision == "20261222_0003"
     assert mod.down_revision == "20261221_0002"
+
+
+@pytest.mark.asyncio
+async def test_bank_transfer_escrow_trust_segregation_and_cross_tenant_guard() -> None:
+    """Wave 1.4: list_bank_accounts reports 1010 trust flag; post_bank_transfer blocks 1010<->1000 commingling & cross-tenant transfers."""
+    eng, sf = await _make_db()
+    try:
+        async with sf() as s:
+            t_a = Tenant(
+                slug="bank-guard-a",
+                name_en="Guard Tenant A",
+                name_ar="مؤسسة أ",
+                tenant_type=TenantType.SHIPPER_ENTERPRISE,
+            )
+            t_b = Tenant(
+                slug="bank-guard-b",
+                name_en="Guard Tenant B",
+                name_ar="مؤسسة ب",
+                tenant_type=TenantType.CARRIER_FLEET,
+            )
+            s.add_all([t_a, t_b])
+            await s.flush()
+
+            op_a1 = await BankReconciliationService.create_bank_account(
+                s,
+                tenant_id=t_a.id,
+                gl_account_code="1000",
+                bank_name="Al-Kuraimi",
+                account_name="Operating Vault A1",
+                iban_masked="YE11****0001",
+                is_escrow_trust=False,
+            )
+            op_a2 = await BankReconciliationService.create_bank_account(
+                s,
+                tenant_id=t_a.id,
+                gl_account_code="1000",
+                bank_name="CAC Bank",
+                account_name="Operating Vault A2",
+                iban_masked="YE11****0002",
+                is_escrow_trust=False,
+            )
+            trust_a = await BankReconciliationService.create_bank_account(
+                s,
+                tenant_id=t_a.id,
+                gl_account_code="1010",
+                bank_name="Escrow Custodian Bank",
+                account_name="1010 Escrow Trust A",
+                iban_masked="YE99****1010",
+                is_escrow_trust=True,
+            )
+            op_b = await BankReconciliationService.create_bank_account(
+                s,
+                tenant_id=t_b.id,
+                gl_account_code="1000",
+                bank_name="Saba Bank",
+                account_name="Operating Vault B",
+                iban_masked="YE22****0001",
+                is_escrow_trust=False,
+            )
+
+            listed_a = await BankReconciliationService.list_bank_accounts(s, tenant_id=t_a.id)
+            assert len(listed_a) == 3
+            assert any(item["is_escrow_trust"] and item["gl_account_code"] == "1010" for item in listed_a)
+
+            # 1. Block 1010 Escrow Trust <-> 1000 Operating Cash commingling
+            with pytest.raises(AccountingError, match="Escrow trust cash segregation violation"):
+                await BankReconciliationService.post_bank_transfer(
+                    s,
+                    from_bank_account_id=uuid.UUID(trust_a["id"]),
+                    to_bank_account_id=uuid.UUID(op_a1["id"]),
+                    amount_usd_cents=50_000,
+                    transfer_date=date(2026, 6, 20),
+                )
+
+            # 2. Block cross-tenant transfer
+            with pytest.raises(AccountingError, match="Cross-tenant bank transfer blocked"):
+                await BankReconciliationService.post_bank_transfer(
+                    s,
+                    from_bank_account_id=uuid.UUID(op_a1["id"]),
+                    to_bank_account_id=uuid.UUID(op_b["id"]),
+                    amount_usd_cents=25_000,
+                    transfer_date=date(2026, 6, 20),
+                )
+
+            # 3. Block self-transfer
+            with pytest.raises(AccountingError, match="must be distinct"):
+                await BankReconciliationService.post_bank_transfer(
+                    s,
+                    from_bank_account_id=uuid.UUID(op_a1["id"]),
+                    to_bank_account_id=uuid.UUID(op_a1["id"]),
+                    amount_usd_cents=10_000,
+                    transfer_date=date(2026, 6, 20),
+                )
+
+            # 4. Same-tenant Operating -> Operating succeeds
+            ok_xfer = await BankReconciliationService.post_bank_transfer(
+                s,
+                from_bank_account_id=uuid.UUID(op_a1["id"]),
+                to_bank_account_id=uuid.UUID(op_a2["id"]),
+                amount_usd_cents=15_000,
+                transfer_date=date(2026, 6, 20),
+            )
+            assert ok_xfer["amount_usd_cents"] == 15_000
+    finally:
+        await eng.dispose()
