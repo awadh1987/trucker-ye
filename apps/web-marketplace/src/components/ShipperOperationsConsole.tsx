@@ -163,6 +163,8 @@ export function ShipperOperationsConsole() {
   const pubVolumeCbm = String(pubDerivedMetrics.volume_cbm || 48);
   const [pubPartialLoad, setPubPartialLoad] = useState(false);
   const [targetRateDisplay, setTargetRateDisplay] = useState('1450');
+  const [pubTransportMode, setPubTransportMode] = useState<'ROAD' | 'SEA' | 'AIR' | 'MULTIMODAL' | 'OTHER'>('ROAD');
+  const [pubCustomTransportMode, setPubCustomTransportMode] = useState('');
   const [requiresTemp, setRequiresTemp] = useState(false);
   const [targetTempC, setTargetTempC] = useState('4');
   const [skuRows, setSkuRows] = useState<ShipmentSkuItem[]>([
@@ -493,8 +495,15 @@ export function ShipperOperationsConsole() {
           title_ar: pubTitleAr.trim() || pubTitleEn.trim(),
           origin_hub_code: originHubCode,
           destination_hub_code: destHubCode,
+          origin_port_code: originPortCode,
+          destination_port_code: destPortCode,
           origin_label: originHub ? `${originHub.name_en} (${originHub.hub_code})` : originHubCode,
           destination_label: destHub ? `${destHub.name_en} (${destHub.hub_code})` : destHubCode,
+          transport_mode:
+            pubTransportMode === 'OTHER'
+              ? pubCustomTransportMode.trim() || 'MULTIMODAL'
+              : pubTransportMode,
+          incoterms_2020: pubIncoterm,
           booking_mode: bookingMode,
           required_truck_type: equipmentType,
           urgency,
@@ -1135,8 +1144,48 @@ export function ShipperOperationsConsole() {
         {activeTab === 'PUBLISH' && (
           <form
             onSubmit={handlePublishShipment}
-            className="lightable-card rounded-2xl p-6 space-y-6"
+            className="lightable-card rounded-2xl border border-amber-500/25 bg-slate-950/90 p-6 space-y-6"
           >
+            {!isUnNgoTenant && (
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 rounded-2xl border border-amber-500/30 bg-slate-900/70 p-3">
+                <div className="rounded-xl border border-amber-400 bg-amber-500/15 p-3">
+                  <div className="text-xs font-extrabold text-amber-300 flex items-center justify-between gap-2">
+                    <span>{t('Publish Direct Shipment', 'نشر شحنة مباشرة')}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+                      {t('ACTIVE', 'نشط')}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {t('Direct spot load on Active Shipments & Open Market.', 'نشر فوري في الشحنات النشطة والسوق المفتوح.')}
+                  </p>
+                </div>
+                <Link
+                  href="/procurement-portal"
+                  className="rounded-xl border border-amber-500/20 bg-slate-950/70 hover:border-emerald-400/60 p-3 transition-colors block"
+                >
+                  <div className="text-xs font-extrabold text-emerald-300 flex items-center justify-between gap-2">
+                    <span>{t('Request Quotes (RFQ)', 'طلب عرض سعر')}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-emerald-400" />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {t('Internal PR approval, RFQ comparison & PO award.', 'اعتماد طلب شراء، مقارنة عروض أسعار وإصدار PO.')}
+                  </p>
+                </Link>
+                <Link
+                  href="/tenders-portal"
+                  className="rounded-xl border border-amber-500/20 bg-slate-950/70 hover:border-sky-400/60 p-3 transition-colors block"
+                >
+                  <div className="text-xs font-extrabold text-sky-300 flex items-center justify-between gap-2">
+                    <span>{t('Tender / LTA', 'مناقصة / عقد طويل الأجل')}</span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-sky-400" />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {t('Formal multi-lot sealed bids & long-term carrier contracts.', 'مناقصات رسمية بمظاريف مختومة وعقود طويلة الأجل.')}
+                  </p>
+                </Link>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-bold flex items-center gap-2">
@@ -1144,18 +1193,48 @@ export function ShipperOperationsConsole() {
                   <span>
                     {isUnNgoTenant
                       ? t('Publish Humanitarian Corridor Shipment', 'نشر شحنة إغاثية على الممر')
-                      : t('Publish Commercial Corridor Shipment', 'نشر شحنة تجارية على الممر')}
+                      : t('Publish Direct Commercial Shipment', 'نشر شحنة تجارية مباشرة على الممر')}
                   </span>
                 </h2>
                 <p className="text-xs theme-muted mt-0.5">
                   {t(
-                    'Origin & destination hub geofences (0.5 mi) and integer USD-cent contract ledger are created automatically.',
-                    'يتم إنشاء السياج الجغرافي للمصدر والوجهة (0.5 ميل) وحساب العقد بالسنت الصحيح تلقائياً.'
+                    'Origin & destination hub geofences (0.5 mi) and integer USD-cent contract ledger (GL 1010 Escrow Trust) are created automatically.',
+                    'يتم إنشاء السياج الجغرافي للمصدر والوجهة (0.5 ميل) وحساب ضمان العقد (GL 1010) بالسنت الصحيح تلقائياً.'
                   )}
                 </p>
               </div>
-              <div className="font-mono text-xs text-amber-500 font-bold tabular-nums">
-                ~{estimatedDistanceKm} km {t('corridor', 'مسافة الممر')}
+              <div className="flex items-center gap-2">
+                <span className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-950/50 text-emerald-300 font-mono text-[10px] font-bold">
+                  {isUnNgoTenant
+                    ? t('0% HUMANITARIAN FEE · GL 1010', 'عمولة 0% إغاثية · GL 1010')
+                    : t('GL 1010 ESCROW SEGREGATED', 'ضمان GL 1010 معزول')}
+                </span>
+                <div className="font-mono text-xs text-amber-500 font-bold tabular-nums">
+                  ~{estimatedDistanceKm} km {t('corridor', 'مسافة الممر')}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+              <div className="min-w-0">
+                <ObsidianSelect
+                  locale={locale}
+                  label={t('Transport Mode (Sea / Air / Land / Multimodal)', 'وسيلة النقل (بري / بحري / جوي / متعدد الوسائط)')}
+                  value={pubTransportMode}
+                  onChange={(val) =>
+                    setPubTransportMode(val as 'ROAD' | 'SEA' | 'AIR' | 'MULTIMODAL' | 'OTHER')
+                  }
+                  allowOther
+                  customValue={pubCustomTransportMode}
+                  onCustomValueChange={setPubCustomTransportMode}
+                  customPlaceholder={t('Specify custom transport mode...', 'أدخل وسيلة نقل مخصصة...')}
+                  options={[
+                    { value: 'ROAD', label: t('Land Overland Fleet (Trucks · CMR)', 'بري / شاحنات (CMR)') },
+                    { value: 'SEA', label: t('Sea Freight / Containers (B/L · FEU)', 'بحري / حاويات وتأجير (B/L · FEU)') },
+                    { value: 'AIR', label: t('Air Cargo / Charter (e-AWB · ULD)', 'جوي / شحن وULD (e-AWB)') },
+                    { value: 'MULTIMODAL', label: t('Multimodal Door-to-Door', 'متعدد الوسائط') },
+                  ]}
+                />
               </div>
             </div>
 

@@ -24,6 +24,12 @@ interface EquipmentSelectProps {
   compact?: boolean;
   favoriteCodes?: string[];
   onToggleFavorite?: (code: TruckType) => void;
+  /** Enables universal OTHER / أخرى custom equipment entry with inline obsidian/amber text input */
+  allowOther?: boolean;
+  customEquipmentLabel?: string;
+  onCustomEquipmentLabelChange?: (label: string) => void;
+  otherLabelEn?: string;
+  otherLabelAr?: string;
   id?: string;
 }
 
@@ -42,6 +48,11 @@ export function EquipmentSelect({
   compact = false,
   favoriteCodes = [],
   onToggleFavorite,
+  allowOther = false,
+  customEquipmentLabel = '',
+  onCustomEquipmentLabelChange,
+  otherLabelEn = 'Other (Custom Truck / Trailer Type)',
+  otherLabelAr = 'أخرى (تخصيص نوع الشاحنة / المقطورة)',
   id,
 }: EquipmentSelectProps) {
   const isAr = locale === 'ar';
@@ -186,7 +197,17 @@ export function EquipmentSelect({
           ) : (
             <Truck className="h-3.5 w-3.5 shrink-0 text-amber-500" />
           )}
-          {selectedSpec ? (
+          {value === 'OTHER' && allowOther ? (
+            <span className="flex min-w-0 flex-col">
+              <span className="truncate font-semibold text-amber-300">
+                {customEquipmentLabel.trim()
+                  ? `${isAr ? 'أخرى:' : 'Other:'} ${customEquipmentLabel.trim()}`
+                  : isAr
+                    ? otherLabelAr
+                    : otherLabelEn}
+              </span>
+            </span>
+          ) : selectedSpec ? (
             <span className="flex min-w-0 flex-col">
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {isAr ? selectedSpec.nameAr : selectedSpec.nameEn}
@@ -403,8 +424,40 @@ export function EquipmentSelect({
                 </div>
               ))
             )}
+
+            {allowOther && (
+              <div className="mt-1.5 border-t border-amber-500/20 pt-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange('OTHER', undefined);
+                    setOpen(false);
+                    setQuery('');
+                  }}
+                  data-selected={value === 'OTHER' ? 'true' : 'false'}
+                  className="glass-popover-item flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-start text-xs font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+                >
+                  <span>{isAr ? otherLabelAr : otherLabelEn}</span>
+                  {value === 'OTHER' && <Check className="h-3.5 w-3.5 text-amber-400" />}
+                </button>
+              </div>
+            )}
           </div>
         </div>
+      )}
+
+      {allowOther && value === 'OTHER' && onCustomEquipmentLabelChange && (
+        <input
+          type="text"
+          value={customEquipmentLabel}
+          onChange={(e) => onCustomEquipmentLabelChange(e.target.value)}
+          placeholder={
+            isAr
+              ? 'أدخل نوع الشاحنة أو المقطورة المخصصة (مثل: كرين هيدروليك 50 طن)...'
+              : 'Specify custom truck / trailer type (e.g. 50T Hydraulic Crane)...'
+          }
+          className="mt-2 w-full rounded-xl border border-amber-500/40 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+        />
       )}
     </div>
   );

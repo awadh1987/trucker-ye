@@ -20,8 +20,10 @@ import {
   evaluateProofBundle,
   findHubByCode,
   getDefaultStandby24hRate,
+  getTenantCapabilityProfile,
   getYemenGovernoratesSummary,
   getKybDocumentChecklist,
+  isModalityAllowedForTenant,
   isReservedSlug,
   isReservedSubdomain,
   isValidDnsLabel,
@@ -248,10 +250,47 @@ function getRequestHostname(req: NextRequest): string {
     .replace(/:\d+$/, '');
 }
 
-function getSessionCookieDomain(req: NextRequest): string | null {
+function getSessionCookieDomain(_req: NextRequest): string | null {
+  // Strict per-tenant host-only session cookies: NEVER set wildcard Domain=.trucker-ye.online
+  // so cookies issued on unicef.trucker-ye.online can never be sent by browsers to ycg.trucker-ye.online.
+  return null;
+}
+
+function resolveRequestHostTenantSlug(req: NextRequest): string {
   const host = getRequestHostname(req);
-  if (host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online')) {
-    return '.trucker-ye.online';
+  if (host.endsWith('.trucker-ye.online')) {
+    const sub = host.slice(0, -'.trucker-ye.online'.length);
+    if (sub && sub !== 'www' && !sub.includes('.') && !isReservedSubdomain(sub)) {
+      return normalizeSlug(sub);
+    }
+  }
+  const subHeader = (req.headers.get('x-trucker-tenant-subdomain') || '').trim();
+  if (subHeader && !isReservedSubdomain(subHeader)) {
+    return normalizeSlug(subHeader);
+  }
+  return '';
+}
+
+function assertSessionMatchesRequestTenant(
+  req: NextRequest,
+  user: StoredUser
+): NextResponse | null {
+  const role = (user.role || '').toUpperCase();
+  if (role === 'SUPER_ADMIN' || role === 'PLATFORM_OPS') {
+    return null;
+  }
+  const hostSlug = resolveRequestHostTenantSlug(req);
+  const headerSlug = normalizeSlug((req.headers.get('x-tenant-slug') || '').trim());
+  const targetSlug = hostSlug || headerSlug;
+  const userSlug = normalizeSlug(user.tenant_slug || '');
+  if (targetSlug && (!userSlug || userSlug !== targetSlug)) {
+    return NextResponse.json(
+      {
+        code: 'CROSS_TENANT_SESSION_MISMATCH',
+        detail: `Forbidden: Session for "${userSlug || 'unknown'}" cannot be used on organization "${targetSlug}".`,
+      },
+      { status: 403 }
+    );
   }
   return null;
 }
@@ -272,9 +311,7 @@ function resolvePostAuthRedirect(req: NextRequest, user: StoredUser): string {
   if (host === `${slug}.trucker-ye.online`) {
     return '/portal';
   }
-  if (host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online')) {
-    return `https://${slug}.trucker-ye.online/portal`;
-  }
+  // Keep same-origin relative redirect so strict host-only session cookies remain valid
   return `/${slug}/portal`;
 }
 
@@ -298,21 +335,20 @@ function attachSessionCookie(req: NextRequest, res: NextResponse, token: string)
 }
 
 function clearSessionCookie(req: NextRequest, res: NextResponse): NextResponse {
-  const parts = [
-    `${SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'SameSite=Lax',
-    'Max-Age=0',
-  ];
-  const cookieDomain = getSessionCookieDomain(req);
-  if (cookieDomain) {
-    parts.push(`Domain=${cookieDomain}`);
+  const securePart = isHttpsRequest(req) ? '; Secure' : '';
+  // Clear host-only cookie
+  res.headers.append(
+    'Set-Cookie',
+    `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${securePart}`
+  );
+  // Also purge any legacy wildcard .trucker-ye.online cookie
+  const host = getRequestHostname(req);
+  if (host === 'trucker-ye.online' || host.endsWith('.trucker-ye.online')) {
+    res.headers.append(
+      'Set-Cookie',
+      `${SESSION_COOKIE_NAME}=; Path=/; Domain=.trucker-ye.online; HttpOnly; SameSite=Lax; Max-Age=0${securePart}`
+    );
   }
-  if (isHttpsRequest(req)) {
-    parts.push('Secure');
-  }
-  res.headers.append('Set-Cookie', parts.join('; '));
   return res;
 }
 
@@ -331,9 +367,8 @@ function verifySameOriginOrHeader(req: NextRequest): boolean {
     if (parsedOrigin.host === host) return true;
     const origHost = parsedOrigin.hostname.toLowerCase();
     const reqHost = host.split(',')[0].trim().toLowerCase().replace(/:\d+$/, '');
-    const isTruckerOrig = origHost === 'trucker-ye.online' || origHost.endsWith('.trucker-ye.online');
-    const isTruckerReq = reqHost === 'trucker-ye.online' || reqHost.endsWith('.trucker-ye.online');
-    return isTruckerOrig && isTruckerReq;
+    // Strict per-tenant origin isolation: never treat sibling subdomains (unicef vs ycg) as same-origin
+    return origHost === reqHost;
   } catch {
     return false;
   }
@@ -545,7 +580,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  // Authenticated session introspection
+  // Authenticated session introspection (strictly bound to Host / tenant_slug)
   if (route === 'auth/me') {
     const user = getAuthenticatedUser(req);
     if (!user) {
@@ -554,10 +589,18 @@ export async function GET(req: NextRequest, context: RouteContext) {
       }
       return NextResponse.json({ authenticated: false, detail: 'Not authenticated.' }, { status: 401 });
     }
+    const mismatch = assertSessionMatchesRequestTenant(req, user);
+    if (mismatch) return mismatch;
     return NextResponse.json({
       authenticated: true,
       user: sanitizeUser(user),
-      redirect_path: resolveRedirectPathForRole(user.active_role),
+      session_scope: {
+        tenant_id: user.tenant_id,
+        tenant_slug: user.tenant_slug,
+        tenant_type: user.tenant_type,
+        role: user.role,
+      },
+      redirect_path: resolvePostAuthRedirect(req, user),
     });
   }
 
@@ -1216,6 +1259,7 @@ export async function GET(req: NextRequest, context: RouteContext) {
           (sh) =>
             !sh.archived &&
             (sh.status === 'OPEN_FOR_BIDS' ||
+              sh.status === 'PUBLISHED' ||
               (sh.assignedCarrierSlug || '').toLowerCase() === mySlug)
         );
       } else {
@@ -2466,6 +2510,34 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!resolved.tenant) {
       return NextResponse.json({ detail: 'Organization not found.' }, { status: 404 });
     }
+    const tenantCap = getTenantCapabilityProfile(resolved.tenant.tenant_type);
+    const rawRequestScope = String(body.request_scope || '').trim().toUpperCase();
+    if (
+      ['TRUCK_RENTAL', 'FLEET_BOOKING', 'DRIVER_DISPATCH'].includes(rawRequestScope) &&
+      !tenantCap.showsFleetWidgets
+    ) {
+      return NextResponse.json(
+        {
+          code: 'CLIENT_REQUEST_SCOPE_FORBIDDEN',
+          detail: `Forbidden: Fleet/truck request scope '${rawRequestScope}' is not permitted for tenant type '${tenantCap.canonicalType}'.`,
+        },
+        { status: 403 }
+      );
+    }
+    const rawMode = String(body.transport_mode || '').trim().toUpperCase();
+    if (
+      (rawMode === 'ROAD' || rawMode === 'SEA' || rawMode === 'AIR' || rawMode === 'RAIL') &&
+      !isModalityAllowedForTenant(rawMode, resolved.tenant.tenant_type)
+    ) {
+      return NextResponse.json(
+        {
+          code: 'CLIENT_REQUEST_MODALITY_FORBIDDEN',
+          detail: `Forbidden: Transport mode '${rawMode}' is not supported by tenant type '${tenantCap.canonicalType}'.`,
+        },
+        { status: 403 }
+      );
+    }
+
     const clientName = String(body.client_name || '').trim();
     const clientPhone = String(body.client_phone || '').trim();
     const origin = String(body.origin || '').trim();
@@ -2479,9 +2551,25 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
     const slugPrefix = resolved.tenant.slug.replace(/[^a-z0-9]/gi, '').slice(0, 4).toUpperCase() || 'TRK';
     const refCode = `REQ-${slugPrefix}-${crypto.randomUUID().slice(0, 6).toUpperCase()}`;
+    const rawSlots = Array.isArray(body.quantity_slots) ? body.quantity_slots : [];
+    const slotSummary = rawSlots
+      .map((s: Record<string, unknown>) => {
+        const qty = Number(s?.quantity || 0);
+        const unit =
+          String(s?.unit_code || '').toUpperCase() === 'OTHER' && String(s?.custom_unit_label || '').trim()
+            ? String(s.custom_unit_label).trim()
+            : String(s?.unit_code || '').trim();
+        return qty > 0 && unit ? `${qty} ${unit}` : '';
+      })
+      .filter(Boolean)
+      .join(' + ');
     const weightTons = String(body.weight_tons || '10').trim();
+    const volumeSummary = slotSummary || `${weightTons} MT`;
+    const originCode = String(body.origin_port_code || '').trim().toUpperCase();
+    const destCode = String(body.destination_port_code || '').trim().toUpperCase();
     const notes = [
-      `Route: ${origin} -> ${destination}`,
+      rawMode ? `Mode: ${rawMode}` : '',
+      `Route: ${origin}${originCode ? ` (${originCode})` : ''} -> ${destination}${destCode ? ` (${destCode})` : ''}`,
       cargoDescription ? `Cargo: ${cargoDescription}` : '',
       body.notes ? `Notes: ${String(body.notes).trim()}` : '',
     ]
@@ -2492,9 +2580,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       reference_code: refCode,
       client_company: String(body.client_company || clientName).trim(),
       client_name: clientName,
-      client_email: String(body.client_email || '').trim() || `client@${resolved.tenant.slug}.trucker-ye.online`,
+      client_email: String(body.client_email || '').trim() || `partner@${resolved.tenant.slug}.trucker-ye.online`,
       client_phone: clientPhone,
-      volume: `${weightTons} MT`,
+      volume: volumeSummary,
       notes,
     });
     return NextResponse.json(
@@ -2503,6 +2591,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
         persisted_isolated: saved,
         reference_code: refCode,
         tenant_slug: resolved.tenant.slug,
+        tenant_type: tenantCap.canonicalType,
+        transport_mode: rawMode || 'MULTIMODAL',
+        volume: volumeSummary,
         status: 'NEW',
       },
       { status: 201 }
@@ -2532,6 +2623,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
       authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
     if (!isAllowed) {
       return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const publishAccess = resolveWorkspaceActionCapabilities(
+      resolved.tenant.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!publishAccess.canMutateFleet && authUser.role !== 'SUPER_ADMIN' && authUser.role !== 'PLATFORM_OPS') {
+      return NextResponse.json(
+        {
+          code: 'FLEET_PUBLISH_FORBIDDEN',
+          detail: `Forbidden: Tenant type '${publishAccess.canonicalType}' or role '${authUser.role}' cannot publish fleet units.`,
+        },
+        { status: 403 }
+      );
     }
     const plate = String(body.plate || body.plate_number || '').trim().toUpperCase();
     const truckId = String(body.truck_id || '').trim();
@@ -2889,6 +2994,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (!isAllowed) {
       return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
     }
+    const reqActionAccess = resolveWorkspaceActionCapabilities(
+      resolved.tenant.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!reqActionAccess.canSubmitOperationsForms) {
+      return NextResponse.json(
+        {
+          code: 'CLIENT_REQUEST_ACTION_ROLE_FORBIDDEN',
+          detail: `Forbidden: Read-only role '${authUser.role}' cannot update client requests.`,
+        },
+        { status: 403 }
+      );
+    }
     const refCode = String(body.reference_code || '').trim().toUpperCase();
     const statusNext = String(body.status || 'QUOTED').trim().toUpperCase();
     if (!refCode) {
@@ -2925,6 +3044,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
       authUser.tenant_slug.toLowerCase() === resolved.tenant.slug.toLowerCase();
     if (!isAllowed) {
       return NextResponse.json({ detail: 'Cross-tenant modification forbidden.' }, { status: 403 });
+    }
+    const reqActionAccess = resolveWorkspaceActionCapabilities(
+      resolved.tenant.tenant_type,
+      authUser.role,
+      authUser.active_role
+    );
+    if (!reqActionAccess.canSubmitOperationsForms) {
+      return NextResponse.json(
+        {
+          code: 'CLIENT_REQUEST_ACTION_ROLE_FORBIDDEN',
+          detail: `Forbidden: Read-only role '${authUser.role}' cannot update client requests.`,
+        },
+        { status: 403 }
+      );
     }
     const refCode = String(body.reference_code || '').trim().toUpperCase();
     if (!refCode) {
@@ -3608,14 +3741,25 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     await syncMockStoreFromPostgresAsync(store, true);
+    const hostTenantSlug = resolveRequestHostTenantSlug(req);
+    const bodyTenantSlug = tenantSlug ? normalizeSlug(tenantSlug) : '';
+    if (hostTenantSlug && bodyTenantSlug && hostTenantSlug !== bodyTenantSlug) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_LOGIN_MISMATCH',
+          detail: `Forbidden: Login host "${hostTenantSlug}" does not match requested tenant "${bodyTenantSlug}".`,
+        },
+        { status: 403 }
+      );
+    }
     const resolvedHostTenant = await resolveTenantContextAsync({
       host: req.headers.get('x-forwarded-host') || req.headers.get('host'),
       customDomainHeader: req.headers.get('x-trucker-custom-domain'),
       subdomainHeader: req.headers.get('x-trucker-tenant-subdomain'),
-      explicitSlug: tenantSlug || req.headers.get('x-tenant-slug'),
+      explicitSlug: hostTenantSlug || bodyTenantSlug || req.headers.get('x-tenant-slug'),
     });
     const scopedTenantSlug =
-      resolvedHostTenant.tenant?.slug || (tenantSlug ? normalizeSlug(tenantSlug) : '');
+      hostTenantSlug || resolvedHostTenant.tenant?.slug || bodyTenantSlug;
 
     const user = findUserByIdentifier(identifier);
     const clientIp = extractClientIp(req);
@@ -3682,11 +3826,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
     if (
       scopedTenantSlug &&
       normalizeSlug(user.tenant_slug) !== normalizeSlug(scopedTenantSlug) &&
-      user.active_role !== 'ADMIN' &&
-      user.role !== 'SUPER_ADMIN'
+      user.role !== 'SUPER_ADMIN' &&
+      user.role !== 'PLATFORM_OPS'
     ) {
       return NextResponse.json(
-        { detail: `This account is not linked to organization "${scopedTenantSlug}".` },
+        {
+          code: 'CROSS_TENANT_LOGIN_MISMATCH',
+          detail: `This account is not linked to organization "${scopedTenantSlug}".`,
+        },
         { status: 403 }
       );
     }
@@ -3746,18 +3893,26 @@ export async function POST(req: NextRequest, context: RouteContext) {
     return attachSessionCookie(req, res, token);
   }
 
-  // Session Activity Refresh (extends active session from 30-min watchdog "Continue Session")
-  if (route === 'auth/session/refresh') {
+  // Session Activity Refresh (supports both /auth/refresh and /auth/session/refresh with strict Host/tenant match)
+  if (route === 'auth/session/refresh' || route === 'auth/refresh') {
     const user = getAuthenticatedUser(req);
     if (!user) {
       return NextResponse.json({ detail: 'Session expired or not authenticated.' }, { status: 401 });
     }
+    const mismatch = assertSessionMatchesRequestTenant(req, user);
+    if (mismatch) return mismatch;
     const freshToken = createSignedSessionToken(user);
     const res = NextResponse.json({
       refreshed: true,
       access_token: freshToken,
       refreshedAt: new Date().toISOString(),
       user: sanitizeUser(user),
+      session_scope: {
+        tenant_id: user.tenant_id,
+        tenant_slug: user.tenant_slug,
+        tenant_type: user.tenant_type,
+        role: user.role,
+      },
     });
     return attachSessionCookie(req, res, freshToken);
   }
@@ -3770,12 +3925,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
     return clearSessionCookie(req, res);
   }
 
-  // Dual-Role / HYBRID Active Role Switcher (without re-login)
+  // Dual-Role / HYBRID Active Role Switcher (without re-login, strictly tenant-scoped)
   if (route === 'auth/switch-role') {
     const user = getAuthenticatedUser(req);
     if (!user) {
       return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
     }
+    const mismatch = assertSessionMatchesRequestTenant(req, user);
+    if (mismatch) return mismatch;
     const targetRole = String(body.active_role || '').toUpperCase() as ActivePortalRole;
     if (!user.available_roles.includes(targetRole)) {
       return NextResponse.json(
@@ -4651,13 +4808,23 @@ export async function POST(req: NextRequest, context: RouteContext) {
     const phone = String(body.phone_e164 || '').trim();
     const dailyUsd = Number(body.daily_rental_rate_usd || 450);
     const perKmUsd = Number(body.per_km_rate_usd || 2.1);
-    const pricingProfile = normalizeTruckPricingProfile(
-      (body.pricing_profile as Record<string, unknown> | undefined) || undefined,
-      {
-        dailyRateCents: Math.round(dailyUsd * 100),
-        perKmRateCents: Math.round(perKmUsd * 100),
-      }
-    );
+    const rawPricingProfile =
+      body.pricing_profile && typeof body.pricing_profile === 'object'
+        ? { ...(body.pricing_profile as Record<string, unknown>) }
+        : {};
+    if (typeof body.pricing_model === 'string' && body.pricing_model.trim()) {
+      rawPricingProfile.pricing_model = body.pricing_model.trim().toUpperCase();
+    }
+    if (typeof body.custom_pricing_label === 'string' && body.custom_pricing_label.trim()) {
+      rawPricingProfile.custom_pricing_label = body.custom_pricing_label.trim().slice(0, 120);
+    }
+    if (typeof body.custom_rate_unit === 'string' && body.custom_rate_unit.trim()) {
+      rawPricingProfile.custom_rate_unit = body.custom_rate_unit.trim().slice(0, 60);
+    }
+    const pricingProfile = normalizeTruckPricingProfile(rawPricingProfile, {
+      dailyRateCents: Math.round(dailyUsd * 100),
+      perKmRateCents: Math.round(perKmUsd * 100),
+    });
     const effectiveDailyCents = pricingProfile.daily_charter_rate
       ? Math.round(pricingProfile.daily_charter_rate * 100)
       : Math.round(dailyUsd * 100);
@@ -4728,6 +4895,12 @@ export async function POST(req: NextRequest, context: RouteContext) {
         typeof rawRich.vin_or_chassis === 'string' && rawRich.vin_or_chassis.trim()
           ? rawRich.vin_or_chassis.trim().toUpperCase().slice(0, 64)
           : undefined,
+      custom_equipment_label:
+        typeof rawRich.custom_equipment_label === 'string' && rawRich.custom_equipment_label.trim()
+          ? rawRich.custom_equipment_label.trim().slice(0, 120)
+          : typeof body.custom_equipment_label === 'string' && body.custom_equipment_label.trim()
+            ? body.custom_equipment_label.trim().slice(0, 120)
+            : undefined,
       dimensions_m:
         typeof rawRich.dimensions_m === 'string' && rawRich.dimensions_m.trim()
           ? rawRich.dimensions_m.trim().slice(0, 64)
@@ -5767,7 +5940,7 @@ export async function POST(req: NextRequest, context: RouteContext) {
     });
   }
 
-  // PHASE 4: Publish Shipment with Hub Geofences, SKU/UoM, Booking Mode & Integer Cents
+  // PHASE 4 + PHASE 12: Publish Direct Shipment with Tenant Scope, Capability Matrix, Global Ports, Incoterms 2020 & Integer Cents
   if (route === 'shipments/publish') {
     const authUser = getAuthenticatedUser(req);
     if (!authUser) {
@@ -5780,7 +5953,46 @@ export async function POST(req: NextRequest, context: RouteContext) {
     );
     if (!shipAccess.canSubmitOperationsForms) {
       return NextResponse.json(
-        { detail: 'Forbidden: Read-only VIEWER role cannot publish shipments.' },
+        {
+          code: 'SHIPMENT_PUBLISH_ROLE_FORBIDDEN',
+          detail: 'Forbidden: Read-only VIEWER role cannot publish shipments.',
+        },
+        { status: 403 }
+      );
+    }
+    const shipCapability = getTenantCapabilityProfile(authUser.tenant_type, authUser.role);
+    const allowedShipmentPublisherTypes = new Set([
+      'SHIPPER_COMMERCIAL',
+      'UN_NGO_HUMANITARIAN',
+      'FREIGHT_FORWARDER_3PL',
+      'WAREHOUSE_OPERATOR',
+      'PLATFORM_SUPER_ADMIN',
+    ]);
+    if (!allowedShipmentPublisherTypes.has(shipCapability.canonicalType)) {
+      return NextResponse.json(
+        {
+          code: 'SHIPMENT_PUBLISH_TENANT_FORBIDDEN',
+          detail: `Forbidden: Tenant type ${shipCapability.canonicalType} cannot publish shipper loads.`,
+        },
+        { status: 403 }
+      );
+    }
+    const isSuperAdmin =
+      authUser.role === 'SUPER_ADMIN' ||
+      authUser.role === 'PLATFORM_OPS' ||
+      shipCapability.canonicalType === 'PLATFORM_SUPER_ADMIN';
+    const requestedTenantSlug = String(
+      body.tenant_slug || req.headers.get('x-tenant-slug') || ''
+    )
+      .trim()
+      .toLowerCase();
+    const myTenantSlug = String(authUser.tenant_slug || '').trim().toLowerCase();
+    if (!isSuperAdmin && requestedTenantSlug && myTenantSlug && requestedTenantSlug !== myTenantSlug) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_SHIPMENT_FORBIDDEN',
+          detail: 'Forbidden: Cross-tenant shipment publishing is blocked by enforce_tenant_scope.',
+        },
         { status: 403 }
       );
     }
@@ -5791,13 +6003,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
       return NextResponse.json({ detail: 'Cargo description is required.' }, { status: 400 });
     }
 
-    const originCode = String(body.origin_hub_code || 'YE-HOD').toUpperCase();
-    const destCode = String(body.destination_hub_code || 'YE-SAH').toUpperCase();
+    const originCode = String(body.origin_port_code || body.origin_hub_code || 'YE-HOD').toUpperCase();
+    const destCode = String(body.destination_port_code || body.destination_hub_code || 'YE-SAH').toUpperCase();
     const originHub = REGIONAL_HUBS.find((h) => h.hub_code === originCode) || REGIONAL_HUBS[2];
     const destHub = REGIONAL_HUBS.find((h) => h.hub_code === destCode) || REGIONAL_HUBS[0];
 
     const originEn = String(body.origin_label || originHub.name_en).split('|')[0].trim();
     const destEn = String(body.destination_label || destHub.name_en).split('|')[0].trim();
+    const originAr = String(body.origin_label || originHub.name_ar).split('|')[0].trim();
+    const destAr = String(body.destination_label || destHub.name_ar).split('|')[0].trim();
+    const transportMode = String(body.transport_mode || 'ROAD').trim().toUpperCase().slice(0, 48);
+    const incoterms2020 = String(body.incoterms_2020 || '').trim().toUpperCase().slice(0, 24) || undefined;
     const distKm = Math.max(
       70,
       Math.round(haversineKm(originHub.latitude, originHub.longitude, destHub.latitude, destHub.longitude) * 1.26)
@@ -5937,14 +6153,19 @@ export async function POST(req: NextRequest, context: RouteContext) {
       titleEn,
       titleAr,
       route: `${originEn} -> ${destEn}`,
-      routeAr: `${originHub.name_ar} ← ${destHub.name_ar}`,
-      originHubCode: originHub.hub_code,
-      destinationHubCode: destHub.hub_code,
+      routeAr: `${originAr} ← ${destAr}`,
+      originHubCode: originCode,
+      destinationHubCode: destCode,
       cargoWeightKg,
       weightMt,
       volumeCbm,
       palletCount,
-      pricingProfile: shipmentPricingProfile,
+      pricingProfile: {
+        ...shipmentPricingProfile,
+        ...(transportMode ? { transport_mode: transportMode } : {}),
+        ...(incoterms2020 ? { incoterms_2020: incoterms2020 } : {}),
+        ...(normalizedQtySlots.length > 0 ? { quantity_slots: normalizedQtySlots } : {}),
+      } as typeof shipmentPricingProfile,
       humanitarian: shipmentPricingProfile.humanitarian,
       requiredTruckType: String(body.required_truck_type || 'FLATBED_12M'),
       commodityCategory: String(body.commodity_category || 'GENERAL_CARGO'),
@@ -5987,9 +6208,9 @@ export async function POST(req: NextRequest, context: RouteContext) {
       origin_hub_code: created.originHubCode,
       destination_hub_code: created.destinationHubCode,
       origin_address_en: originEn,
-      origin_address_ar: originHub.name_ar,
+      origin_address_ar: originAr,
       destination_address_en: destEn,
-      destination_address_ar: destHub.name_ar,
+      destination_address_ar: destAr,
       title_en: created.titleEn,
       title_ar: created.titleAr,
       commodity_category: created.commodityCategory,

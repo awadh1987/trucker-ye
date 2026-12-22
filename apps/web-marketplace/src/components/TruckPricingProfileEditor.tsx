@@ -6,12 +6,15 @@ import {
   CURRENCY_CODES,
   DEFAULT_STANDBY_GRACE_HOURS,
   TRUCK_PRICING_MODE_LABELS,
+  TRUCK_REGISTRATION_PRICING_MODELS,
   getDefaultStandby24hRate,
   type CorridorTariffRule,
   type CurrencyCode,
   type TruckPricingMode,
   type TruckPricingProfile,
+  type TruckRegistrationPricingModel,
 } from '@trucker-os/shared-contracts';
+import { ObsidianSelect } from './ObsidianSelect';
 
 interface TruckPricingProfileEditorProps {
   value: TruckPricingProfile;
@@ -143,13 +146,20 @@ export function TruckPricingProfileEditor({
           <label className="text-[11px] font-semibold block">
             {t('Primary Pricing Model *', 'نموذج التسعير الأساسي *')}
           </label>
-          <select
-            value={value.pricing_mode}
-            onChange={(e) => {
-              const mode = e.target.value as TruckPricingMode;
+          <ObsidianSelect
+            value={value.pricing_model || value.pricing_mode}
+            onChange={(rawVal) => {
+              const regSpec = TRUCK_REGISTRATION_PRICING_MODELS.find((m) => m.code === rawVal);
+              const mode: TruckPricingMode = regSpec
+                ? regSpec.canonicalMode
+                : (rawVal as TruckPricingMode);
+              const pricingModel: TruckRegistrationPricingModel | undefined = regSpec
+                ? regSpec.code
+                : undefined;
               onChange({
                 ...value,
                 pricing_mode: mode,
+                pricing_model: pricingModel,
                 rate_per_load: mode === 'PER_LOAD' ? value.rate_per_load || 950 : value.rate_per_load,
                 rate_per_mt: mode === 'PER_MT' ? value.rate_per_mt || 28 : value.rate_per_mt,
                 rate_per_cbm: mode === 'PER_CBM' ? value.rate_per_cbm || 19 : value.rate_per_cbm,
@@ -157,34 +167,31 @@ export function TruckPricingProfileEditor({
                 rate_per_kg: mode === 'PER_KG' ? value.rate_per_kg || 0.032 : value.rate_per_kg,
                 rate_per_km: mode === 'PER_KM' ? value.rate_per_km || 1.85 : value.rate_per_km,
                 daily_charter_rate:
-                  mode === 'DAILY_CHARTER' ? value.daily_charter_rate || 480 : value.daily_charter_rate,
+                  mode === 'DAILY_CHARTER' ? value.daily_charter_rate || 450 : value.daily_charter_rate,
+                hourly_standby_rate:
+                  pricingModel === 'HOURLY_STANDBY' ? value.hourly_standby_rate || 35 : value.hourly_standby_rate,
+                charter_lump_sum_rate:
+                  pricingModel === 'CHARTER_LUMP_SUM' ? value.charter_lump_sum_rate || 950 : value.charter_lump_sum_rate,
               });
             }}
-            className="theme-input w-full rounded-xl px-3 py-2 font-semibold"
-          >
-            {(Object.keys(TRUCK_PRICING_MODE_LABELS) as TruckPricingMode[]).map((m) => (
-              <option key={m} value={m}>
-                {t(TRUCK_PRICING_MODE_LABELS[m].en, TRUCK_PRICING_MODE_LABELS[m].ar)}
-              </option>
-            ))}
-          </select>
+            locale={t('en', 'ar') === 'ar' ? 'ar' : 'en'}
+            options={TRUCK_REGISTRATION_PRICING_MODELS.map((m) => ({
+              value: m.code,
+              label: t(m.labelEn, m.labelAr),
+            }))}
+          />
         </div>
 
         <div className="space-y-1">
           <label className="text-[11px] font-semibold block">
             {t('Base Rate Currency', 'عملة التسعيرة')}
           </label>
-          <select
+          <ObsidianSelect
             value={value.currency}
-            onChange={(e) => updateField('currency', e.target.value as CurrencyCode)}
-            className="theme-input w-full rounded-xl px-3 py-2 font-mono"
-          >
-            {CURRENCY_CODES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+            onChange={(val) => updateField('currency', val as CurrencyCode)}
+            locale={t('en', 'ar') === 'ar' ? 'ar' : 'en'}
+            options={CURRENCY_CODES.map((c) => ({ value: c, label: c }))}
+          />
         </div>
 
         <div className="space-y-1">
@@ -203,6 +210,49 @@ export function TruckPricingProfileEditor({
           />
         </div>
       </div>
+
+      {/* Custom Pricing Basis & Rate Unit when OTHER is selected */}
+      {value.pricing_model === 'OTHER' && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 rounded-xl border border-amber-500/30 bg-slate-950/90 p-3">
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold text-amber-300 block">
+              {t('Custom Pricing Basis *', 'أساس التسعير المخصص *')}
+            </label>
+            <input
+              value={value.custom_pricing_label ?? ''}
+              onChange={(e) => updateField('custom_pricing_label', e.target.value)}
+              placeholder={t('e.g. Per Container / Project Lot', 'مثال: لكل حاوية / مشروع')}
+              className="w-full rounded-xl border border-amber-500/35 bg-slate-900 px-3 py-2 text-xs text-slate-100"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold text-amber-300 block">
+              {t('Custom Rate Unit *', 'وحدة التسعير المخصصة *')}
+            </label>
+            <input
+              value={value.custom_rate_unit ?? ''}
+              onChange={(e) => updateField('custom_rate_unit', e.target.value)}
+              placeholder={t('e.g. USD / Lot', 'مثال: دولار / شحنة')}
+              className="w-full rounded-xl border border-amber-500/35 bg-slate-900 px-3 py-2 text-xs text-slate-100"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="text-[11px] font-semibold text-slate-200 block">
+              {t('Custom Rate Amount', 'قيمة التسعيرة')}
+            </label>
+            <input
+              type="number"
+              min={0}
+              step={0.5}
+              value={value.custom_rate_amount ?? ''}
+              onChange={(e) => updateField('custom_rate_amount', numOrUndef(e.target.value))}
+              placeholder="500"
+              dir="ltr"
+              className="w-full rounded-xl border border-amber-500/30 bg-slate-900 px-3 py-2 font-mono text-xs text-slate-100"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Primary & Secondary Unit Rate Inputs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">

@@ -941,7 +941,7 @@ export function TruckerAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                 type="email"
                 value={subEmail}
                 onChange={(e) => setSubEmail(e.target.value)}
-                placeholder="dispatch@carrier.ye"
+                placeholder={t('dispatch@fleet-org.com', 'البريد الإلكتروني لعضو الأسطول')}
                 dir="ltr"
                 className="theme-input rounded-xl px-3.5 py-2.5 text-xs font-mono"
               />

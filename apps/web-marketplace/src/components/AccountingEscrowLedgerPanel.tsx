@@ -56,13 +56,19 @@ interface AccountingOverviewResponse {
 
 interface AccountingEscrowLedgerPanelProps {
   mode: 'SUPER_ADMIN' | 'SHIPPER' | 'CARRIER';
+  tenantSlug?: string;
+  tenantType?: string;
 }
 
-export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPanelProps) {
+export function AccountingEscrowLedgerPanel({
+  mode,
+  tenantSlug,
+  tenantType,
+}: AccountingEscrowLedgerPanelProps) {
   const { t, locale, formatMoney, authFetch, user } = useTrucker();
   const isAr = locale === 'ar';
   const billingProfile = resolveTenantBillingFinanceProfile(
-    user?.tenant_type,
+    tenantType || user?.tenant_type,
     user?.role,
     user?.active_role
   );
@@ -87,13 +93,15 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
   const loadOverview = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await authFetch('/v2/accounting/overview');
+      const res = await authFetch('/v2/accounting/overview', {
+        headers: tenantSlug ? { 'X-Tenant-Slug': tenantSlug } : undefined,
+      });
       if (!res.ok) return;
       setOverview(await res.json());
     } finally {
       setLoading(false);
     }
-  }, [authFetch]);
+  }, [authFetch, tenantSlug]);
 
   useEffect(() => {
     void loadOverview();
@@ -107,8 +115,12 @@ export function AccountingEscrowLedgerPanel({ mode }: AccountingEscrowLedgerPane
       const carrierCents = Math.round((Number(carrierCostUsd) || 0) * 100);
       const res = await authFetch('/v2/accounting/actions', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(tenantSlug ? { 'X-Tenant-Slug': tenantSlug } : {}),
+        },
         body: JSON.stringify({
+          tenant_slug: tenantSlug,
           action_type: actionType,
           shipment_ref: shipmentRef.trim(),
           gross_amount_cents: grossCents,

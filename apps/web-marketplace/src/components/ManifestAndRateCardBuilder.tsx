@@ -5,7 +5,9 @@ import {
   AlertTriangle,
   Calculator,
   CheckCircle2,
+  Download,
   FileSpreadsheet,
+  FileText,
   Layers,
   Lock,
   Plus,
@@ -42,6 +44,11 @@ import {
 
 import { ObsidianSelect } from './ObsidianSelect';
 import { useTrucker } from '../context/TruckerContext';
+import {
+  exportMultiSheetExcel,
+  exportRowsToPrintablePdf,
+  parseSpreadsheetFile,
+} from '../lib/excelPdfToolkit';
 
 export interface ManifestAndRateCardBuilderProps {
   locale: LocaleCode;
@@ -190,11 +197,172 @@ export function ManifestAndRateCardBuilder({
   const fmtUsd = (cents: number) =>
     `$${(cents / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+  const handleExportManifestWorkbook = () => {
+    exportMultiSheetExcel(
+      [
+        {
+          sheetName: 'Freight_Manifest_FM',
+          rows: cargoLines.map((cl) => ({
+            LineNo: cl.line_no,
+            SKU: cl.material_sku || '',
+            Description: cl.material_description || '',
+            Batch: cl.batch_no || '',
+            SLED_BBD: cl.sled_expiry_date || '',
+            PO_Ref: cl.po_number || '',
+            BL_AWB: cl.bl_or_awb || '',
+            UOM: cl.uom || 'CTN',
+            Qty: cl.qty || 0,
+            Pallets: cl.pallets || 0,
+            Cartons: cl.cartons || 0,
+            CBM: cl.cbm || 0,
+            GrossWeightKg: cl.gross_weight_kg || 0,
+            ValueUsd: ((cl.value_usd_cents || 0) / 100).toFixed(2),
+          })),
+        },
+        {
+          sheetName: 'Rate_Card_Lines',
+          rows: pricingLines.map((pl) => ({
+            LineNo: pl.line_no,
+            Category: pl.category,
+            Description: pl.description,
+            Location: pl.location || '',
+            EquipmentType: pl.equipment_type || 'PER_LOT',
+            Qty: pl.quantity,
+            UnitRateUsd: (pl.rate_usd_cents / 100).toFixed(2),
+            TotalUsd: (pl.total_usd_cents / 100).toFixed(2),
+          })),
+        },
+        {
+          sheetName: 'Escrow_1010_Summary',
+          rows: [
+            {
+              TenantType: capability.canonicalType,
+              PricingBasis: charterTerms.pricing_basis,
+              CbmPerFeuRatio: charterTerms.cbm_per_feu_ratio,
+              Incoterm2020: incoterm2020,
+              TotalWeightKg: summary.total_weight_kg,
+              TotalCBM: summary.total_cbm,
+              TotalPallets: summary.total_pallets,
+              NetTotalUsd: (summary.net_landed_cost_usd_cents / 100).toFixed(2),
+              PlatformFeeUsd: (summary.platform_fee_usd_cents / 100).toFixed(2),
+              EscrowGL: '1010 (Segregated from 1000)',
+            },
+          ],
+        },
+      ],
+      `trucker-manifest-ratecard-${new Date().toISOString().slice(0, 10)}`
+    );
+  };
+
+  const handleExportManifestPdf = () => {
+    exportRowsToPrintablePdf({
+      titleEn: 'Freight Manifest (FM-Sheet) & Multi-Line Rate Card',
+      titleAr: 'منافيست الشحن (FM-Sheet) وبطاقة الأسعار متعددة البنود',
+      subtitleEn: `Scope: ${capability.canonicalType} · Incoterms® 2020: ${incoterm2020} · Net: ${fmtUsd(summary.net_landed_cost_usd_cents)} · GL 1010 Escrow`,
+      subtitleAr: `النطاق: ${capability.canonicalType} · Incoterms® 2020: ${incoterm2020} · الصافي: ${fmtUsd(summary.net_landed_cost_usd_cents)} · ضمان GL 1010`,
+      rows:
+        pricingLines.length > 0
+          ? pricingLines.map((pl) => ({
+              Line: pl.line_no,
+              Category: pl.category,
+              Description: pl.description,
+              Qty: pl.quantity,
+              Rate: fmtUsd(pl.rate_usd_cents),
+              Total: fmtUsd(pl.total_usd_cents),
+            }))
+          : cargoLines.map((cl) => ({
+              Line: cl.line_no,
+              SKU: cl.material_sku || '—',
+              Description: cl.material_description || '—',
+              Batch: cl.batch_no || '—',
+              SLED: cl.sled_expiry_date || '—',
+              CBM: cl.cbm || 0,
+              Kg: cl.gross_weight_kg || 0,
+            })),
+      locale: isAr ? 'ar' : 'en',
+    });
+  };
+
   const handleImportXlsx = async (kind: 'FM' | 'RC', file: File | null) => {
     if (!file) return;
     setImportingKind(kind);
     setImportFeedback(null);
     try {
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.csv') || lowerName.endsWith('.xls')) {
+        const parsed = await parseSpreadsheetFile(file);
+        const warnings: string[] = [];
+        if (parsed.rows.length === 0) {
+          setImportFeedback({
+            kind: 'err',
+            text: t('Spreadsheet has no data rows.', 'الملف لا يحتوي على صفوف بيانات.'),
+          });
+          return;
+        }
+        if (kind === 'FM') {
+          const nextLines: CargoManifestLine[] = parsed.rows.map((r, idx) => {
+            const sled = String(r.SLED || r.SLED_BBD || r.BBD || r.Expiry || '').trim();
+            if (!sled && showsSledQuarantine) {
+              warnings.push(`Row ${idx + 1}: missing SLED/BBD expiry date (non-blocking).`);
+            }
+            return {
+              line_no: idx + 1,
+              material_sku: String(r.SKU || r.sku || r.ItemCode || `ITEM-${idx + 1}`).trim(),
+              material_description: String(r.Description || r.description || r.Cargo || r.Item || 'Custom Cargo').trim(),
+              batch_no: String(r.Batch || r.batch_no || '').trim() || undefined,
+              sled_expiry_date: sled || undefined,
+              po_number: String(r.PO || r.PO_Ref || r.po_number || '').trim() || undefined,
+              bl_or_awb: String(r.BL_AWB || r.bl_or_awb || '').trim() || undefined,
+              uom: String(r.UOM || r.uom || 'CTN').trim().toUpperCase(),
+              qty: Math.max(1, Number(r.Qty || r.qty || r.quantity || 1) || 1),
+              pallets: Math.max(0, Number(r.Pallets || r.pallets || 0) || 0),
+              cartons: Math.max(0, Number(r.Cartons || r.CTN || r.cartons || 0) || 0),
+              cbm: Math.max(0, Number(r.CBM || r.cbm || 0) || 0),
+              gross_weight_kg: Math.max(0, Number(r.GrossWeightKg || r.WeightKg || r.gross_weight_kg || 0) || 0),
+              value_usd_cents: Math.round((Number(r.ValueUsd || r.value_usd || 0) || 0) * 100),
+            };
+          });
+          setImportWarnings(warnings);
+          onCargoLinesChange(nextLines, manifestHeader);
+          setImportFeedback({
+            kind: 'ok',
+            text: t(
+              `Imported ${nextLines.length} Freight Manifest line(s) from ${file.name}${warnings.length ? ` (${warnings.length} non-blocking warning(s))` : ''}.`,
+              `تم استيراد ${nextLines.length} سطر من منافيست الشحن من ${file.name}${warnings.length ? ` (${warnings.length} تنبيهات غير معطّلة)` : ''}.`
+            ),
+          });
+          return;
+        }
+        const nextRates: PricingRateLine[] = parsed.rows.map((r, idx) => {
+          const rawCat = String(r.Category || r.category || 'FREIGHT').trim().toUpperCase();
+          const isKnownCat = allowedPricingCategories.includes(rawCat as PricingLineCategory);
+          if (!isKnownCat) {
+            warnings.push(`Row ${idx + 1}: custom category '${rawCat}' mapped to FREIGHT custom description (non-blocking).`);
+          }
+          const qty = Math.max(1, Number(r.Qty || r.quantity || 1) || 1);
+          const rateCents = Math.round((Number(r.UnitRateUsd || r.RateUsd || r.rate_usd || 0) || 0) * 100);
+          return {
+            line_no: idx + 1,
+            category: (isKnownCat ? rawCat : 'FREIGHT') as PricingLineCategory,
+            description: String(r.Description || r.description || rawCat || `Line ${idx + 1}`).trim(),
+            equipment_type: String(r.EquipmentType || r.UnitBasis || 'PER_LOT').trim().toUpperCase(),
+            quantity: qty,
+            rate_usd_cents: rateCents,
+            total_usd_cents: Math.round(rateCents * qty),
+          };
+        });
+        setImportWarnings(warnings);
+        onPricingLinesChange(nextRates);
+        setImportFeedback({
+          kind: 'ok',
+          text: t(
+            `Imported ${nextRates.length} Rate Card line(s) from ${file.name}${warnings.length ? ` (${warnings.length} non-blocking warning(s))` : ''}.`,
+            `تم استيراد ${nextRates.length} بند تسعير من ${file.name}${warnings.length ? ` (${warnings.length} تنبيهات غير معطّلة)` : ''}.`
+          ),
+        });
+        return;
+      }
+
       const fd = new FormData();
       fd.append('file', file);
       const endpoint =
@@ -511,13 +679,13 @@ export function ManifestAndRateCardBuilder({
                 <input
                   ref={fmInputRef}
                   type="file"
-                  accept=".xlsx"
+                  accept=".xlsx,.xls,.csv"
                   className="hidden"
                   onChange={(e) => void handleImportXlsx('FM', e.target.files?.[0] || null)}
                 />
                 <button
                   type="button"
-                  disabled={importingKind === 'FM'}
+                  disabled={importingKind === 'FM' || isReadOnly}
                   onClick={() => fmInputRef.current?.click()}
                   className="rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
@@ -525,8 +693,24 @@ export function ManifestAndRateCardBuilder({
                   <span>
                     {importingKind === 'FM'
                       ? t('Importing FM-Sheet...', 'جاري الاستيراد...')
-                      : t('Import FM-Sheet (.xlsx)', 'استيراد منافيست (.xlsx)')}
+                      : t('Import FM-Sheet (.xlsx/.csv)', 'استيراد منافيست (.xlsx/.csv)')}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportManifestWorkbook}
+                  className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t('Export .xlsx', 'تصدير Excel')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportManifestPdf}
+                  className="rounded-xl border border-amber-500/35 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>{t('Export PDF', 'طباعة PDF')}</span>
                 </button>
                 <button
                   type="button"
@@ -967,13 +1151,13 @@ export function ManifestAndRateCardBuilder({
                 <input
                   ref={rcInputRef}
                   type="file"
-                  accept=".xlsx"
+                  accept=".xlsx,.xls,.csv"
                   className="hidden"
                   onChange={(e) => void handleImportXlsx('RC', e.target.files?.[0] || null)}
                 />
                 <button
                   type="button"
-                  disabled={importingKind === 'RC'}
+                  disabled={importingKind === 'RC' || isReadOnly}
                   onClick={() => rcInputRef.current?.click()}
                   className="rounded-xl bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-slate-950 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
@@ -981,8 +1165,24 @@ export function ManifestAndRateCardBuilder({
                   <span>
                     {importingKind === 'RC'
                       ? t('Importing Rate Card...', 'جاري الاستيراد...')
-                      : t('Import Rate Card (.xlsx)', 'استيراد قائمة أسعار (.xlsx)')}
+                      : t('Import Rate Card (.xlsx/.csv)', 'استيراد قائمة أسعار (.xlsx/.csv)')}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportManifestWorkbook}
+                  className="rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1.5 text-[11px] font-bold text-emerald-300 hover:bg-emerald-500/25 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t('Export .xlsx', 'تصدير Excel')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportManifestPdf}
+                  className="rounded-xl border border-amber-500/35 bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>{t('Export PDF', 'طباعة PDF')}</span>
                 </button>
                 <div className="min-w-[205px]">
                   <ObsidianSelect

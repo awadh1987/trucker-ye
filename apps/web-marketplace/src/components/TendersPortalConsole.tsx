@@ -63,6 +63,7 @@ import {
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '@/context/TruckerContext';
 import { canSeePortalPath, isFreeTierCode } from '../lib/portalVisibility';
+import { exportMultiSheetExcel, exportRowsToPrintablePdf } from '../lib/excelPdfToolkit';
 import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
 import { ObsidianSelect } from './ObsidianSelect';
@@ -148,6 +149,7 @@ export function TendersPortalConsole({
   isolatedDbName,
   embedded = false,
   onSwitchToProcurement,
+  onSwitchToDirectShipment,
   onSwitchToMultimodal,
 }: {
   tenantSlug?: string;
@@ -157,6 +159,7 @@ export function TendersPortalConsole({
   isolatedDbName?: string;
   embedded?: boolean;
   onSwitchToProcurement?: () => void;
+  onSwitchToDirectShipment?: () => void;
   onSwitchToMultimodal?: () => void;
 }) {
   const { isAr, t, user, formatMoney, feeSchedule } = useTrucker();
@@ -987,6 +990,26 @@ export function TendersPortalConsole({
           <span>{t('Humanitarian Portal', 'بوابة المنظمات')}</span>
         </Link>
       )}
+      {viewerPersona === 'ISSUER_COMMERCIAL' &&
+        (onSwitchToDirectShipment ? (
+          <button
+            type="button"
+            onClick={onSwitchToDirectShipment}
+            className="px-3 py-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>{t('Publish Direct Shipment', 'نشر شحنة مباشرة')}</span>
+          </button>
+        ) : (
+          <Link
+            href={tenantSlug ? `/${tenantSlug}/portal?section=procurement` : '/procurement-portal'}
+            prefetch={false}
+            className="px-3 py-1.5 rounded-xl border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 text-xs font-extrabold inline-flex items-center gap-1.5"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>{t('Publish Direct Shipment', 'نشر شحنة مباشرة')}</span>
+          </Link>
+        ))}
       {onSwitchToProcurement ? (
         <button
           type="button"
@@ -1014,6 +1037,52 @@ export function TendersPortalConsole({
           </span>
         </Link>
       )}
+      <button
+        type="button"
+        onClick={() => {
+          const rows = (overview?.tenders || []).map((tnd) => ({
+            TenderNo: tnd.tender_number,
+            Title: tnd.title,
+            IssuerType: tnd.issuer_type,
+            Status: tnd.status,
+            Origin: tnd.origin,
+            Destination: tnd.destination,
+            BudgetUsd: ((tnd.estimated_budget_cents || 0) / 100).toFixed(2),
+            Bids: tnd.bids_count || 0,
+          }));
+          exportMultiSheetExcel(
+            [{ sheetName: 'Tenant_Tenders', rows }],
+            `${tenantSlug || 'tenant'}-tenders-${new Date().toISOString().slice(0, 10)}`
+          );
+        }}
+        className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+      >
+        <FileSpreadsheet className="w-3.5 h-3.5" />
+        <span>{t('Export .xlsx', 'تصدير Excel')}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          exportRowsToPrintablePdf({
+            titleEn: `${tenantNameEn || tenantSlug || 'Organization'} — Tenders Register`,
+            titleAr: `${tenantNameAr || tenantNameEn || tenantSlug || 'المؤسسة'} — سجل المناقصات`,
+            subtitleEn: `Scope: ${effectiveTenantType} · Total: ${(overview?.tenders || []).length}`,
+            subtitleAr: `النطاق: ${effectiveTenantType} · الإجمالي: ${(overview?.tenders || []).length}`,
+            rows: (overview?.tenders || []).map((tnd) => ({
+              No: tnd.tender_number,
+              Title: tnd.title,
+              Corridor: `${tnd.origin} -> ${tnd.destination}`,
+              Status: tnd.status,
+              Budget: formatMoney(tnd.estimated_budget_cents || 0),
+            })),
+            locale: isAr ? 'ar' : 'en',
+          })
+        }
+        className="px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-slate-900 hover:bg-amber-500/15 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+      >
+        <FileText className="w-3.5 h-3.5" />
+        <span>{t('Export PDF', 'طباعة PDF')}</span>
+      </button>
       <button
         type="button"
         onClick={() => void loadWorkspace()}

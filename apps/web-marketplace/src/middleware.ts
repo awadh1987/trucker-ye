@@ -8,6 +8,7 @@ import {
   verifySessionCookie,
   type SessionCookiePayload,
 } from './lib/sessionCookie';
+import { sanitizeNextRedirectPath } from './lib/authRedirect';
 
 const PROTECTED_TOP_LEVEL_PREFIXES = [
   '/super-admin',
@@ -276,6 +277,15 @@ function buildPublicOrigin(req: NextRequest): string {
   return 'https://trucker-ye.online';
 }
 
+function escapeHtmlAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 function rewriteToPortalAccess(
   req: NextRequest,
   hostContext: ReturnType<typeof resolveHostContext>,
@@ -287,6 +297,61 @@ function rewriteToPortalAccess(
     pathname: string;
   },
 ): NextResponse {
+  // For cross-tenant session replay, return a true HTTP 403 Forbidden response directly from middleware
+  // (Next.js 15 App Router NextResponse.rewrite overrides status to 200 for rendered pages).
+  if (opts.reason === 'cross_tenant') {
+    const safeOwnSlug = escapeHtmlAttr((opts.session.tslug || '').toLowerCase());
+    const safeTargetSlug = escapeHtmlAttr((opts.effectiveTenantSlug || '').toLowerCase());
+    const ownPortalHref = safeOwnSlug
+      ? `https://${safeOwnSlug}.trucker-ye.online/portal`
+      : '/login';
+    const html = `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>403 — Cross-Tenant Access Blocked | Trucker OS</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#020617;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:1.5rem}
+    .card{max-width:34rem;width:100%;background:#0f172a;border:1px solid rgba(245,158,11,.35);border-radius:1.25rem;padding:2rem;box-shadow:0 20px 50px rgba(0,0,0,.5)}
+    .badge{display:inline-block;padding:.25rem .65rem;border-radius:.5rem;background:rgba(244,63,94,.15);border:1px solid rgba(244,63,94,.4);color:#fda4af;font-family:monospace;font-size:.75rem;font-weight:700}
+    h1{margin:.9rem 0 .5rem;font-size:1.35rem;color:#fcd34d}
+    p{margin:.4rem 0;font-size:.875rem;line-height:1.6;color:#cbd5e1}
+    .actions{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}
+    a{display:inline-flex;align-items:center;padding:.65rem 1.1rem;border-radius:.75rem;font-size:.82rem;font-weight:800;text-decoration:none}
+    .primary{background:#f59e0b;color:#020617}
+    .secondary{border:1px solid rgba(245,158,11,.35);background:#020617;color:#fcd34d}
+  </style>
+</head>
+<body>
+  <main class="card">
+    <span class="badge">HTTP 403 · CROSS_TENANT_SESSION_MISMATCH</span>
+    <h1>عزل الجلسات: لا يمكنك الوصول إلى بوابة مؤسسة أخرى</h1>
+    <p>جلستك الحالية مرتبطة بالمؤسسة <strong>${safeOwnSlug || 'unknown'}</strong> ولا يُسمح بإعادة استخدامها على <strong>${safeTargetSlug || 'target'}</strong>.</p>
+    <p dir="ltr">Cross-tenant session replay blocked. Your active session is bound to <strong>${safeOwnSlug || 'unknown'}</strong> and cannot access <strong>${safeTargetSlug || 'target'}</strong>.</p>
+    <div class="actions">
+      <a class="primary" href="${ownPortalHref}">العودة إلى بوابة مؤسستي / Return to My Portal</a>
+      <a class="secondary" href="/login">تسجيل الدخول بحساب آخر / Sign In</a>
+    </div>
+  </main>
+</body>
+</html>`;
+    const res403 = new NextResponse(html, {
+      status: 403,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Trucker-Deny-Reason': 'cross_tenant',
+        'x-trucker-host-mode': hostContext.kind,
+      },
+    });
+    if (hostContext.tenantSlug) {
+      res403.headers.set('x-trucker-tenant-subdomain', hostContext.tenantSlug);
+      res403.headers.set('x-tenant-slug', hostContext.tenantSlug);
+    }
+    return res403;
+  }
+
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set('x-trucker-host-mode', hostContext.kind);
   requestHeaders.set('x-trucker-rewritten', '1');
@@ -386,12 +451,35 @@ export async function middleware(req: NextRequest) {
     const session = await verifySessionCookie(rawCookie);
 
     if (!session) {
-      const targetNext = `${pathname}${req.nextUrl.search || ''}`;
+      const rawNext = `${pathname}${req.nextUrl.search || ''}`;
+      const safeNext =
+        sanitizeNextRedirectPath(rawNext, hostContext.tenantSlug || protectedMatch.tenantSlug) ||
+        '/portal';
       const loginUrl = new URL(
-        `/login?next=${encodeURIComponent(targetNext)}`,
+        `/login?next=${encodeURIComponent(safeNext)}`,
         buildPublicOrigin(req),
       );
       return NextResponse.redirect(loginUrl, 307);
+    }
+
+    // Strict cross-tenant check MUST run before any portal redirect so replayed cookies always return 403
+    const effectiveTenantSlug = protectedMatch.tenantSlug || hostContext.tenantSlug || null;
+    const isPlatformAdmin =
+      session.role === 'SUPER_ADMIN' || session.role === 'PLATFORM_OPS';
+    if (
+      effectiveTenantSlug &&
+      !isPlatformAdmin &&
+      (!session.tslug ||
+        !session.tid ||
+        session.tslug.toLowerCase() !== effectiveTenantSlug.toLowerCase())
+    ) {
+      return rewriteToPortalAccess(req, hostContext, {
+        reason: 'cross_tenant',
+        section: protectedMatch.section,
+        session,
+        effectiveTenantSlug,
+        pathname,
+      });
     }
 
     // Retire standalone public /tenders-portal and /procurement-portal routes:
@@ -412,9 +500,7 @@ export async function middleware(req: NextRequest) {
       if (
         targetSlug &&
         targetSlug !== 'platform-root' &&
-        (session.role === 'SUPER_ADMIN' ||
-          session.role === 'PLATFORM_OPS' ||
-          session.tslug.toLowerCase() === targetSlug)
+        (isPlatformAdmin || session.tslug.toLowerCase() === targetSlug)
       ) {
         const dest = new URL(`https://${targetSlug}.trucker-ye.online/portal`);
         dest.searchParams.set('section', targetTab);
@@ -436,22 +522,6 @@ export async function middleware(req: NextRequest) {
         reason: 'role_mismatch',
         section: protectedMatch.section,
         session,
-        pathname,
-      });
-    }
-
-    const effectiveTenantSlug = protectedMatch.tenantSlug || hostContext.tenantSlug || null;
-    if (
-      effectiveTenantSlug &&
-      session.role !== 'SUPER_ADMIN' &&
-      session.role !== 'PLATFORM_OPS' &&
-      session.tslug.toLowerCase() !== effectiveTenantSlug.toLowerCase()
-    ) {
-      return rewriteToPortalAccess(req, hostContext, {
-        reason: 'cross_tenant',
-        section: protectedMatch.section,
-        session,
-        effectiveTenantSlug,
         pathname,
       });
     }

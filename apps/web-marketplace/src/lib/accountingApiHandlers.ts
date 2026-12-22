@@ -85,6 +85,9 @@ const ACCOUNTING_READ_ROLES = new Set([
   'TENANT_ADMIN',
   'SHIPPER_ADMIN',
   'CARRIER_ADMIN',
+  'NGO_ADMIN',
+  'BROKER_AGENT',
+  'WAREHOUSE_ADMIN',
 ]);
 
 const ACCOUNTING_POST_ROLES = new Set([
@@ -452,9 +455,33 @@ export async function handleAccountingGet(req: NextRequest, path: string[]): Pro
   const sub = path.slice(1).join('/');
   const isSuper = user.role === 'SUPER_ADMIN';
   const requestedTenantId = req.nextUrl.searchParams.get('tenant_id');
+  const requestedTenantSlug = (
+    req.nextUrl.searchParams.get('tenant_slug') ||
+    req.headers.get('x-tenant-slug') ||
+    ''
+  )
+    .trim()
+    .toLowerCase();
   if (!isSuper && requestedTenantId && requestedTenantId !== user.tenant_id) {
     return NextResponse.json(
-      { detail: 'Forbidden: Cross-tenant accounting read blocked.' },
+      {
+        code: 'CROSS_TENANT_ACCOUNTING_FORBIDDEN',
+        detail: 'Forbidden: Cross-tenant accounting read blocked.',
+      },
+      { status: 403 }
+    );
+  }
+  if (
+    !isSuper &&
+    requestedTenantSlug &&
+    user.tenant_slug &&
+    requestedTenantSlug !== user.tenant_slug.toLowerCase()
+  ) {
+    return NextResponse.json(
+      {
+        code: 'CROSS_TENANT_ACCOUNTING_FORBIDDEN',
+        detail: 'Forbidden: Cross-tenant accounting slug read blocked.',
+      },
       { status: 403 }
     );
   }
@@ -596,19 +623,48 @@ export async function handleAccountingPost(
     });
   }
 
-  if (sub === 'bank/accounts' && (user.role === 'SHIPPER_ADMIN' || user.role === 'CARRIER_ADMIN')) {
+  const isSuper = user.role === 'SUPER_ADMIN';
+  const requestedPostTenantId = String(body.tenant_id || '').trim();
+  const requestedPostTenantSlug = String(
+    body.tenant_slug || req.headers.get('x-tenant-slug') || ''
+  )
+    .trim()
+    .toLowerCase();
+  if (!isSuper && requestedPostTenantId && user.tenant_id && requestedPostTenantId !== user.tenant_id) {
+    return NextResponse.json(
+      {
+        code: 'CROSS_TENANT_ACCOUNTING_FORBIDDEN',
+        detail: 'Forbidden: Cross-tenant accounting mutation blocked.',
+      },
+      { status: 403 }
+    );
+  }
+  if (
+    !isSuper &&
+    requestedPostTenantSlug &&
+    user.tenant_slug &&
+    requestedPostTenantSlug !== user.tenant_slug.toLowerCase()
+  ) {
+    return NextResponse.json(
+      {
+        code: 'CROSS_TENANT_ACCOUNTING_FORBIDDEN',
+        detail: 'Forbidden: Cross-tenant accounting slug mutation blocked.',
+      },
+      { status: 403 }
+    );
+  }
+  const scopedTenantId = isSuper ? requestedPostTenantId || user.tenant_id || null : user.tenant_id;
+
+  if (sub === 'bank/accounts' && (user.role === 'SHIPPER_ADMIN' || user.role === 'CARRIER_ADMIN' || user.role === 'NGO_ADMIN')) {
     return proxyPhase2AccountingToFastApi(req, sub, 'POST', user, body);
   }
 
-  if (!hasAccountingPostRole(user.role)) {
+  if (sub !== 'actions' && !hasAccountingPostRole(user.role)) {
     return NextResponse.json(
       { detail: `Forbidden: Role '${user.role}' is not authorized to post accounting entries.` },
       { status: 403 }
     );
   }
-
-  const isSuper = user.role === 'SUPER_ADMIN';
-  const scopedTenantId = isSuper ? String(body.tenant_id || user.tenant_id || '') || null : user.tenant_id;
 
   if (sub === 'journals/post') {
     const validation = validateDoubleEntryLines(Array.isArray(body.lines) ? body.lines : []);

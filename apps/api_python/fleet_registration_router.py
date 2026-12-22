@@ -56,10 +56,14 @@ class DriverTruckRegisterRequest(BaseModel):
     plate_country_iso2: str = "YE"
     plate_number: str = Field(..., min_length=3)
     truck_type: str = "FLATBED_12M"
+    custom_equipment_label: str | None = None
     make_model: str = "Heavy Commercial Truck"
     payload_capacity_kg: int = 30000
     daily_rental_rate_usd: float = 450.0
     per_km_rate_usd: float = 2.20
+    pricing_model: str | None = None
+    custom_pricing_label: str | None = None
+    custom_rate_unit: str | None = None
     pricing_profile: dict[str, Any] | None = None
 
 @router.get("/registered-units")
@@ -163,6 +167,16 @@ async def register_driver_and_truck(
         except ValueError:
             t_type = TruckType.FLATBED_12M
 
+        merged_pricing = dict(payload.pricing_profile) if isinstance(payload.pricing_profile, dict) else {}
+        if payload.pricing_model:
+            merged_pricing["pricing_model"] = payload.pricing_model.strip().upper()[:40]
+        if payload.custom_pricing_label:
+            merged_pricing["custom_pricing_label"] = payload.custom_pricing_label.strip()[:120]
+        if payload.custom_rate_unit:
+            merged_pricing["custom_rate_unit"] = payload.custom_rate_unit.strip()[:60]
+        if payload.custom_equipment_label:
+            merged_pricing["custom_equipment_label"] = payload.custom_equipment_label.strip()[:120]
+
         new_truck = Truck(
             id=uuid.uuid4(),
             carrier_tenant_id=carrier.id,
@@ -183,7 +197,7 @@ async def register_driver_and_truck(
             allow_direct_rental=True,
             daily_rental_rate_cents=int(round(payload.daily_rental_rate_usd * 100)),
             per_km_rate_cents=int(round(payload.per_km_rate_usd * 100)),
-            pricing_profile=payload.pricing_profile if isinstance(payload.pricing_profile, dict) else {},
+            pricing_profile=merged_pricing,
             current_latitude=15.3694,
             current_longitude=44.1910,
             last_gps_ping_at=now,

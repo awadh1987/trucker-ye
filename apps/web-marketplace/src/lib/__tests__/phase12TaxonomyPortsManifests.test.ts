@@ -18,6 +18,7 @@ import {
   RATE_CARD_TEMPLATE_GROUP_LABELS,
   TENANT_BILLING_FINANCE_MATRIX,
   TENANT_CAPABILITY_MATRIX,
+  TRUCK_REGISTRATION_PRICING_MODELS,
   VIEWER_PERSONAS,
   VIEWER_PERSONA_PROFILES,
   calculateManifestAndRateCardSummary,
@@ -34,6 +35,7 @@ import {
   isSubscriptionCategoryAllowedForTenant,
   isTabEnabledForTenant,
   normalizeCanonicalTenantType,
+  normalizeTruckPricingProfile,
   resolveFieldPlaceholders,
   resolveTenantBillingFinanceProfile,
   resolveUserRoleClass,
@@ -45,10 +47,10 @@ import { handleAccountingPost } from '../accountingApiHandlers';
 import { createSignedSessionToken } from '../authSecurity';
 import { getStore } from '../mockStore';
 import { handlePlatformJsonPost } from '../monetizationCmsHandlers';
+import { sanitizeNextRedirectPath } from '../authRedirect';
 import { handlePhase12Get, handlePhase12JsonPost } from '../phase12ApiHandlers';
 import { handleProcurementPost } from '../procurementApiHandlers';
 import { handleTendersGet, handleTendersPost } from '../tendersApiHandlers';
-import { POST as apiV2Post } from '../../app/api/v2/[...path]/route';
 
 // 1. Canonical 10-Type Tenant Taxonomy & Capability Matrix
 assert.equal(CANONICAL_TENANT_TYPES.length, 10, 'Must define exactly 10 canonical tenant types');
@@ -1452,8 +1454,310 @@ async function runCrossTenantTendersApiIsolationAssertions() {
         ['HoverHierarchySidebar.tsx', auditSidebarSrc],
         ['TenantKybVerificationPanel.tsx', auditKybPanelSrc],
       ]) {
-        assert.ok(!/(?<![\w-])bg-white(?![\w-/])/.test(fsrc), `${fname} must have zero bg-white`);
+        assert.ok(!/(?<![\w-])bg-white(?![\w/-])/.test(fsrc), `${fname} must have zero bg-white`);
       }
+
+      // =========================================================================
+      // 19. Standalone /client-portal & Secondary Route Parity + Intake 403 Guards
+      // =========================================================================
+      const clientPortalSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TenantClientPortalView.tsx'),
+        'utf-8'
+      );
+      const tenantHomeSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TenantHomePageView.tsx'),
+        'utf-8'
+      );
+      assert.ok(!clientPortalSrc.includes('client@company.ye'), 'TenantClientPortalView must not contain client@company.ye');
+      assert.ok(!clientPortalSrc.includes('الوزن التقديري (طن)'), 'TenantClientPortalView must replace fixed weight box with DynamicQuantitySlotsField');
+      assert.ok(!/(?<![\w-])bg-white(?![\w/-])/.test(clientPortalSrc), 'TenantClientPortalView must have zero bg-white');
+      assert.ok(!/\b(UNGM|UNMG)\b/i.test(clientPortalSrc), 'TenantClientPortalView must have zero UNGM/UNMG');
+      assert.ok(!clientPortalSrc.includes('المرحلة 12'), 'TenantClientPortalView must have zero internal phase labels');
+      for (const marker of [
+        'GlobalPortCombobox',
+        'allowCustomFallback',
+        'DynamicQuantitySlotsField',
+        'ObsidianSelect',
+        'allowOther',
+        'resolveFieldPlaceholders',
+        'resolveViewerPersona',
+        'showsFleetCards',
+      ]) {
+        assert.ok(clientPortalSrc.includes(marker), `TenantClientPortalView must include ${marker}`);
+      }
+      assert.ok(
+        tenantHomeSrc.includes('capability.showsFleetWidgets') &&
+          tenantHomeSrc.includes('resolveViewerPersona'),
+        'TenantHomePageView must gate fleet sections by capability.showsFleetWidgets and viewerPersona'
+      );
+
+      // Backend route.ts 403 scope/modality/role guard checks on /client-portal intake & fleet publish
+      const apiRouteSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../app/api/v2/[...path]/route.ts'),
+        'utf-8'
+      );
+      for (const guardCode of [
+        'CLIENT_REQUEST_SCOPE_FORBIDDEN',
+        'CLIENT_REQUEST_MODALITY_FORBIDDEN',
+        'CLIENT_REQUEST_ACTION_ROLE_FORBIDDEN',
+        'FLEET_PUBLISH_FORBIDDEN',
+      ]) {
+        assert.ok(apiRouteSrc.includes(guardCode), `route.ts must enforce ${guardCode}`);
+      }
+
+      // =========================================================================
+      // 20. Multi-Option Truck Pricing Model + Universal OTHER Custom Entry
+      // =========================================================================
+      const regModelCodes = TRUCK_REGISTRATION_PRICING_MODELS.map((m) => m.code);
+      for (const reqCode of [
+        'PER_TRIP',
+        'PER_LANE',
+        'PER_MT',
+        'PER_CBM',
+        'PER_PALLET',
+        'PER_KM',
+        'DAILY_RATE',
+        'HOURLY_STANDBY',
+        'CHARTER_LUMP_SUM',
+        'NEGOTIABLE',
+        'OTHER',
+      ] as const) {
+        assert.ok(regModelCodes.includes(reqCode), `TRUCK_REGISTRATION_PRICING_MODELS must include ${reqCode}`);
+      }
+
+      // normalizeTruckPricingProfile preserves OTHER custom pricing & backwards-compatible DAILY/KM defaults
+      const customPricingNorm = normalizeTruckPricingProfile(
+        {
+          pricing_model: 'OTHER',
+          custom_pricing_label: 'Per Escort Convoy',
+          custom_rate_unit: 'USD / Convoy',
+          custom_rate_amount: 1250,
+          currency: 'USD',
+        },
+        { dailyRateCents: 45000, perKmRateCents: 220 }
+      );
+      assert.equal(customPricingNorm.pricing_model, 'OTHER');
+      assert.equal(customPricingNorm.custom_pricing_label, 'Per Escort Convoy');
+      assert.equal(customPricingNorm.custom_rate_unit, 'USD / Convoy');
+      assert.equal(customPricingNorm.custom_rate_amount, 1250);
+      assert.equal(customPricingNorm.rate_per_km, 2.2);
+
+      const hourlyNorm = normalizeTruckPricingProfile({
+        pricing_model: 'HOURLY_STANDBY',
+        hourly_standby_rate: 45,
+        currency: 'USD',
+      });
+      assert.equal(hourlyNorm.pricing_model, 'HOURLY_STANDBY');
+      assert.equal(hourlyNorm.hourly_standby_rate, 45);
+
+      const equipmentSelectSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/EquipmentSelect.tsx'),
+        'utf-8'
+      );
+      const truckPricingEditorSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TruckPricingProfileEditor.tsx'),
+        'utf-8'
+      );
+      assert.ok(
+        equipmentSelectSrc.includes('allowOther') &&
+          equipmentSelectSrc.includes('customEquipmentLabel') &&
+          equipmentSelectSrc.includes('أخرى'),
+        'EquipmentSelect must support universal OTHER / أخرى custom equipment entry'
+      );
+      assert.ok(
+        workspaceSrc.includes('TRUCK_REGISTRATION_PRICING_MODELS') &&
+          workspaceSrc.includes('newPricingModel') &&
+          workspaceSrc.includes('newCustomPricingLabel') &&
+          workspaceSrc.includes('newCustomRateUnit') &&
+          workspaceSrc.includes('newCustomEquipmentLabel') &&
+          workspaceSrc.includes('capability.showsFleetWidgets && userAccess.canMutateFleet && showRegisterTruckModal'),
+        'TenantOperationsWorkspace truck modal must wire 11-option pricing, OTHER custom inputs & strict tenant/role gating'
+      );
+      assert.ok(
+        truckPricingEditorSrc.includes('ObsidianSelect') &&
+          truckPricingEditorSrc.includes('custom_pricing_label') &&
+          truckPricingEditorSrc.includes('custom_rate_unit'),
+        'TruckPricingProfileEditor must use ObsidianSelect and support OTHER custom pricing basis/unit'
+      );
+
+      // 21. Direct Shipment Publishing for SHIPPER_COMMERCIAL (ISSUER_COMMERCIAL) vs RFQ vs Tender/LTA
+      const directProcSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ProcurementSupplyChainConsole.tsx'),
+        'utf-8'
+      );
+      const directShipperSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ShipperOperationsConsole.tsx'),
+        'utf-8'
+      );
+      const directTendersSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TendersPortalConsole.tsx'),
+        'utf-8'
+      );
+      const directApiRouteSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../app/api/v2/[...path]/route.ts'),
+        'utf-8'
+      );
+      // Verify 3-mode commercial publishing switcher in ProcurementSupplyChainConsole
+      assert.ok(
+        directProcSrc.includes('نشر شحنة مباشرة') &&
+          directProcSrc.includes('طلب عرض سعر') &&
+          directProcSrc.includes('مناقصة / عقد طويل الأجل') &&
+          directProcSrc.includes('Publish Direct Shipment') &&
+          directProcSrc.includes('Request Quotes (RFQ)') &&
+          directProcSrc.includes('Tender / LTA'),
+        'ProcurementSupplyChainConsole must present explicit 3-mode commercial publishing switcher'
+      );
+      // Verify Direct Shipment form wires GlobalPortCombobox, DynamicQuantitySlotsField, Incoterms 2020, Sea/Air/Land/Multimodal, GL 1010 escrow & /v2/shipments/publish
+      assert.ok(
+        directProcSrc.includes("activeTab === 'DIRECT_SHIPMENT'") &&
+          directProcSrc.includes('/v2/shipments/publish') &&
+          directProcSrc.includes('GlobalPortCombobox') &&
+          directProcSrc.includes('DynamicQuantitySlotsField') &&
+          directProcSrc.includes('Incoterms® 2020') &&
+          directProcSrc.includes('GL 1010') &&
+          directProcSrc.includes('!isNgoIssuer'),
+        'Direct Shipment publisher must wire GlobalPortCombobox, DynamicQuantitySlotsField, Incoterms 2020, GL 1010 escrow & isolate ISSUER_NGO'
+      );
+      // Verify TenantOperationsWorkspace focuses Direct Shipment on CTA & immediately prepends published shipment
+      assert.ok(
+        workspaceSrc.includes('procurementFocusSignal') &&
+          workspaceSrc.includes("initialMode={capability.canonicalType === 'SHIPPER_COMMERCIAL' ? 'DIRECT_SHIPMENT' : undefined}") &&
+          workspaceSrc.includes('onShipmentPublished=') &&
+          workspaceSrc.includes('onSwitchToDirectShipment='),
+        'TenantOperationsWorkspace must focus Direct Shipment publisher on CTA and surface published shipments immediately'
+      );
+      // Verify ShipperOperationsConsole & TendersPortalConsole commercial clarity while keeping ISSUER_NGO isolated
+      assert.ok(
+        directShipperSrc.includes('نشر شحنة مباشرة') &&
+          directShipperSrc.includes('طلب عرض سعر') &&
+          directShipperSrc.includes('مناقصة / عقد طويل الأجل') &&
+          directShipperSrc.includes('!isUnNgoTenant'),
+        'ShipperOperationsConsole must include 3-mode switcher gated strictly away from UN/NGO tenants'
+      );
+      assert.ok(
+        directTendersSrc.includes("viewerPersona === 'ISSUER_COMMERCIAL'") &&
+          directTendersSrc.includes('onSwitchToDirectShipment') &&
+          directTendersSrc.includes('نشر شحنة مباشرة'),
+        'TendersPortalConsole must offer Direct Shipment switch for ISSUER_COMMERCIAL only'
+      );
+      // Verify backend route.ts enforces tenant scope, role & tenant-type guards on shipments/publish + surfaces PUBLISHED loads in shipments/live
+      assert.ok(
+        directApiRouteSrc.includes('SHIPMENT_PUBLISH_ROLE_FORBIDDEN') &&
+          directApiRouteSrc.includes('SHIPMENT_PUBLISH_TENANT_FORBIDDEN') &&
+          directApiRouteSrc.includes('CROSS_TENANT_SHIPMENT_FORBIDDEN') &&
+          directApiRouteSrc.includes("sh.status === 'PUBLISHED'"),
+        'POST /api/v2/shipments/publish must enforce role/tenant-type/cross-tenant 403 guards and surface published loads in shipments/live'
+      );
+
+      // 22. Workspace-Wide Finance/Accounting, Payments, Billing Gates, PDF/XLS(X) Import/Export & KYB Responsive Guards
+      const finAcctHandlerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../accountingApiHandlers.ts'),
+        'utf-8'
+      );
+      const finGovHandlerSrc = fs.readFileSync(
+        path.resolve(__dirname, '../governanceApiHandlers.ts'),
+        'utf-8'
+      );
+      const finManifestBuilderSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/ManifestAndRateCardBuilder.tsx'),
+        'utf-8'
+      );
+      const finKybPanelSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/TenantKybVerificationPanel.tsx'),
+        'utf-8'
+      );
+      const finHoverSidebarSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/HoverHierarchySidebar.tsx'),
+        'utf-8'
+      );
+      assert.ok(
+        workspaceSrc.includes('AccountingEscrowLedgerPanel') &&
+          workspaceSrc.includes('PaymentLifecycleModal') &&
+          workspaceSrc.includes('resolveTenantBillingFinanceProfile') &&
+          workspaceSrc.includes('Export Finance .xlsx') &&
+          workspaceSrc.includes('Export Statement PDF') &&
+          workspaceSrc.includes('Finance, Vault & Billing'),
+        'TenantOperationsWorkspace must wire AccountingEscrowLedgerPanel, PaymentLifecycleModal, billing profile & PDF/XLSX export'
+      );
+      assert.ok(
+        finManifestBuilderSrc.includes('accept=".xlsx,.xls,.csv"') &&
+          finManifestBuilderSrc.includes('exportMultiSheetExcel') &&
+          finManifestBuilderSrc.includes('exportRowsToPrintablePdf') &&
+          directTendersSrc.includes('exportMultiSheetExcel') &&
+          directTendersSrc.includes('exportRowsToPrintablePdf') &&
+          directProcSrc.includes('exportMultiSheetExcel') &&
+          directProcSrc.includes('exportRowsToPrintablePdf'),
+        'Manifest/RateCard, Tenders & Procurement consoles must all wire scoped PDF and Excel (.xlsx/.csv) import/export'
+      );
+      assert.ok(
+        finAcctHandlerSrc.includes('CROSS_TENANT_ACCOUNTING_FORBIDDEN') &&
+          finAcctHandlerSrc.includes('ACCOUNTING_ACTION_ROLE_FORBIDDEN') &&
+          finAcctHandlerSrc.includes('ACCOUNTING_ACTION_TENANT_FORBIDDEN') &&
+          finAcctHandlerSrc.includes("'NGO_ADMIN'") &&
+          finGovHandlerSrc.includes('CROSS_TENANT_EXPORT_FORBIDDEN') &&
+          finGovHandlerSrc.includes('IMPORT_ROLE_FORBIDDEN') &&
+          finGovHandlerSrc.includes('CROSS_TENANT_IMPORT_FORBIDDEN'),
+        'Backend accounting & governance handlers must enforce cross-tenant and role 403 guards across finance, payments, exports & imports'
+      );
+      assert.ok(
+        finHoverSidebarSrc.includes("effectivePinned ? 'top-16 bottom-0 z-30' : 'inset-y-0 z-50'") &&
+          finKybPanelSrc.includes('space-y-6 min-w-0 overflow-x-hidden') &&
+          !finKybPanelSrc.includes('bg-white') &&
+          !finHoverSidebarSrc.includes('bg-white') &&
+          !finManifestBuilderSrc.includes('bg-white'),
+        'HoverHierarchySidebar and TenantKybVerificationPanel must enforce responsive pin/overflow guards with zero bg-white'
+      );
+
+      // 23. Strict Per-Tenant Login, Host-Only Cookie, Session Binding & Open-Redirect Prevention
+      assert.equal(sanitizeNextRedirectPath('https://evil.com/phish', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('//evil.com/phish', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('/\\evil.com', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('/%2f/evil.com', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('/javascript:alert(1)', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('/login?next=/portal', 'unicef'), null);
+      assert.equal(sanitizeNextRedirectPath('/api/v2/auth/me', 'unicef'), null);
+      assert.equal(
+        sanitizeNextRedirectPath('/ycg/portal?section=overview', 'unicef'),
+        null,
+        'Cross-tenant next= path jump (/ycg/portal from unicef) must be blocked'
+      );
+      assert.equal(
+        sanitizeNextRedirectPath('/portal?section=overview', 'unicef'),
+        '/portal?section=overview'
+      );
+      assert.equal(
+        sanitizeNextRedirectPath('/unicef/portal?section=tenders', 'unicef'),
+        '/unicef/portal?section=tenders'
+      );
+
+      const authMiddlewareSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../middleware.ts'),
+        'utf-8'
+      );
+      const authLoginViewSrc = fs.readFileSync(
+        path.resolve(__dirname, '../../components/PortalLoginView.tsx'),
+        'utf-8'
+      );
+      assert.ok(
+        directApiRouteSrc.includes('CROSS_TENANT_SESSION_MISMATCH') &&
+          directApiRouteSrc.includes('CROSS_TENANT_LOGIN_MISMATCH') &&
+          directApiRouteSrc.includes("route === 'auth/session/refresh' || route === 'auth/refresh'") &&
+          directApiRouteSrc.includes('return origHost === reqHost;') &&
+          !directApiRouteSrc.includes("return '.trucker-ye.online';"),
+        'route.ts must enforce host-only cookies, exact same-origin check, and 403 cross-tenant session/login mismatch guards'
+      );
+      assert.ok(
+        authMiddlewareSrc.includes('sanitizeNextRedirectPath') &&
+          authMiddlewareSrc.indexOf("reason: 'cross_tenant'") <
+            authMiddlewareSrc.indexOf("protectedMatch.section === 'tenders-portal'"),
+        'middleware.ts must enforce cross_tenant 403 BEFORE portal redirects and sanitize next= redirects'
+      );
+      assert.ok(
+        authLoginViewSrc.includes('sanitizeNextRedirectPath') &&
+          !authLoginViewSrc.includes('window.location.assign') &&
+          !authLoginViewSrc.includes('bg-white'),
+        'PortalLoginView must sanitize next= redirects, avoid external window.location.assign jumps, and have zero bg-white'
+      );
 
     } finally {
       store.users = store.users.filter((u) => u.id !== carrierUser.id && u.id !== whUser.id);

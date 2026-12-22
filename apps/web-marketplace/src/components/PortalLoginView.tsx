@@ -22,6 +22,7 @@ import {
   type TenantPublicProfile,
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { sanitizeNextRedirectPath } from '../lib/authRedirect';
 import { BrandLogo } from './BrandLogo';
 
 type PortalTab = 'SHIPPER' | 'TRUCKER';
@@ -101,12 +102,12 @@ export function PortalLoginView({
       if (params.get('expired') === '1') {
         setSessionExpired(true);
       }
-      const rawNext = params.get('next') || '';
-      if (rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.startsWith('/login')) {
-        setNextPath(rawNext);
+      const safeNext = sanitizeNextRedirectPath(params.get('next'), tenant?.slug);
+      if (safeNext) {
+        setNextPath(safeNext);
       }
     }
-  }, []);
+  }, [tenant?.slug]);
 
   // Quick Track Shipment widget state
   const [trackInput, setTrackInput] = useState('');
@@ -142,12 +143,12 @@ export function PortalLoginView({
 
       if (data.authenticated && data.user) {
         setSession(data.user, data.access_token);
-        const target = nextPath || data.redirect_path || '/account';
-        if (/^https?:\/\//i.test(target) && typeof window !== 'undefined') {
-          window.location.assign(target);
-        } else {
-          router.push(target);
-        }
+        const safeApiRedirect = sanitizeNextRedirectPath(
+          data.redirect_path,
+          tenant?.slug || data.user.tenant_slug
+        );
+        const target = nextPath || safeApiRedirect || (tenant ? '/portal' : '/account');
+        router.push(target);
       }
     } catch {
       setErrorMsg(t('Connection error during sign-in.', 'حدث خطأ في الاتصال أثناء تسجيل الدخول.'));

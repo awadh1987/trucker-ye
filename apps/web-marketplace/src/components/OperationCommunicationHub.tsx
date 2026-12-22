@@ -866,7 +866,7 @@ export function OperationCommunicationHub({
               type="email"
               value={omniEmail}
               onChange={(e) => setOmniEmail(e.target.value)}
-              placeholder="dispatch@partner.ye"
+              placeholder={t('partner@organization.com', 'البريد الإلكتروني للشريك')}
               dir="ltr"
               className="theme-input rounded-lg px-3 py-1.5 text-xs font-mono flex-1 min-w-0"
             />

@@ -20,8 +20,12 @@ import {
   Truck,
 } from 'lucide-react';
 import {
+  VIEWER_PERSONA_PROFILES,
   formatTruckPrimaryPrice,
+  getTenantCapabilityProfile,
   isTenantKybApproved,
+  resolveTenantBillingFinanceProfile,
+  resolveViewerPersona,
   type ShipmentSummary,
   type TenantDbRoutingPublic,
   type TenantHomeConfig,
@@ -56,6 +60,19 @@ export function TenantHomePageView({
 }: TenantHomePageViewProps) {
   const { t, locale, formatMoney, user, isStandaloneTenantHost } = useTrucker();
   const isAr = locale === 'ar';
+  const capability = useMemo(
+    () => getTenantCapabilityProfile(tenant.tenant_type),
+    [tenant.tenant_type]
+  );
+  const viewerPersona = useMemo(
+    () => resolveViewerPersona(capability.canonicalType),
+    [capability.canonicalType]
+  );
+  const personaMeta = VIEWER_PERSONA_PROFILES[viewerPersona];
+  const billingProfile = useMemo(
+    () => resolveTenantBillingFinanceProfile(capability.canonicalType),
+    [capability.canonicalType]
+  );
 
   const cfg: TenantHomeConfig = useMemo(
     () => ({
@@ -308,12 +325,21 @@ export function TenantHomePageView({
                     </a>
                   </div>
                 )}
-                <div className="flex items-center justify-between gap-2">
-                  <span>{t('Active Fleet Units', 'شاحنات الأسطول')}</span>
-                  <span className="font-mono font-bold text-[var(--text-primary)]" dir="ltr">
-                    {trucks.length}
-                  </span>
-                </div>
+                {capability.showsFleetWidgets ? (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t('Active Fleet Units', 'شاحنات الأسطول')}</span>
+                    <span className="font-mono font-bold text-[var(--text-primary)]" dir="ltr">
+                      {trucks.length}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span>{t('Workspace Scope', 'نطاق المؤسسة')}</span>
+                    <span className="font-bold text-amber-400">
+                      {t(personaMeta.workspaceBadgeEn, personaMeta.workspaceBadgeAr)}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -339,8 +365,8 @@ export function TenantHomePageView({
           </section>
         ) : null}
 
-        {/* Real Tenant Fleet & Service Showcase (Strictly Tenant-Scoped from trucker_tenant_<slug>) */}
-        {cfg.show_fleet_section !== false && (
+        {/* Real Tenant Fleet Showcase (Strictly ONLY for fleet-capable tenants; non-fleet tenants see persona-matched operations overview) */}
+        {capability.showsFleetWidgets && cfg.show_fleet_section !== false ? (
           <section className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -428,6 +454,28 @@ export function TenantHomePageView({
                 })}
               </div>
             )}
+          </section>
+        ) : (
+          <section className="rounded-3xl bg-slate-950/95 border border-amber-500/30 p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-2.5 py-1 text-[11px] font-bold text-emerald-300">
+                <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <span>{t(billingProfile.billingBadgeEn, billingProfile.billingBadgeAr)}</span>
+              </div>
+              <h2 className="text-lg font-extrabold text-slate-100">
+                {t(personaMeta.deskTitleEn, personaMeta.deskTitleAr)}
+              </h2>
+              <p className="text-xs text-slate-400 max-w-2xl">
+                {t(personaMeta.deskSubtitleEn, personaMeta.deskSubtitleAr)}
+              </p>
+            </div>
+            <Link
+              href={hrefFor('/client-portal')}
+              className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs whitespace-nowrap inline-flex items-center gap-2 transition-colors self-start md:self-center"
+            >
+              <span>{t('Open Partner & Client Portal', 'فتح بوابة الشركاء والعملاء')}</span>
+              <ArrowRight className="w-3.5 h-3.5 rtl:rotate-180" />
+            </Link>
           </section>
         )}
 

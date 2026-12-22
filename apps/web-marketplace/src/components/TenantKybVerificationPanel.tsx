@@ -215,23 +215,23 @@ export function TenantKybVerificationPanel({
   };
 
   return (
-    <section className="space-y-6">
+    <section className="space-y-6 min-w-0 overflow-x-hidden">
       {/* Status Banner */}
-      <div className="lightable-card rounded-3xl p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
-            <h2 className="text-lg font-extrabold flex items-center gap-2">
-              <FileCheck2 className="w-5 h-5" style={{ color: primaryColor }} />
-              <span>{t('Legal & Official KYB Verification', 'التوثيق القانوني والتراخيص الرسمية (KYB)')}</span>
+      <div className="lightable-card rounded-3xl p-5 sm:p-6 space-y-4 min-w-0 overflow-hidden">
+        <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 min-w-0">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <h2 className="text-lg font-extrabold flex items-start sm:items-center gap-2 break-words">
+              <FileCheck2 className="w-5 h-5 shrink-0 mt-0.5 sm:mt-0" style={{ color: primaryColor }} />
+              <span className="min-w-0 break-words">{t('Legal & Official KYB Verification', 'التوثيق القانوني والتراخيص الرسمية (KYB)')}</span>
             </h2>
-            <p className="text-xs theme-muted max-w-2xl">
+            <p className="text-xs theme-muted max-w-2xl break-words">
               {t(
                 'Upload your official commercial registrations, licenses, and government certificates. Once approved by Platform Admin, your organization receives the public "Approved" (معتمد رسمياً) stamp across your subdomain and the marketplace.',
                 'ارفع سجلك التجاري وتراخيصك وشهاداتك الحكومية الرسمية. فور مراجعتها واعتمادها من إدارة المنصة، ستحصل مؤسستك على ختم "معتمد رسمياً" على نطاقها الفرعي وفي السوق العام.'
               )}
             </p>
           </div>
-          <span className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border inline-flex items-center gap-1.5 ${statusInfo.tone}`}>
+          <span className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border inline-flex items-center gap-1.5 shrink-0 self-start max-w-full ${statusInfo.tone}`}>
             {dossier.kyb_status === 'APPROVED' ? (
               <ShieldCheck className="w-4 h-4" />
             ) : dossier.kyb_status === 'CHANGES_REQUESTED' || dossier.kyb_status === 'REJECTED' ? (
@@ -428,23 +428,23 @@ export function TenantKybVerificationPanel({
                   return (
                     <div
                       key={doc.id}
-                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                      className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs min-w-0"
                     >
-                      <div className="space-y-1">
-                        <div className="font-bold">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <div className="font-bold break-words">
                           {meta ? t(meta.label_en, meta.label_ar) : doc.doc_type}
                         </div>
-                        <div className="font-mono theme-muted" dir="ltr">
+                        <div className="font-mono theme-muted break-all" dir="ltr">
                           #{doc.document_number} · {doc.issuing_authority}
                           {doc.expiry_date ? ` · Exp: ${doc.expiry_date}` : ''}
                         </div>
                         {doc.reviewer_note && (
-                          <div className="text-rose-600 dark:text-rose-400 font-semibold">
+                          <div className="text-rose-600 dark:text-rose-400 font-semibold break-words">
                             {t('Reviewer:', 'المراجع:')} {doc.reviewer_note}
                           </div>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <span
                           className={`px-2.5 py-1 rounded-full text-[10px] font-bold ${doc.status === 'APPROVED'
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'

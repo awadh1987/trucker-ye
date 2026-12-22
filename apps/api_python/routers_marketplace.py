@@ -21,6 +21,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from apps.api_python.accounting_auth import (
+    VerifiedAccountingActor,
+    enforce_tenant_scope,
+    get_verified_accounting_actor,
+)
 from apps.api_python.accounting_service import (
     DEFAULT_COMMISSION_BPS,
     AccountingError,
@@ -350,12 +355,38 @@ async def update_truck_availability_status(
 # ==============================================================================
 
 
+SHIPMENT_PUBLISH_FORBIDDEN_ROLES = frozenset(
+    {
+        "VIEWER",
+        "READ_ONLY",
+        "AUDITOR",
+        "DRIVER",
+        "CARRIER_ADMIN",
+        "CARRIER_FLEET",
+        "OWNER_OPERATOR",
+        "SEA_CARRIER_LINE",
+        "AIR_CARRIER_CARGO",
+        "CUSTOMS_BROKER",
+    }
+)
+
+
 @router.post("/v2/shipments/publish", status_code=status.HTTP_201_CREATED)
 async def publish_shipment(
     body: PublishShipmentRequest,
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Pillar 2: Publish a bilingual freight load onto the open marketplace or private board."""
+    actor_role = actor.role.strip().upper()
+    if actor_role in SHIPMENT_PUBLISH_FORBIDDEN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Role '{actor_role}' is not permitted to publish shipper loads.",
+        )
+    scoped_tenant_id = enforce_tenant_scope(actor, body.shipper_tenant_id)
+    effective_shipper_tenant_id = scoped_tenant_id or body.shipper_tenant_id
+
     origin_hub = await _resolve_hub(session, None, body.origin_hub_code)
     dest_hub = await _resolve_hub(session, None, body.destination_hub_code)
     if origin_hub is None or dest_hub is None:
@@ -367,7 +398,7 @@ async def publish_shipment(
     reference_code = _generate_ref("SHP")
     shipment = Shipment(
         reference_code=reference_code,
-        shipper_tenant_id=body.shipper_tenant_id,
+        shipper_tenant_id=effective_shipper_tenant_id,
         origin_hub_id=origin_hub.id,
         destination_hub_id=dest_hub.id,
         origin_location=f"SRID=4326;POINT({origin_hub.longitude} {origin_hub.latitude})",

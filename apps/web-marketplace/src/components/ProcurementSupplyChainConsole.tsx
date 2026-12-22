@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import {
   AlertTriangle,
   Anchor,
+  ArrowUpRight,
   Award,
   CheckCircle2,
   ClipboardList,
@@ -20,6 +21,7 @@ import {
   PlusCircle,
   Receipt,
   RefreshCw,
+  Send,
   ShieldCheck,
   Sparkles,
   Truck,
@@ -73,6 +75,7 @@ import {
 } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
 import { isFreeTierCode } from '../lib/portalVisibility';
+import { exportMultiSheetExcel, exportRowsToPrintablePdf } from '../lib/excelPdfToolkit';
 import { PortalSidebarShell } from './PortalSidebarShell';
 import { GlobalPortCombobox } from './GlobalPortCombobox';
 import { ManifestAndRateCardBuilder } from './ManifestAndRateCardBuilder';
@@ -81,7 +84,9 @@ import { DynamicQuantitySlotsField } from './DynamicQuantitySlotsField';
 import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
 import { estimateCorridorRoadKm, findClientHub } from '../lib/hubsCatalog';
 
-type ProcurementTab = 'REQUISITIONS' | 'QUOTES_RFQ' | 'FULFILLMENT';
+type ProcurementTab = 'DIRECT_SHIPMENT' | 'REQUISITIONS' | 'QUOTES_RFQ' | 'FULFILLMENT';
+type DirectTransportMode = 'ROAD' | 'SEA' | 'AIR' | 'MULTIMODAL' | 'OTHER';
+type DirectBookingMode = 'PUBLIC_BID' | 'MANAGED_RATE' | 'DIRECT_RENTAL';
 
 interface ProcurementSupplyChainConsoleProps {
   tenantSlug?: string;
@@ -90,7 +95,10 @@ interface ProcurementSupplyChainConsoleProps {
   tenantNameAr?: string;
   isolatedDbName?: string;
   embedded?: boolean;
+  initialMode?: ProcurementTab;
+  focusDirectShipmentSignal?: number;
   onSwitchToTenders?: () => void;
+  onShipmentPublished?: (shipment: ShipmentSummary) => void;
 }
 
 interface EnrichedProcurementOrder extends ProcurementOrder {
@@ -160,7 +168,10 @@ export function ProcurementSupplyChainConsole({
   tenantNameAr,
   isolatedDbName,
   embedded = false,
+  initialMode,
+  focusDirectShipmentSignal,
   onSwitchToTenders,
+  onShipmentPublished,
 }: ProcurementSupplyChainConsoleProps) {
   const { t, locale, authFetch, user, authLoading, formatMoney, feeSchedule } = useTrucker();
   const router = useRouter();
@@ -189,6 +200,12 @@ export function ProcurementSupplyChainConsole({
   );
   const isNgoIssuer = viewerPersona === 'ISSUER_NGO';
   const isCommercialIssuer = viewerPersona === 'ISSUER_COMMERCIAL';
+  const canUseDirectShipmentMode =
+    !isNgoIssuer &&
+    (isCommercialIssuer ||
+      effectiveTenantType === 'FREIGHT_FORWARDER_3PL' ||
+      effectiveTenantType === 'WAREHOUSE_OPERATOR' ||
+      effectiveTenantType === 'PLATFORM_SUPER_ADMIN');
 
   const allowedModalities = useMemo<readonly TransportModalityCode[]>(
     () =>
@@ -206,7 +223,11 @@ export function ProcurementSupplyChainConsole({
     [isCommercialIssuer]
   );
 
-  const [activeTab, setActiveTab] = useState<ProcurementTab>('REQUISITIONS');
+  const [activeTab, setActiveTab] = useState<ProcurementTab>(() => {
+    if (initialMode) return initialMode;
+    return isCommercialIssuer ? 'DIRECT_SHIPMENT' : 'REQUISITIONS';
+  });
+  const directTitleInputRef = useRef<HTMLInputElement | null>(null);
   const hasInitializedTabRef = useRef(false);
   const [requisitions, setRequisitions] = useState<ProcurementRequisition[]>([]);
   const [quotes, setQuotes] = useState<ProcurementQuote[]>([]);
@@ -308,6 +329,174 @@ export function ProcurementSupplyChainConsole({
   const [prOtherDetail, setPrOtherDetail] = useState<Record<string, string>>({});
   const setOtherField = (field: string, val: string) =>
     setPrOtherDetail((prev) => ({ ...prev, [field]: val }));
+
+  // Direct Commercial Shipment Publishing State (SHIPPER_COMMERCIAL / 3PL / WH / ADMIN only — NEVER ISSUER_NGO)
+  const [directTitleAr, setDirectTitleAr] = useState('');
+  const [directTitleEn, setDirectTitleEn] = useState('');
+  const [directTransportMode, setDirectTransportMode] = useState<DirectTransportMode>('ROAD');
+  const [directCustomTransportMode, setDirectCustomTransportMode] = useState('');
+  const [directOriginPort, setDirectOriginPort] = useState('YEADE');
+  const [directOriginLabel, setDirectOriginLabel] = useState('Port of Aden');
+  const [directDestPort, setDirectDestPort] = useState('YESAH');
+  const [directDestLabel, setDirectDestLabel] = useState("Sana'a Inland Hub");
+  const [directQuantitySlots, setDirectQuantitySlots] = useState<QuantitySlotEntry[]>(() =>
+    getDefaultQuantitySlotsForTenant(effectiveTenantType, 'ROAD')
+  );
+  const [directIncoterm, setDirectIncoterm] = useState<string>('CIF');
+  const [directCustomIncoterm, setDirectCustomIncoterm] = useState('');
+  const [directBookingMode, setDirectBookingMode] = useState<DirectBookingMode>('PUBLIC_BID');
+  const [directPricingMode, setDirectPricingMode] = useState<string>('PER_LOAD');
+  const [directCustomPricingMode, setDirectCustomPricingMode] = useState('');
+  const [directTargetRateUsd, setDirectTargetRateUsd] = useState('1850');
+  const [directCurrency, setDirectCurrency] = useState<CurrencyCode>('USD');
+  const [directUrgency, setDirectUrgency] = useState<'STANDARD' | 'URGENT' | 'CRITICAL'>('STANDARD');
+  const [directRequiresTemp, setDirectRequiresTemp] = useState(false);
+  const [directTargetTempC, setDirectTargetTempC] = useState('4');
+  const [directPublicBoard, setDirectPublicBoard] = useState(true);
+  const [directPublishing, setDirectPublishing] = useState(false);
+  const [lastPublishedShipment, setLastPublishedShipment] = useState<ShipmentSummary | null>(null);
+
+  const directDerivedMetrics = useMemo(
+    () => deriveLegacyMetricsFromQuantitySlots(directQuantitySlots, DEFAULT_CBM_PER_FEU_RATIO),
+    [directQuantitySlots]
+  );
+
+  const directEscrowPreview = useMemo(() => {
+    const parsedUsd = Math.max(0, Number(directTargetRateUsd) || 0);
+    const grossCents = Math.round(parsedUsd * 100);
+    const feePct = isNgoIssuer ? 0 : capability.platformFeePct;
+    const platformFeeCents = Math.round((grossCents * feePct) / 100);
+    const carrierNetCents = Math.max(0, grossCents - platformFeeCents);
+    return {
+      grossCents,
+      escrowDepositCents: grossCents,
+      feePct,
+      platformFeeCents,
+      carrierNetCents,
+    };
+  }, [directTargetRateUsd, isNgoIssuer, capability.platformFeePct]);
+
+  useEffect(() => {
+    if (!focusDirectShipmentSignal || !canUseDirectShipmentMode || viewerIsVendor) return;
+    setActiveTab('DIRECT_SHIPMENT');
+    const timer = setTimeout(() => {
+      directTitleInputRef.current?.focus();
+    }, 60);
+    return () => clearTimeout(timer);
+  }, [focusDirectShipmentSignal, canUseDirectShipmentMode, viewerIsVendor]);
+
+  const handlePublishDirectShipment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canUseDirectShipmentMode || userAccess.isReadOnlyViewer) return;
+    const cleanAr = directTitleAr.trim() || directTitleEn.trim();
+    const cleanEn = directTitleEn.trim() || directTitleAr.trim();
+    if (cleanAr.length < 2) {
+      setFeedback({
+        kind: 'err',
+        text: t('Please enter a cargo description before publishing.', 'يرجى إدخال وصف الشحنة قبل النشر.'),
+      });
+      return;
+    }
+    const parsedRate = Number(directTargetRateUsd);
+    const targetRateCents =
+      Number.isFinite(parsedRate) && parsedRate > 0 ? Math.round(parsedRate * 100) : 145000;
+    const resolvedModality =
+      directTransportMode === 'OTHER'
+        ? directCustomTransportMode.trim() || 'MULTIMODAL'
+        : directTransportMode;
+    const resolvedIncoterm =
+      directIncoterm === 'OTHER'
+        ? directCustomIncoterm.trim().toUpperCase() || 'CIF'
+        : directIncoterm;
+    const resolvedPricingMode =
+      directPricingMode === 'OTHER' ? 'NEGOTIABLE_QUOTE' : (directPricingMode as TruckPricingMode);
+
+    setDirectPublishing(true);
+    setFeedback(null);
+    try {
+      const res = await authFetch('/v2/shipments/publish', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(tenantSlug ? { 'X-Tenant-Slug': tenantSlug } : {}),
+        },
+        body: JSON.stringify({
+          tenant_slug: tenantSlug,
+          title_en: cleanEn,
+          title_ar: cleanAr,
+          origin_hub_code: directOriginPort,
+          destination_hub_code: directDestPort,
+          origin_port_code: directOriginPort,
+          destination_port_code: directDestPort,
+          origin_label: directOriginLabel || directOriginPort,
+          destination_label: directDestLabel || directDestPort,
+          transport_mode: resolvedModality,
+          custom_transport_mode:
+            directTransportMode === 'OTHER' ? directCustomTransportMode.trim() || undefined : undefined,
+          incoterms_2020: resolvedIncoterm,
+          custom_incoterm:
+            directIncoterm === 'OTHER' ? directCustomIncoterm.trim() || undefined : undefined,
+          booking_mode: directBookingMode,
+          is_public_marketplace: directPublicBoard,
+          urgency: directUrgency,
+          quantity_slots: directQuantitySlots,
+          cargo_weight_kg: Math.max(100, directDerivedMetrics.weight_kg || 24000),
+          weight_mt: directDerivedMetrics.weight_mt || 24,
+          volume_cbm: directDerivedMetrics.volume_cbm || 48,
+          volume_m3: directDerivedMetrics.volume_m3 || 48,
+          pallet_count: directDerivedMetrics.pallet_count || 20,
+          pricing_mode: resolvedPricingMode,
+          currency: directCurrency,
+          target_rate_cents: targetRateCents,
+          target_rate_usd: targetRateCents / 100,
+          requires_temp_control: directRequiresTemp,
+          target_temp_celsius: directRequiresTemp ? Number(directTargetTempC) : null,
+          pricing_profile: {
+            pricing_mode: resolvedPricingMode,
+            custom_pricing_label:
+              directPricingMode === 'OTHER' ? directCustomPricingMode.trim() || undefined : undefined,
+            currency: directCurrency,
+            total_price: targetRateCents / 100,
+            transport_mode: resolvedModality,
+            incoterms_2020: resolvedIncoterm,
+            origin_port_code: directOriginPort,
+            destination_port_code: directDestPort,
+            quantity_slots: directQuantitySlots,
+            escrow_gl_account: '1010',
+          },
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({
+          kind: 'err',
+          text: String(
+            data?.detail || t('Could not publish direct shipment.', 'تعذر نشر الشحنة المباشرة.')
+          ),
+        });
+        return;
+      }
+      const published = data as ShipmentSummary;
+      setLastPublishedShipment(published);
+      onShipmentPublished?.(published);
+      setDirectTitleAr('');
+      setDirectTitleEn('');
+      setFeedback({
+        kind: 'ok',
+        text: t(
+          `Direct Shipment ${published.ref} published live to Active Shipments & Open Market (GL 1010 Escrow Ready).`,
+          `تم نشر الشحنة المباشرة ${published.ref} بنجاح وظهرت فوراً في الشحنات النشطة والسوق المفتوح (جاهزة لضمان GL 1010).`
+        ),
+      });
+    } catch {
+      setFeedback({
+        kind: 'err',
+        text: t('Network error publishing direct shipment.', 'خطأ في الاتصال أثناء نشر الشحنة المباشرة.'),
+      });
+    } finally {
+      setDirectPublishing(false);
+    }
+  };
 
   // Submit Quote Form
   const [quotePrId, setQuotePrId] = useState('');
@@ -747,9 +936,20 @@ export function ProcurementSupplyChainConsole({
       },
     ]
     : [
+      ...(canUseDirectShipmentMode
+        ? [
+          {
+            id: 'DIRECT_SHIPMENT',
+            label: t('Publish Direct Shipment', 'نشر شحنة مباشرة'),
+            icon: <Send className="w-4 h-4" />,
+          },
+        ]
+        : []),
       {
         id: 'REQUISITIONS',
-        label: t('Requisitions (PR) & Matching', 'طلبات الشراء ومطابقة الأسعار'),
+        label: isCommercialIssuer
+          ? t('Request Quotes (RFQ / PR)', 'طلب عرض سعر (RFQ / PR)')
+          : t('Requisitions (PR) & Matching', 'طلبات الشراء ومطابقة الأسعار'),
         icon: <ClipboardList className="w-4 h-4" />,
         badge: String(stats.total_prs),
       },
@@ -775,7 +975,9 @@ export function ProcurementSupplyChainConsole({
             `CARRIER / VENDOR VIEW · ${feeSchedule.tierNameEn}`,
             `عرض الناقل والمورد · ${feeSchedule.tierNameAr}`
           )
-          : t('$0 FREE BASE · SHIPPERS & UN/NGO', 'مجاني $0 للشاحنين والمنظمات')}
+          : isNgoIssuer
+            ? t('0% HUMANITARIAN FEE · RELIEF PROCUREMENT', 'عمولة 0% إغاثية · مشتريات إنسانية')
+            : t('COMMERCIAL SHIPPER DESK · GL 1010 ESCROW', 'مكتب الشاحن التجاري · ضمان GL 1010')}
       </span>
       {onSwitchToTenders ? (
         <button
@@ -803,6 +1005,64 @@ export function ProcurementSupplyChainConsole({
           </span>
         </Link>
       )}
+      <button
+        type="button"
+        onClick={() =>
+          exportMultiSheetExcel(
+            [
+              {
+                sheetName: 'Requisitions_PR',
+                rows: requisitions.map((r) => ({
+                  PR_No: r.pr_number,
+                  Title: r.title,
+                  Category: r.category,
+                  Origin: r.origin || r.origin_hub_code || '',
+                  Destination: r.destination || r.destination_hub_code || '',
+                  Stage: r.approval_stage,
+                  BudgetUsd: ((r.estimated_budget_cents || 0) / 100).toFixed(2),
+                })),
+              },
+              {
+                sheetName: 'Purchase_Orders_PO',
+                rows: orders.map((o) => ({
+                  PO_No: o.po_number,
+                  Vendor: o.vendor_name,
+                  Stage: o.supply_chain_stage,
+                  TotalUsd: ((o.total_amount_cents || 0) / 100).toFixed(2),
+                })),
+              },
+            ],
+            `${tenantSlug || 'tenant'}-procurement-${new Date().toISOString().slice(0, 10)}`
+          )
+        }
+        className="px-2.5 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+      >
+        <FileSpreadsheet className="w-3.5 h-3.5" />
+        <span>{t('Export .xlsx', 'تصدير Excel')}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() =>
+          exportRowsToPrintablePdf({
+            titleEn: `${tenantNameEn || tenantSlug || 'Organization'} — Procurement & Supply Chain Register`,
+            titleAr: `${tenantNameAr || tenantNameEn || tenantSlug || 'المؤسسة'} — سجل المشتريات وسلسلة الإمداد`,
+            subtitleEn: `PRs: ${requisitions.length} · Quotes: ${quotes.length} · POs: ${orders.length}`,
+            subtitleAr: `طلبات الشراء: ${requisitions.length} · العروض: ${quotes.length} · أوامر الشراء: ${orders.length}`,
+            rows: requisitions.map((r) => ({
+              PR: r.pr_number,
+              Title: r.title,
+              Route: `${r.origin_hub_code || r.origin} -> ${r.destination_hub_code || r.destination}`,
+              Stage: r.approval_stage,
+              Budget: formatMoney(r.estimated_budget_cents || 0),
+            })),
+            locale: isAr ? 'ar' : 'en',
+          })
+        }
+        className="px-2.5 py-1.5 rounded-xl border border-amber-500/35 bg-slate-900 hover:bg-amber-500/15 text-amber-300 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+      >
+        <FileText className="w-3.5 h-3.5" />
+        <span>{t('Export PDF', 'طباعة PDF')}</span>
+      </button>
       <button
         type="button"
         onClick={() => void loadWorkspace()}
@@ -889,6 +1149,530 @@ export function ProcurementSupplyChainConsole({
             </div>
           </div>
         </div>
+
+        {/* COMMERCIAL SHIPPER EXPLICIT 3-MODE PUBLISHING SWITCHER (Hidden for ISSUER_NGO & Vendors) */}
+        {canUseDirectShipmentMode && !viewerIsVendor && (
+          <div className="rounded-2xl border border-amber-500/30 bg-slate-950/90 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-extrabold text-amber-300 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 text-amber-400" />
+                  <span>
+                    {t(
+                      'Choose Your Commercial Publishing Mode',
+                      'اختر مسار النشر التجاري المناسب لشحنتك'
+                    )}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  {t(
+                    'Publish a spot/direct load immediately to the open market, collect competitive RFQ quotes, or launch a formal Tender / LTA.',
+                    'انشر شحنة مباشرة فوراً في السوق المفتوح، أو اطلب عروض أسعار (RFQ)، أو أطلق مناقصة وعقداً طويل الأجل (LTA).'
+                  )}
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg border border-emerald-500/35 bg-emerald-950/50 text-emerald-300 text-[10px] font-mono font-bold">
+                {t('GL 1010 ESCROW SEGREGATED', 'عزل ضمان GL 1010')}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setActiveTab('DIRECT_SHIPMENT')}
+                className={`rounded-xl border p-3.5 text-start transition-all cursor-pointer ${activeTab === 'DIRECT_SHIPMENT'
+                  ? 'border-amber-400 bg-amber-500/15 shadow-sm shadow-amber-500/10'
+                  : 'border-amber-500/20 bg-slate-900/70 hover:border-amber-500/50'
+                  }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-amber-300 inline-flex items-center gap-1.5">
+                    <Send className="w-3.5 h-3.5" />
+                    <span>{t('Publish Direct Shipment', 'نشر شحنة مباشرة')}</span>
+                  </span>
+                  {activeTab === 'DIRECT_SHIPMENT' && (
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 text-[10px] font-extrabold">
+                      {t('ACTIVE', 'نشط')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {t(
+                    'Instant live load on Open Market & Active Shipments (Sea, Air, Land, Multimodal).',
+                    'نشر فوري في الشحنات النشطة والسوق المفتوح (بري، بحري، جوي، متعدد الوسائط).'
+                  )}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('REQUISITIONS')}
+                className={`rounded-xl border p-3.5 text-start transition-all cursor-pointer ${activeTab === 'REQUISITIONS' || activeTab === 'QUOTES_RFQ'
+                  ? 'border-emerald-400 bg-emerald-500/15 shadow-sm shadow-emerald-500/10'
+                  : 'border-amber-500/20 bg-slate-900/70 hover:border-emerald-500/50'
+                  }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-emerald-300 inline-flex items-center gap-1.5">
+                    <ClipboardList className="w-3.5 h-3.5" />
+                    <span>{t('Request Quotes (RFQ)', 'طلب عرض سعر')}</span>
+                  </span>
+                  {(activeTab === 'REQUISITIONS' || activeTab === 'QUOTES_RFQ') && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500 text-slate-950 text-[10px] font-extrabold">
+                      {t('ACTIVE', 'نشط')}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1">
+                  {t(
+                    'Internal PR approval, carrier rate matching, multi-vendor RFQ quotes & PO award.',
+                    'اعتماد داخلي لطلب الشراء، مقارنة أسعار الناقلين، وعروض الموردين وإصدار PO.'
+                  )}
+                </p>
+              </button>
+
+              {onSwitchToTenders ? (
+                <button
+                  type="button"
+                  onClick={onSwitchToTenders}
+                  className="rounded-xl border border-amber-500/20 bg-slate-900/70 hover:border-sky-400/60 p-3.5 text-start transition-all cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-sky-300 inline-flex items-center gap-1.5">
+                      <Gavel className="w-3.5 h-3.5" />
+                      <span>{t('Tender / LTA', 'مناقصة / عقد طويل الأجل')}</span>
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-sky-400" />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {t(
+                      'Multi-lot sealed bids, technical/financial envelopes & long-term carrier contracts.',
+                      'عطاءات مختومة متعددة المجموعات ومظاريف فنية ومالية وعقود طويلة الأجل.'
+                    )}
+                  </p>
+                </button>
+              ) : (
+                <Link
+                  href={tenantSlug ? `/${tenantSlug}/portal?section=tenders` : '/tenders-portal'}
+                  className="rounded-xl border border-amber-500/20 bg-slate-900/70 hover:border-sky-400/60 p-3.5 text-start transition-all block"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-sky-300 inline-flex items-center gap-1.5">
+                      <Gavel className="w-3.5 h-3.5" />
+                      <span>{t('Tender / LTA', 'مناقصة / عقد طويل الأجل')}</span>
+                    </span>
+                    <ArrowUpRight className="w-3.5 h-3.5 text-sky-400" />
+                  </div>
+                  <p className="text-[11px] text-slate-400 mt-1">
+                    {t(
+                      'Multi-lot sealed bids, technical/financial envelopes & long-term carrier contracts.',
+                      'عطاءات مختومة متعددة المجموعات ومظاريف فنية ومالية وعقود طويلة الأجل.'
+                    )}
+                  </p>
+                </Link>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* TAB 0: DIRECT COMMERCIAL SHIPMENT PUBLISHER (SHIPPER_COMMERCIAL / 3PL / WH / ADMIN) */}
+        {activeTab === 'DIRECT_SHIPMENT' && canUseDirectShipmentMode && !viewerIsVendor && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            <form
+              onSubmit={handlePublishDirectShipment}
+              className="lg:col-span-8 rounded-2xl border border-amber-500/30 bg-slate-950/90 p-5 space-y-5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  {(tenantNameEn || tenantNameAr || isolatedDbName) && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono">
+                      {(tenantNameEn || tenantNameAr) && (
+                        <span className="px-2 py-0.5 rounded-md border border-amber-500/35 bg-amber-500/15 text-amber-300 font-bold">
+                          {t(tenantNameEn || tenantSlug || '', tenantNameAr || tenantNameEn || tenantSlug || '')}
+                        </span>
+                      )}
+                      <span className="px-2 py-0.5 rounded-md border border-slate-700 bg-slate-900 text-slate-300 font-bold">
+                        {viewerPersona}
+                      </span>
+                      {isolatedDbName && (
+                        <span
+                          className="px-2 py-0.5 rounded-md border border-emerald-500/35 bg-emerald-950/40 text-emerald-300 inline-flex items-center gap-1"
+                          dir="ltr"
+                        >
+                          <Database className="w-3 h-3" />
+                          <span>{isolatedDbName}</span>
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  <h2 className="text-base font-extrabold text-amber-300 flex items-center gap-2">
+                    <Send className="w-4 h-4 text-amber-400" />
+                    <span>
+                      {t(
+                        'Publish Direct Shipment — Live Commercial Load Board',
+                        'نشر شحنة مباشرة — الطرح الفوري في السوق التجاري والشحنات النشطة'
+                      )}
+                    </span>
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    {t(
+                      'Post cargo directly for verified carriers across Sea, Air, Land, or Multimodal corridors with Global Ports, dynamic unit slots, Incoterms® 2020, and GL 1010 escrow protection.',
+                      'اطرح شحنتك مباشرة للناقلين المعتمدين عبر الممرات البرية أو البحرية أو الجوية أو متعددة الوسائط مع الموانئ العالمية، وحدات الكمية المرنة، شروط Incoterms® 2020، وحماية الضمان GL 1010.'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                <div>
+                  <label className="font-bold text-slate-200 block mb-1">
+                    {t('Cargo Title (Arabic) *', 'وصف الشحنة (عربي) *')}
+                  </label>
+                  <input
+                    ref={directTitleInputRef}
+                    required
+                    value={directTitleAr}
+                    onChange={(e) => setDirectTitleAr(e.target.value)}
+                    placeholder={fieldPlaceholders.requisitionTitle}
+                    dir="rtl"
+                    className="w-full rounded-xl border border-amber-500/30 bg-slate-900/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-200 block mb-1">
+                    {t('Cargo Title (English)', 'وصف الشحنة (إنجليزي)')}
+                  </label>
+                  <input
+                    value={directTitleEn}
+                    onChange={(e) => setDirectTitleEn(e.target.value)}
+                    placeholder={t(
+                      'e.g. 2x40ft HC Construction Steel Aden -> Sanaa',
+                      'مثال: 2x40ft HC Commercial Cargo Aden -> Sanaa'
+                    )}
+                    dir="ltr"
+                    className="w-full rounded-xl border border-amber-500/30 bg-slate-900/90 px-3.5 py-2.5 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Transport Mode (Sea / Air / Land / Multimodal)', 'وسيلة النقل (بري / بحري / جوي / متعدد الوسائط)')}
+                    value={directTransportMode}
+                    onChange={(val) => {
+                      const nextMode = val as DirectTransportMode;
+                      setDirectTransportMode(nextMode);
+                      if (nextMode === 'ROAD' || nextMode === 'SEA' || nextMode === 'AIR') {
+                        setDirectQuantitySlots(getDefaultQuantitySlotsForTenant(effectiveTenantType, nextMode));
+                      }
+                    }}
+                    allowOther
+                    customValue={directCustomTransportMode}
+                    onCustomValueChange={setDirectCustomTransportMode}
+                    customPlaceholder={t('Specify custom transport mode...', 'أدخل وسيلة نقل مخصصة...')}
+                    options={[
+                      { value: 'ROAD', label: t('Land Overland Fleet (Trucks · CMR)', 'بري / شاحنات (CMR)') },
+                      { value: 'SEA', label: t('Sea Freight / Containers (B/L · FEU)', 'بحري / حاويات وتأجير (B/L · FEU)') },
+                      { value: 'AIR', label: t('Air Cargo / Charter (e-AWB · ULD)', 'جوي / شحن وULD (e-AWB)') },
+                      { value: 'MULTIMODAL', label: t('Multimodal Door-to-Door (Sea+Land / Air+Land)', 'متعدد الوسائط (بحري+بري / جوي+بري)') },
+                    ]}
+                  />
+                </div>
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Incoterms® 2020', 'شروط التجارة (Incoterms® 2020)')}
+                    value={directIncoterm}
+                    onChange={(val) => setDirectIncoterm(val)}
+                    allowOther
+                    customValue={directCustomIncoterm}
+                    onCustomValueChange={setDirectCustomIncoterm}
+                    customPlaceholder={t('Specify custom Incoterm (e.g. EXW, FCA)...', 'أدخل شرط Incoterm مخصص (مثل EXW، FCA)...')}
+                    options={[
+                      { value: 'CIF', label: 'CIF — Cost, Insurance & Freight' },
+                      { value: 'FOB', label: 'FOB — Free On Board' },
+                      { value: 'DPU', label: 'DPU — Delivered at Place Unloaded' },
+                      { value: 'DAP', label: 'DAP — Delivered at Place' },
+                      { value: 'DDP', label: 'DDP — Delivered Duty Paid' },
+                    ]}
+                  />
+                </div>
+
+                <div>
+                  <GlobalPortCombobox
+                    value={directOriginPort}
+                    onChange={(code, port) => {
+                      setDirectOriginPort(code);
+                      setDirectOriginLabel(port ? (isAr ? port.name_ar : port.name_en) : code);
+                    }}
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Origin Port / Airport / Border (UN/LOCODE · IATA)', 'ميناء / مطار / منفذ الانطلاق العالمي')}
+                    compact
+                  />
+                </div>
+
+                <div>
+                  <GlobalPortCombobox
+                    value={directDestPort}
+                    onChange={(code, port) => {
+                      setDirectDestPort(code);
+                      setDirectDestLabel(port ? (isAr ? port.name_ar : port.name_en) : code);
+                    }}
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Destination Port / Airport / Checkpoint', 'ميناء / مطار / نقطة التسليم العالمية')}
+                    compact
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <DynamicQuantitySlotsField
+                    locale={isAr ? 'ar' : 'en'}
+                    tenantType={effectiveTenantType}
+                    activeMode={
+                      directTransportMode === 'SEA' || directTransportMode === 'AIR' || directTransportMode === 'ROAD'
+                        ? directTransportMode
+                        : undefined
+                    }
+                    slots={directQuantitySlots}
+                    onChange={setDirectQuantitySlots}
+                    readOnly={userAccess.isReadOnlyViewer}
+                    showEscrow1010Badge
+                    compact
+                  />
+                </div>
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Booking & Dispatch Mode', 'نمط الحجز والطرح')}
+                    value={directBookingMode}
+                    onChange={(val) => setDirectBookingMode(val as DirectBookingMode)}
+                    options={[
+                      { value: 'PUBLIC_BID', label: t('Open Market Bidding (Compare Carrier Offers)', 'مزايدة في السوق المفتوح (مقارنة العروض)') },
+                      { value: 'MANAGED_RATE', label: t('Fixed Target Rate (Instant Carrier Book)', 'سعر ثابت مستهدف (حجز فوري)') },
+                      { value: 'DIRECT_RENTAL', label: t('Direct Charter / Dedicated Unit', 'تأجير مباشر / وحدة مخصصة') },
+                    ]}
+                  />
+                </div>
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Pricing Model', 'نموذج التسعير')}
+                    value={directPricingMode}
+                    onChange={(val) => setDirectPricingMode(val)}
+                    allowOther
+                    customValue={directCustomPricingMode}
+                    onCustomValueChange={setDirectCustomPricingMode}
+                    customPlaceholder={t('Specify custom pricing basis...', 'أدخل نموذج تسعير مخصص...')}
+                    options={PRICING_MODE_KEYS.map((pm) => ({
+                      value: pm,
+                      label: t(TRUCK_PRICING_MODE_LABELS[pm].en, TRUCK_PRICING_MODE_LABELS[pm].ar),
+                    }))}
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="font-bold text-slate-200 block mb-1">
+                      {t('Target Freight Rate', 'السعر المستهدف')}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      value={directTargetRateUsd}
+                      onChange={(e) => setDirectTargetRateUsd(e.target.value)}
+                      dir="ltr"
+                      className="w-full rounded-xl border border-amber-500/30 bg-slate-900/90 px-3 py-2 text-xs font-mono text-amber-300 focus:border-amber-400 focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <ObsidianSelect
+                      locale={isAr ? 'ar' : 'en'}
+                      label={t('Currency', 'العملة')}
+                      value={directCurrency}
+                      onChange={(val) => setDirectCurrency(val as CurrencyCode)}
+                      options={CURRENCY_CODES.map((c) => ({ value: c, label: c }))}
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <ObsidianSelect
+                    locale={isAr ? 'ar' : 'en'}
+                    label={t('Dispatch Urgency', 'أولوية الشحن')}
+                    value={directUrgency}
+                    onChange={(val) => setDirectUrgency(val as 'STANDARD' | 'URGENT' | 'CRITICAL')}
+                    options={[
+                      { value: 'STANDARD', label: t('Standard (24–48h Pickup)', 'قياسي (خلال 24–48 ساعة)') },
+                      { value: 'URGENT', label: t('Urgent (Priority Dispatch)', 'عاجل (أولوية فورية)') },
+                      { value: 'CRITICAL', label: t('Critical / Time-Definite', 'حرج / موعد صارم') },
+                    ]}
+                  />
+                </div>
+
+                <div className="sm:col-span-2 flex flex-wrap items-center gap-4 rounded-xl border border-amber-500/20 bg-slate-900/60 px-3.5 py-2.5">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directPublicBoard}
+                      onChange={(e) => setDirectPublicBoard(e.target.checked)}
+                      className="w-4 h-4 accent-amber-500"
+                    />
+                    <span>
+                      {t(
+                        'List immediately on Public Exchange (/market) & Carrier Load Board',
+                        'إدراج فوري في السوق العام (/market) ولوحة الشحنات للناقلين'
+                      )}
+                    </span>
+                  </label>
+
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directRequiresTemp}
+                      onChange={(e) => setDirectRequiresTemp(e.target.checked)}
+                      className="w-4 h-4 accent-amber-500"
+                    />
+                    <span>{t('Cold-Chain / Reefer (°C)', 'سلسلة تبريد (°C)')}</span>
+                  </label>
+                  {directRequiresTemp && (
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={directTargetTempC}
+                      onChange={(e) => setDirectTargetTempC(e.target.value)}
+                      dir="ltr"
+                      className="w-20 rounded-lg border border-amber-500/35 bg-slate-950 px-2 py-1 text-xs font-mono text-sky-300"
+                      aria-label={t('Target Temp °C', 'الحرارة المستهدفة °C')}
+                    />
+                  )}
+                </div>
+              </div>
+
+              {userAccess.canSubmitOperationsForms ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                  <button
+                    type="submit"
+                    disabled={directPublishing}
+                    className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-2 cursor-pointer transition-colors disabled:opacity-60"
+                  >
+                    <Send className="w-4 h-4" />
+                    <span>
+                      {directPublishing
+                        ? t('Publishing Direct Shipment...', 'جاري نشر الشحنة المباشرة...')
+                        : t('Publish Direct Shipment Now', 'نشر الشحنة المباشرة الآن')}
+                    </span>
+                  </button>
+                  <span className="text-[11px] text-slate-400">
+                    {t(
+                      'Scoped to your isolated tenant DB and immediately visible in Active Shipments.',
+                      'محفوظة في قاعدة بيانات مؤسستك المعزولة وتظهر فوراً في الشحنات النشطة.'
+                    )}
+                  </span>
+                </div>
+              ) : (
+                <div className="rounded-xl border border-slate-700 bg-slate-900/80 px-3.5 py-2.5 text-xs text-slate-400 flex items-center gap-2">
+                  <Lock className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>
+                    {t(
+                      'Read-only VIEWER role cannot publish shipments. Contact your tenant admin for operational permissions.',
+                      'دور المشاهد للقراءة فقط لا يسمح بنشر الشحنات. تواصل مع مدير المؤسسة لتفعيل الصلاحيات التشغيلية.'
+                    )}
+                  </span>
+                </div>
+              )}
+            </form>
+
+            {/* Right Column: Live GL 1010 Escrow Preview + Instant Published Card */}
+            <div className="lg:col-span-4 space-y-4">
+              <div className="rounded-2xl border border-emerald-500/30 bg-slate-950/90 p-5 space-y-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-extrabold text-emerald-300 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    <span>{t('GL 1010 Escrow Funding Preview', 'معاينة تمويل الضمان (GL 1010)')}</span>
+                  </h3>
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 font-mono text-[10px] font-bold">
+                    1010 TRUST
+                  </span>
+                </div>
+
+                <div className="space-y-2 text-xs">
+                  <div className="flex items-center justify-between py-1.5 border-b border-slate-800">
+                    <span className="text-slate-400">{t('Escrow Deposit (GL 1010)', 'إيداع الضمان المحمي (GL 1010)')}</span>
+                    <span className="font-mono font-extrabold text-amber-300" dir="ltr">
+                      {formatMoney(directEscrowPreview.escrowDepositCents)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1.5 border-b border-slate-800">
+                    <span className="text-slate-400">
+                      {t(`Platform Fee (${directEscrowPreview.feePct}%)`, `عمولة المنصة (${directEscrowPreview.feePct}%)`)}
+                    </span>
+                    <span className="font-mono font-bold text-slate-200" dir="ltr">
+                      {formatMoney(directEscrowPreview.platformFeeCents)}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between py-1.5">
+                    <span className="text-slate-400">{t('Net Carrier Payout on ePOD', 'صافي مستحق الناقل عند ePOD')}</span>
+                    <span className="font-mono font-extrabold text-emerald-400" dir="ltr">
+                      {formatMoney(directEscrowPreview.carrierNetCents)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-amber-500/20 bg-slate-900/80 p-3 text-[11px] text-slate-300 space-y-1">
+                  <div className="font-bold text-amber-300">
+                    {t('Strict US GAAP Account Segregation', 'فصل محاسبي صارم (US GAAP)')}
+                  </div>
+                  <p className="text-slate-400 leading-relaxed">
+                    {t(
+                      'Shipper escrow deposits are ring-fenced in GL 1010 (Escrow Trust) separate from GL 1000 (Operating Cash) and released strictly upon verified ePOD & official سند voucher.',
+                      'تُحفظ ودائع الضمان في حساب GL 1010 (أمانات الضمان) بشكل مستقل عن GL 1000 (النقد التشغيلي) ولا تُصرف إلا بعد تأكيد التسليم ePOD والسند الرسمي.'
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              {lastPublishedShipment && (
+                <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-amber-300 inline-flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                      <span>{t('Published Live!', 'تم النشر بنجاح!')}</span>
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-emerald-300" dir="ltr">
+                      {lastPublishedShipment.ref}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-200 font-bold">
+                    {t(lastPublishedShipment.titleEn, lastPublishedShipment.titleAr)}
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    {t(lastPublishedShipment.route, lastPublishedShipment.routeAr || lastPublishedShipment.route)}
+                  </div>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Link
+                      href={`/shipments/${lastPublishedShipment.id}`}
+                      className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs inline-flex items-center gap-1"
+                    >
+                      <span>{t('Open Shipment & Bids', 'فتح الشحنة والعروض')}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Link>
+                    <Link
+                      href="/market"
+                      className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-slate-950/70 text-amber-300 font-bold text-xs inline-flex items-center gap-1 hover:bg-amber-500/15"
+                    >
+                      <span>{t('View on Market', 'عرض في السوق')}</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </Link>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* TAB 1: REQUISITIONS (PR) & LIVE 9-MODEL RATE MATCHING */}
         {activeTab === 'REQUISITIONS' && (
@@ -1485,9 +2269,9 @@ export function ProcurementSupplyChainConsole({
                           <span>
                             {Array.isArray(pr.quantity_slots) && pr.quantity_slots.length > 0
                               ? (() => {
-                                  const m = deriveLegacyMetricsFromQuantitySlots(pr.quantity_slots);
-                                  return isAr ? m.summary_ar : m.summary_en;
-                                })()
+                                const m = deriveLegacyMetricsFromQuantitySlots(pr.quantity_slots);
+                                return isAr ? m.summary_ar : m.summary_en;
+                              })()
                               : `${pr.weight_mt} MT · ${pr.pallet_count} ${t('Pallets', 'طبلية')} · ${pr.volume_cbm} CBM`}
                           </span>
                           {pr.donor_or_cost_center && (

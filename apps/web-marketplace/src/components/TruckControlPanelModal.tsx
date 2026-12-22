@@ -82,6 +82,7 @@ export function TruckControlPanelModal({
   const [model, setModel] = useState(truck.model || '');
   const [plate, setPlate] = useState(truck.plate || '');
   const [type, setType] = useState(truck.type || 'FLATBED_12M');
+  const [customEquipmentLabel, setCustomEquipmentLabel] = useState(rp.custom_equipment_label || '');
   const [payloadKg, setPayloadKg] = useState(String(truck.payloadKg || 30000));
   const [driver, setDriver] = useState(truck.driver || '');
   const [license, setLicense] = useState(rp.driver_license_no || truck.license || '');
@@ -149,6 +150,7 @@ export function TruckControlPanelModal({
       const richPayload: TruckRichProfile = {
         year: year ? Number(year) : undefined,
         vin_or_chassis: vin.trim() || undefined,
+        custom_equipment_label: type === 'OTHER' ? customEquipmentLabel.trim() || undefined : undefined,
         dimensions_m: dimensionsM.trim() || undefined,
         pallet_capacity: palletCapacity ? Number(palletCapacity) : undefined,
         cbm_capacity: cbmCapacity ? Number(cbmCapacity) : undefined,
@@ -553,7 +555,15 @@ export function TruckControlPanelModal({
 
                 <div className="space-y-1">
                   <span className="font-bold theme-muted block">{t('Truck / Equipment Class', 'فئة الشاحنة والمعدة')}</span>
-                  <EquipmentSelect value={type} onChange={setType} locale={locale} compact />
+                  <EquipmentSelect
+                    value={type}
+                    onChange={setType}
+                    locale={locale}
+                    compact
+                    allowOther
+                    customEquipmentLabel={customEquipmentLabel}
+                    onCustomEquipmentLabelChange={setCustomEquipmentLabel}
+                  />
                 </div>
 
                 <label className="space-y-1">

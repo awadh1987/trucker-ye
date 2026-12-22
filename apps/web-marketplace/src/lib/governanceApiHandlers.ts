@@ -140,7 +140,33 @@ export async function handleGovernanceGet(req: NextRequest, path: string[]): Pro
     const kind: BrandedDocumentKind = allowedKinds.includes(rawKind as BrandedDocumentKind)
       ? (rawKind as BrandedDocumentKind)
       : 'FREIGHT_INVOICE';
-    const tenantSlug = req.nextUrl.searchParams.get('tenantSlug') || user?.tenant_slug;
+    const requestedTenantSlug = (req.nextUrl.searchParams.get('tenantSlug') || '').trim().toLowerCase();
+    if (
+      !isPlatformOrSuperAdmin(user) &&
+      requestedTenantSlug &&
+      requestedTenantSlug !== (user.tenant_slug || '').toLowerCase()
+    ) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_EXPORT_FORBIDDEN',
+          detail: 'Forbidden: Cross-tenant document export is blocked.',
+        },
+        { status: 403 }
+      );
+    }
+    const targetShipment = findShipmentByAnyIdentifier(operationId);
+    if (targetShipment && !canAccessShipment(user, targetShipment)) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_EXPORT_FORBIDDEN',
+          detail: 'Forbidden: You are not authorized to export documents for another tenant shipment.',
+        },
+        { status: 403 }
+      );
+    }
+    const tenantSlug = isPlatformOrSuperAdmin(user)
+      ? requestedTenantSlug || user.tenant_slug
+      : user.tenant_slug;
     const doc = buildBrandedDocument({ operationId, kind, issuerTenantSlug: tenantSlug });
     if (!doc) {
       return NextResponse.json({ detail: 'Operation not found for branded document.' }, { status: 404 });
@@ -150,6 +176,16 @@ export async function handleGovernanceGet(req: NextRequest, path: string[]): Pro
 
   // GET /api/v2/governance/evidence-bundle/:operationId
   if (path[1] === 'evidence-bundle' && path[2]) {
+    const targetShipment = findShipmentByAnyIdentifier(path[2]);
+    if (targetShipment && !canAccessShipment(user, targetShipment)) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_EXPORT_FORBIDDEN',
+          detail: 'Forbidden: Cross-tenant evidence bundle export is blocked.',
+        },
+        { status: 403 }
+      );
+    }
     const bundle = buildDisputeEvidenceBundle(path[2]);
     if (!bundle) {
       return NextResponse.json({ detail: 'Operation not found for evidence bundle.' }, { status: 404 });
@@ -163,18 +199,27 @@ export async function handleGovernanceGet(req: NextRequest, path: string[]): Pro
     const visibleShipments = store.shipments.filter((s) => {
       if (s.deleted) return false;
       if (!includeArchived && s.archived) return false;
-      if (!user) return true;
       if (isPlatformOrSuperAdmin(user)) return true;
       return canAccessShipment(user, s);
     });
+    const visibleShipmentIds = new Set(visibleShipments.map((s) => s.id));
     const summaries = visibleShipments
       .map((s) => computeOperationPaymentSummary(s.id))
       .filter((x): x is NonNullable<typeof x> => Boolean(x));
+    const scopedTransactions = isPlatformOrSuperAdmin(user)
+      ? gov.paymentTransactions.slice(0, 40)
+      : gov.paymentTransactions
+          .filter(
+            (tx) =>
+              visibleShipmentIds.has(tx.operationId) ||
+              (tx.tenantSlug || '').toLowerCase() === (user.tenant_slug || '').toLowerCase()
+          )
+          .slice(0, 40);
 
     return NextResponse.json({
       paymentMethods: PAYMENT_METHOD_CATALOG,
       summaries,
-      recentTransactions: gov.paymentTransactions.slice(0, 40),
+      recentTransactions: scopedTransactions,
     });
   }
 
@@ -1394,6 +1439,32 @@ export async function handleGovernancePost(
   // 10. EXCEL / CSV BULK IMPORT VALIDATE & COMMIT
   // --------------------------------------------------------------------------
   if (sub === 'import/validate' || sub === 'import/commit') {
+    const requestedImportTenant = String(body.tenantSlug || body.tenant_slug || '').trim().toLowerCase();
+    if (
+      !isPlatformOrSuperAdmin(user) &&
+      requestedImportTenant &&
+      requestedImportTenant !== (user.tenant_slug || '').toLowerCase()
+    ) {
+      return NextResponse.json(
+        {
+          code: 'CROSS_TENANT_IMPORT_FORBIDDEN',
+          detail: 'Forbidden: Cross-tenant bulk import is blocked.',
+        },
+        { status: 403 }
+      );
+    }
+    if (sub === 'import/commit') {
+      const upperRole = (user.role || '').trim().toUpperCase();
+      if (upperRole === 'VIEWER' || upperRole === 'READ_ONLY' || upperRole === 'AUDITOR') {
+        return NextResponse.json(
+          {
+            code: 'IMPORT_ROLE_FORBIDDEN',
+            detail: `Forbidden: Read-only role '${user.role}' cannot commit spreadsheet imports.`,
+          },
+          { status: 403 }
+        );
+      }
+    }
     const entityType = String(body.entityType || 'SHIPMENTS').toUpperCase() as BulkImportEntityType;
     const rawRows = Array.isArray(body.rows) ? body.rows.slice(0, 200) : [];
     if (rawRows.length === 0) {

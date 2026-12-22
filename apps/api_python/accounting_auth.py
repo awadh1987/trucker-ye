@@ -30,6 +30,9 @@ ACCOUNTING_READ_ROLES = frozenset(
         "TENANT_ADMIN",
         "SHIPPER_ADMIN",
         "CARRIER_ADMIN",
+        "NGO_ADMIN",
+        "BROKER_AGENT",
+        "WAREHOUSE_ADMIN",
     }
 )
 ACCOUNTING_POST_ROLES = frozenset(

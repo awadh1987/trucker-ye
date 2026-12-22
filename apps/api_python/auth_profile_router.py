@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from dotenv import load_dotenv
-from fastapi import APIRouter, File, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
 from geoalchemy2 import Geography
 from pydantic import BaseModel, Field
@@ -141,19 +141,63 @@ def _mask_phone(phone: str) -> str:
     return f"{cleaned[:5]} *** **{cleaned[-2:]}"
 
 
-def _create_session(user_id: str) -> str:
+def _extract_request_tenant_slug(request: Request | None, explicit_slug: str = "") -> str:
+    """Resolve the organization slug bound to the incoming Host / tenant headers."""
+    host_slug = ""
+    if request is not None:
+        raw_host = (
+            request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        ).split(",")[0].strip().lower()
+        hostname = raw_host.split(":")[0]
+        if hostname.endswith(".trucker-ye.online"):
+            sub = hostname[: -len(".trucker-ye.online")]
+            if sub and sub != "www" and "." not in sub and sub not in RESERVED_SLUGS:
+                host_slug = _normalize_slug(sub)
+        if not host_slug:
+            hdr_sub = (request.headers.get("x-trucker-tenant-subdomain") or "").strip()
+            if hdr_sub and hdr_sub.lower() not in RESERVED_SLUGS:
+                host_slug = _normalize_slug(hdr_sub)
+    body_slug = _normalize_slug(explicit_slug) if explicit_slug else ""
+    if host_slug and body_slug and host_slug != body_slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Host organization '{host_slug}' does not match '{body_slug}'.",
+        )
+    if host_slug:
+        return host_slug
+    if body_slug:
+        return body_slug
+    if request is not None:
+        hdr_slug = (request.headers.get("x-tenant-slug") or "").strip()
+        if hdr_slug and hdr_slug.lower() not in RESERVED_SLUGS:
+            return _normalize_slug(hdr_slug)
+    return ""
+
+
+def _create_session(
+    user_id: str,
+    *,
+    tenant_id: str = "",
+    tenant_slug: str = "",
+    tenant_type: str = "",
+    role: str = "",
+) -> str:
     raw = f"trk_{secrets.token_urlsafe(32)}"
     token_hash = _hmac_hex(raw)
     now = time.time()
     _SESSIONS[token_hash] = {
         "user_id": user_id,
+        "tenant_id": tenant_id,
+        "tenant_slug": _normalize_slug(tenant_slug) if tenant_slug else "",
+        "tenant_type": tenant_type,
+        "role": role.strip().upper(),
         "created_at": now,
         "expires_at": now + SESSION_TTL_SECONDS,
     }
     return raw
 
 
-def _resolve_session_user_id(authorization: str | None) -> str | None:
+def _resolve_session_record(authorization: str | None) -> dict[str, Any] | None:
     if not authorization or not authorization.lower().startswith("bearer "):
         return None
     raw = authorization[7:].strip()
@@ -165,7 +209,33 @@ def _resolve_session_user_id(authorization: str | None) -> str | None:
     if time.time() > rec["expires_at"]:
         _SESSIONS.pop(_hmac_hex(raw), None)
         return None
-    return rec["user_id"]
+    return rec
+
+
+def _resolve_session_user_id(authorization: str | None) -> str | None:
+    rec = _resolve_session_record(authorization)
+    return rec["user_id"] if rec else None
+
+
+def _assert_session_matches_request_tenant(
+    request: Request | None,
+    session_rec: dict[str, Any],
+    *,
+    fallback_slug: str = "",
+    fallback_role: str = "",
+) -> None:
+    req_slug = _extract_request_tenant_slug(request)
+    if not req_slug:
+        return
+    role = (session_rec.get("role") or fallback_role or "").strip().upper()
+    if role in ("SUPER_ADMIN", "PLATFORM_OPS"):
+        return
+    sess_slug = _normalize_slug(str(session_rec.get("tenant_slug") or fallback_slug or ""))
+    if not sess_slug or sess_slug != req_slug:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Forbidden: Session bound to '{sess_slug or 'unknown'}' cannot be used on '{req_slug}'.",
+        )
 
 
 def _revoke_all_sessions(user_id: str) -> int:
@@ -822,7 +892,13 @@ async def register_user(p: RegisterReq):
             "onboarding_completed": False,
             "notification_preferences": {"in_app": True, "whatsapp": True, "email": True},
         }
-        token = _create_session(uid)
+        token = _create_session(
+            uid,
+            tenant_id=str(tenant.id),
+            tenant_slug=slug,
+            tenant_type=canonical_t,
+            role=u_role.value,
+        )
         payload = {
             "authenticated": True,
             "requires_2fa": False,
@@ -837,7 +913,8 @@ async def register_user(p: RegisterReq):
 
 
 @router.post("/auth/login")
-async def login_user(p: LoginReq):
+async def login_user(p: LoginReq, request: Request):
+    scoped_slug = _extract_request_tenant_slug(request, p.tenant_slug)
     eng, sf = _sf()
     async with eng.begin() as c:
         await c.run_sync(Base.metadata.create_all)
@@ -850,9 +927,16 @@ async def login_user(p: LoginReq):
             await eng.dispose()
             raise HTTPException(status_code=401, detail="Invalid email/phone or password.")
         tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
-        if p.tenant_slug and tenant and tenant.slug != _normalize_slug(p.tenant_slug) and u.role != UserRole.SUPER_ADMIN:
+        if (
+            scoped_slug
+            and u.role != UserRole.SUPER_ADMIN
+            and (not tenant or _normalize_slug(tenant.slug) != scoped_slug)
+        ):
             await eng.dispose()
-            raise HTTPException(status_code=403, detail="Account does not belong to this organization.")
+            raise HTTPException(
+                status_code=403,
+                detail=f"Account does not belong to organization '{scoped_slug}'.",
+            )
 
         uid = str(u.id)
         extras = _USER_EXTRAS.get(uid, {})
@@ -879,13 +963,29 @@ async def login_user(p: LoginReq):
                 await eng.dispose()
                 return {"authenticated": False, "requires_2fa": True, "challenge": challenge}
 
-        token = _create_session(uid)
+        tenant_type_val = (
+            getattr(tenant, "canonical_tenant_type", None)
+            or (tenant.tenant_type.value if tenant else "")
+        )
+        token = _create_session(
+            uid,
+            tenant_id=str(u.tenant_id) if u.tenant_id else "",
+            tenant_slug=tenant.slug if tenant else "",
+            tenant_type=str(tenant_type_val),
+            role=u.role.value,
+        )
         ud = _user_dict(u, tenant)
         res = {
             "authenticated": True,
             "requires_2fa": False,
             "access_token": token,
             "user": ud,
+            "session_scope": {
+                "tenant_id": str(u.tenant_id) if u.tenant_id else "",
+                "tenant_slug": tenant.slug if tenant else "",
+                "tenant_type": str(tenant_type_val),
+                "role": u.role.value,
+            },
             "redirect_path": _redirect_for_role(ud["active_role"]),
         }
     await eng.dispose()
@@ -900,10 +1000,11 @@ async def logout_user(authorization: str | None = Header(default=None)):
 
 
 @router.get("/auth/me")
-async def get_current_user(authorization: str | None = Header(default=None)):
-    uid = _resolve_session_user_id(authorization)
-    if not uid:
+async def get_current_user(request: Request, authorization: str | None = Header(default=None)):
+    rec = _resolve_session_record(authorization)
+    if not rec:
         raise HTTPException(status_code=401, detail="Not authenticated.")
+    uid = rec["user_id"]
     eng, sf = _sf()
     async with sf() as db:
         u = await db.scalar(select(User).where(User.id == uuid.UUID(uid)))
@@ -911,12 +1012,79 @@ async def get_current_user(authorization: str | None = Header(default=None)):
             await eng.dispose()
             raise HTTPException(status_code=401, detail="Session user not found.")
         tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request,
+            rec,
+            fallback_slug=tenant.slug if tenant else "",
+            fallback_role=u.role.value,
+        )
         ud = _user_dict(u, tenant)
+        tenant_type_val = (
+            getattr(tenant, "canonical_tenant_type", None)
+            or (tenant.tenant_type.value if tenant else "")
+        )
     await eng.dispose()
     return {
         "authenticated": True,
         "user": ud,
+        "session_scope": {
+            "tenant_id": str(u.tenant_id) if u.tenant_id else "",
+            "tenant_slug": tenant.slug if tenant else "",
+            "tenant_type": str(tenant_type_val),
+            "role": u.role.value,
+        },
         "redirect_path": _redirect_for_role(ud["active_role"]),
+    }
+
+
+@router.post("/auth/refresh")
+@router.post("/auth/session/refresh")
+async def refresh_session_token(
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    rec = _resolve_session_record(authorization)
+    if not rec:
+        raise HTTPException(status_code=401, detail="Session expired or not authenticated.")
+    uid = rec["user_id"]
+    eng, sf = _sf()
+    async with sf() as db:
+        u = await db.scalar(select(User).where(User.id == uuid.UUID(uid)))
+        if not u or not u.is_active:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Session user inactive or not found.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request,
+            rec,
+            fallback_slug=tenant.slug if tenant else "",
+            fallback_role=u.role.value,
+        )
+        tenant_type_val = (
+            getattr(tenant, "canonical_tenant_type", None)
+            or (tenant.tenant_type.value if tenant else "")
+        )
+        if authorization and authorization.lower().startswith("bearer "):
+            _SESSIONS.pop(_hmac_hex(authorization[7:].strip()), None)
+        fresh_token = _create_session(
+            str(u.id),
+            tenant_id=str(u.tenant_id) if u.tenant_id else "",
+            tenant_slug=tenant.slug if tenant else "",
+            tenant_type=str(tenant_type_val),
+            role=u.role.value,
+        )
+        ud = _user_dict(u, tenant)
+    await eng.dispose()
+    return {
+        "refreshed": True,
+        "access_token": fresh_token,
+        "user": ud,
+        "session_scope": {
+            "tenant_id": str(u.tenant_id) if u.tenant_id else "",
+            "tenant_slug": tenant.slug if tenant else "",
+            "tenant_type": str(tenant_type_val),
+            "role": u.role.value,
+        },
     }
 
 

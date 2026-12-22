@@ -841,3 +841,180 @@ def test_phase12_pg_platform_router_blocks_non_fleet_truck_registration() -> Non
     idx_forbidden = router_src.index("TENANT_TYPE_FLEET_FORBIDDEN")
     idx_quota = router_src.index("FREE_PLAN_TRUCK_LIMIT_REACHED")
     assert idx_forbidden < idx_quota, "Non-fleet 403 check must execute BEFORE 402 Fleet Pro quota check"
+
+
+@pytest.mark.asyncio
+async def test_phase12_direct_shipment_publish_scope_and_role_guards(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify POST /v2/shipments/publish enforces authentication, role guards (VIEWER/CARRIER -> 403), and enforce_tenant_scope."""
+    from datetime import datetime, timedelta, timezone
+
+    from apps.api_python.models import TruckType, get_async_session
+
+    monkeypatch.setenv("JWT_SECRET_KEY", "test_phase12_direct_publish_secret_key_64chars_ok")
+    app.dependency_overrides[get_async_session] = lambda: db_session
+    now = datetime.now(timezone.utc)
+    tid_shipper = uuid.uuid4()
+    tid_other = uuid.uuid4()
+    uid = uuid.uuid4()
+
+    payload = {
+        "shipper_tenant_id": str(tid_shipper),
+        "origin_hub_code": "YE-ADE",
+        "destination_hub_code": "YE-SAH",
+        "origin_address_en": "Aden Port",
+        "origin_address_ar": "ميناء عدن",
+        "destination_address_en": "Sanaa Hub",
+        "destination_address_ar": "صنعاء",
+        "title_en": "Commercial Steel Coils",
+        "title_ar": "لفائف حديد تجارية",
+        "commodity_category": "INDUSTRIAL_CARGO",
+        "required_truck_type": TruckType.FLATBED_12M.value,
+        "cargo_weight_kg": 22000,
+        "cargo_volume_cbm": "44.00",
+        "pickup_window_start": now.isoformat(),
+        "pickup_window_end": (now + timedelta(hours=12)).isoformat(),
+        "delivery_deadline_at": (now + timedelta(days=2)).isoformat(),
+        "target_rate_cents": 185000,
+        "shipper_contact_phone": "+967777112233",
+        "consignee_contact_phone": "+967777445566",
+    }
+
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            # 1. Unauthenticated -> 401
+            r_unauth = await client.post("/v2/shipments/publish", json=payload)
+            assert r_unauth.status_code == 401
+
+            # 2. Read-only VIEWER -> 403
+            hdr_viewer = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid, role='VIEWER', email='viewer@ycg.ye', tenant_id=tid_shipper, tenant_slug='ycg')}"
+            }
+            r_viewer = await client.post("/v2/shipments/publish", headers=hdr_viewer, json=payload)
+            assert r_viewer.status_code == 403
+
+            # 3. Pure carrier role (CARRIER_ADMIN) -> 403
+            hdr_carrier = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid, role='CARRIER_ADMIN', email='ops@wac.ye', tenant_id=tid_shipper, tenant_slug='wac')}"
+            }
+            r_carrier = await client.post("/v2/shipments/publish", headers=hdr_carrier, json=payload)
+            assert r_carrier.status_code == 403
+
+            # 4. Cross-tenant SHIPPER_ADMIN attempting to publish under another tenant_id -> 403
+            hdr_cross = {
+                "Authorization": f"Bearer {create_accounting_jwt(user_id=uid, role='SHIPPER_ADMIN', email='ops@other.ye', tenant_id=tid_other, tenant_slug='other-shipper')}"
+            }
+            r_cross = await client.post("/v2/shipments/publish", headers=hdr_cross, json=payload)
+            assert r_cross.status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_phase12_auth_session_tenant_binding_and_host_isolation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify auth_profile_router binds sessions to tenant_id/slug/type/role and returns 403 on cross-tenant Host mismatch."""
+    from apps.api_python import auth_profile_router as apr
+
+    db_file = tmp_path / "auth_isolation_test.db"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("JWT_SECRET_KEY", "test_phase12_auth_isolation_secret_key_64chars_ok")
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Register UN_NGO tenant (unicef-test)
+        reg = await client.post(
+            "/api/v2/auth/register",
+            json={
+                "track": "NGO_HUMANITARIAN",
+                "full_name_ar": "منسق اليونيسف",
+                "full_name_en": "UNICEF Ops",
+                "company_name_ar": "يونيسف",
+                "company_name_en": "UNICEF Test Org",
+                "tenant_slug": "unicef-test",
+                "email": "ops@unicef-test.org",
+                "phone": "+967771000111",
+                "password": "StrongPassword!123",
+                "confirm_password": "StrongPassword!123",
+            },
+        )
+        assert reg.status_code == 201
+        reg_data = reg.json()
+        token = reg_data["access_token"]
+        rec = apr._resolve_session_record(f"Bearer {token}")
+        assert rec is not None
+        assert rec["tenant_slug"] == "unicef-test"
+        assert rec["tenant_type"] == "UN_NGO_HUMANITARIAN"
+        assert rec["role"] == "NGO_ADMIN"
+        assert len(rec["tenant_id"]) > 10
+
+        # 2. Cross-tenant login attempt on mismatched Host (ycg.trucker-ye.online) -> 403
+        r_login_cross = await client.post(
+            "/api/v2/auth/login",
+            headers={"X-Forwarded-Host": "ycg.trucker-ye.online"},
+            json={
+                "identifier": "ops@unicef-test.org",
+                "password": "StrongPassword!123",
+            },
+        )
+        assert r_login_cross.status_code == 403
+
+        # 3. Same-tenant login on matching Host (unicef-test.trucker-ye.online) -> 200 with session_scope
+        r_login_ok = await client.post(
+            "/api/v2/auth/login",
+            headers={"X-Forwarded-Host": "unicef-test.trucker-ye.online"},
+            json={
+                "identifier": "ops@unicef-test.org",
+                "password": "StrongPassword!123",
+                "tenant_slug": "unicef-test",
+            },
+        )
+        assert r_login_ok.status_code == 200
+        tok2 = r_login_ok.json()["access_token"]
+        assert r_login_ok.json()["session_scope"]["tenant_slug"] == "unicef-test"
+
+        # 4. Cross-tenant /auth/me token replay on ycg.trucker-ye.online -> 403
+        r_me_cross = await client.get(
+            "/api/v2/auth/me",
+            headers={
+                "Authorization": f"Bearer {tok2}",
+                "X-Forwarded-Host": "ycg.trucker-ye.online",
+            },
+        )
+        assert r_me_cross.status_code == 403
+
+        # 5. Same-tenant /auth/me on unicef-test.trucker-ye.online -> 200
+        r_me_ok = await client.get(
+            "/api/v2/auth/me",
+            headers={
+                "Authorization": f"Bearer {tok2}",
+                "X-Forwarded-Host": "unicef-test.trucker-ye.online",
+            },
+        )
+        assert r_me_ok.status_code == 200
+
+        # 6. Cross-tenant /auth/refresh token replay on ycg.trucker-ye.online -> 403
+        r_ref_cross = await client.post(
+            "/api/v2/auth/refresh",
+            headers={
+                "Authorization": f"Bearer {tok2}",
+                "X-Forwarded-Host": "ycg.trucker-ye.online",
+            },
+        )
+        assert r_ref_cross.status_code == 403
+
+        # 7. Same-tenant /auth/refresh on unicef-test.trucker-ye.online -> 200 + rotated token
+        r_ref_ok = await client.post(
+            "/api/v2/auth/refresh",
+            headers={
+                "Authorization": f"Bearer {tok2}",
+                "X-Forwarded-Host": "unicef-test.trucker-ye.online",
+            },
+        )
+        assert r_ref_ok.status_code == 200
+        assert r_ref_ok.json()["refreshed"] is True
+        assert r_ref_ok.json()["access_token"] != tok2
+        assert r_ref_ok.json()["session_scope"]["tenant_slug"] == "unicef-test"

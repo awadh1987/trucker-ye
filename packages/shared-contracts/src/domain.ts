@@ -135,6 +135,8 @@ export interface TruckRichProfile {
   primary_photo_url?: string;
   photo_urls?: string[];
   media?: TruckMediaItem[];
+  /** Custom equipment/trailer label when truck_type === 'OTHER' */
+  custom_equipment_label?: string;
 }
 
 export type ShipmentStatus =
@@ -787,8 +789,150 @@ export interface CorridorTariffRule {
   transit_days?: number;
 }
 
+export type TruckRegistrationPricingModel =
+  | 'PER_TRIP'
+  | 'PER_LANE'
+  | 'PER_MT'
+  | 'PER_CBM'
+  | 'PER_PALLET'
+  | 'PER_KM'
+  | 'DAILY_RATE'
+  | 'HOURLY_STANDBY'
+  | 'CHARTER_LUMP_SUM'
+  | 'NEGOTIABLE'
+  | 'OTHER';
+
+export const TRUCK_REGISTRATION_PRICING_MODELS: ReadonlyArray<{
+  code: TruckRegistrationPricingModel;
+  canonicalMode: TruckPricingMode;
+  labelEn: string;
+  labelAr: string;
+  rateLabelEn: string;
+  rateLabelAr: string;
+  unitHintEn: string;
+  unitHintAr: string;
+}> = [
+  {
+    code: 'DAILY_RATE',
+    canonicalMode: 'DAILY_CHARTER',
+    labelEn: 'Daily Rate (Charter / Day)',
+    labelAr: 'التسعيرة اليومية (يومي)',
+    rateLabelEn: 'Daily Rate (USD)',
+    rateLabelAr: 'التسعيرة اليومية (دولار)',
+    unitHintEn: 'USD / Day',
+    unitHintAr: 'دولار / يوم',
+  },
+  {
+    code: 'PER_KM',
+    canonicalMode: 'PER_KM',
+    labelEn: 'Per Kilometer (KM)',
+    labelAr: 'لكل كيلومتر (KM)',
+    rateLabelEn: 'Per-Km Rate (USD)',
+    rateLabelAr: 'سعر الكيلومتر (دولار)',
+    unitHintEn: 'USD / KM',
+    unitHintAr: 'دولار / كم',
+  },
+  {
+    code: 'PER_TRIP',
+    canonicalMode: 'PER_LOAD',
+    labelEn: 'Per Trip / Full Load',
+    labelAr: 'لكل رحلة / نقلة كاملة',
+    rateLabelEn: 'Trip / Full Load Rate (USD)',
+    rateLabelAr: 'سعر الرحلة / النقلة الكاملة (دولار)',
+    unitHintEn: 'USD / Trip',
+    unitHintAr: 'دولار / رحلة',
+  },
+  {
+    code: 'PER_LANE',
+    canonicalMode: 'CORRIDOR_TRIP',
+    labelEn: 'Per Lane / Corridor Tariff',
+    labelAr: 'لكل مسار / ممر محدد',
+    rateLabelEn: 'Corridor Lane Rate (USD)',
+    rateLabelAr: 'تعرفة المسار المحدد (دولار)',
+    unitHintEn: 'USD / Lane',
+    unitHintAr: 'دولار / مسار',
+  },
+  {
+    code: 'PER_MT',
+    canonicalMode: 'PER_MT',
+    labelEn: 'Per Metric Ton (MT)',
+    labelAr: 'لكل طن متري (MT)',
+    rateLabelEn: 'Rate per Metric Ton (USD)',
+    rateLabelAr: 'السعر لكل طن متري (دولار)',
+    unitHintEn: 'USD / MT',
+    unitHintAr: 'دولار / طن',
+  },
+  {
+    code: 'PER_CBM',
+    canonicalMode: 'PER_CBM',
+    labelEn: 'Per Cubic Meter (CBM)',
+    labelAr: 'لكل متر مكعب (CBM)',
+    rateLabelEn: 'Rate per CBM (USD)',
+    rateLabelAr: 'السعر لكل متر مكعب (دولار)',
+    unitHintEn: 'USD / CBM',
+    unitHintAr: 'دولار / م³',
+  },
+  {
+    code: 'PER_PALLET',
+    canonicalMode: 'PER_PALLET',
+    labelEn: 'Per Pallet',
+    labelAr: 'لكل طبلية (Pallet)',
+    rateLabelEn: 'Rate per Pallet (USD)',
+    rateLabelAr: 'السعر لكل طبلية (دولار)',
+    unitHintEn: 'USD / Pallet',
+    unitHintAr: 'دولار / طبلية',
+  },
+  {
+    code: 'HOURLY_STANDBY',
+    canonicalMode: 'DAILY_CHARTER',
+    labelEn: 'Hourly / Standby Waiting',
+    labelAr: 'بالساعة / انتظار واستعداد',
+    rateLabelEn: 'Hourly Standby Rate (USD/hr)',
+    rateLabelAr: 'سعر الساعة / الانتظار (دولار/ساعة)',
+    unitHintEn: 'USD / Hour',
+    unitHintAr: 'دولار / ساعة',
+  },
+  {
+    code: 'CHARTER_LUMP_SUM',
+    canonicalMode: 'PER_LOAD',
+    labelEn: 'Charter Lump Sum',
+    labelAr: 'استئجار مقطوع (Lump-Sum)',
+    rateLabelEn: 'Charter Lump-Sum Rate (USD)',
+    rateLabelAr: 'قيمة الاستئجار المقطوع (دولار)',
+    unitHintEn: 'USD Lump Sum',
+    unitHintAr: 'دولار مقطوع',
+  },
+  {
+    code: 'NEGOTIABLE',
+    canonicalMode: 'NEGOTIABLE_QUOTE',
+    labelEn: 'Negotiable / Quote on Request',
+    labelAr: 'قابل للتفاوض / عرض سعر عند الطلب',
+    rateLabelEn: 'Indicative Base Quote (USD, optional)',
+    rateLabelAr: 'سعر استرشادي مبدئي (دولار، اختياري)',
+    unitHintEn: 'Quote',
+    unitHintAr: 'عرض سعر',
+  },
+  {
+    code: 'OTHER',
+    canonicalMode: 'NEGOTIABLE_QUOTE',
+    labelEn: 'Other (Custom Pricing Basis)',
+    labelAr: 'أخرى (تخصيص نموذج التسعير)',
+    rateLabelEn: 'Custom Rate Amount (USD)',
+    rateLabelAr: 'قيمة التسعيرة المخصصة (دولار)',
+    unitHintEn: 'Custom Unit',
+    unitHintAr: 'وحدة مخصصة',
+  },
+] as const;
+
 export interface TruckPricingProfile {
   pricing_mode: TruckPricingMode;
+  /** High-level registration pricing model (PER_TRIP, PER_LANE, DAILY_RATE, HOURLY_STANDBY, CHARTER_LUMP_SUM, NEGOTIABLE, OTHER, etc.) */
+  pricing_model?: TruckRegistrationPricingModel;
+  custom_pricing_label?: string;
+  custom_rate_unit?: string;
+  custom_rate_amount?: number;
+  hourly_standby_rate?: number;
+  charter_lump_sum_rate?: number;
   currency: CurrencyCode;
   rate_per_load?: number;
   rate_per_mt?: number;
@@ -2218,7 +2362,10 @@ export function canonicalizePricingMode(raw: unknown): TruckPricingMode | null {
   if (upper === 'PALLET') return 'PER_PALLET';
   if (upper === 'KG') return 'PER_KG';
   if (upper === 'KM') return 'PER_KM';
-  if (upper === 'LOAD' || upper === 'FLAT_LOAD') return 'PER_LOAD';
+  if (upper === 'LOAD' || upper === 'FLAT_LOAD' || upper === 'PER_TRIP' || upper === 'CHARTER_LUMP_SUM') return 'PER_LOAD';
+  if (upper === 'PER_LANE') return 'CORRIDOR_TRIP';
+  if (upper === 'DAILY_RATE' || upper === 'HOURLY_STANDBY') return 'DAILY_CHARTER';
+  if (upper === 'NEGOTIABLE' || upper === 'OTHER') return 'NEGOTIABLE_QUOTE';
   if ((VALID_PRICING_MODES as readonly string[]).includes(upper)) {
     return upper as TruckPricingMode;
   }
@@ -2230,7 +2377,17 @@ export function normalizeTruckPricingProfile(
   fallback?: { dailyRateCents?: number; perKmRateCents?: number }
 ): TruckPricingProfile {
   const obj = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const canonicalMode = canonicalizePricingMode(obj.pricing_mode);
+  const canonicalMode = canonicalizePricingMode(obj.pricing_mode ?? obj.pricing_model);
+  const rawPricingModelUpper = String(obj.pricing_model || '').trim().toUpperCase();
+  const validRegistrationModels: readonly string[] = TRUCK_REGISTRATION_PRICING_MODELS.map((m) => m.code);
+  const pricingModel: TruckRegistrationPricingModel | undefined = validRegistrationModels.includes(rawPricingModelUpper)
+    ? (rawPricingModelUpper as TruckRegistrationPricingModel)
+    : undefined;
+  const customPricingLabel = String(obj.custom_pricing_label || '').trim().slice(0, 120) || undefined;
+  const customRateUnit = String(obj.custom_rate_unit || '').trim().slice(0, 60) || undefined;
+  const customRateAmount = sanitizePositiveNumber(obj.custom_rate_amount);
+  const hourlyStandbyRate = sanitizePositiveNumber(obj.hourly_standby_rate);
+  const charterLumpSumRate = sanitizePositiveNumber(obj.charter_lump_sum_rate);
   const rawCurr = String(obj.currency || 'USD').toUpperCase() as CurrencyCode;
   const currency: CurrencyCode = VALID_CURRENCIES.includes(rawCurr) ? rawCurr : 'USD';
 
@@ -2328,6 +2485,12 @@ export function normalizeTruckPricingProfile(
 
   return {
     pricing_mode: pricingMode,
+    pricing_model: pricingModel,
+    custom_pricing_label: customPricingLabel,
+    custom_rate_unit: customRateUnit,
+    custom_rate_amount: customRateAmount,
+    hourly_standby_rate: hourlyStandbyRate,
+    charter_lump_sum_rate: charterLumpSumRate,
     currency,
     rate_per_load: ratePerLoad,
     rate_per_mt: ratePerMt,

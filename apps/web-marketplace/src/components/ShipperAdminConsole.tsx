@@ -763,7 +763,7 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
               <input
                 value={supportEmail}
                 onChange={(e) => setSupportEmail(e.target.value)}
-                placeholder="dispatch@company.ye"
+                placeholder={t('ops@organization.com', 'البريد الإلكتروني للتشغيل')}
                 dir="ltr"
                 className="theme-input w-full rounded-xl px-3 py-2 text-xs font-mono"
               />
@@ -1002,7 +1002,7 @@ export function ShipperAdminConsole({ tenantSlug }: { tenantSlug?: string }) {
                 type="email"
                 value={subEmail}
                 onChange={(e) => setSubEmail(e.target.value)}
-                placeholder="warehouse@enterprise.ye"
+                placeholder={t('member@organization.com', 'البريد الإلكتروني للعضو')}
                 dir="ltr"
                 className="theme-input rounded-xl px-3.5 py-2.5 text-xs font-mono"
               />

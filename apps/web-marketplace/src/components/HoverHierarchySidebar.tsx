@@ -335,7 +335,9 @@ export function HoverHierarchySidebar({
         aria-hidden={!drawerVisible}
         onMouseEnter={handlePointerEnter}
         onMouseLeave={handlePointerLeave}
-        className={`fixed inset-y-0 start-0 z-50 flex w-72 max-w-[85vw] flex-col border-e border-amber-500/30 bg-slate-950/98 text-slate-100 shadow-2xl backdrop-blur-md transition-transform duration-200 ease-out ${
+        className={`fixed start-0 flex w-72 max-w-[85vw] flex-col overflow-x-hidden border-e border-amber-500/30 bg-slate-950/98 text-slate-100 shadow-2xl backdrop-blur-md transition-transform duration-200 ease-out ${
+          effectivePinned ? 'top-16 bottom-0 z-30' : 'inset-y-0 z-50'
+        } ${
           drawerVisible
             ? 'translate-x-0 pointer-events-auto'
             : isAr
