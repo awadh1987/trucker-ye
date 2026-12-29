@@ -70,8 +70,9 @@ import {
 import { ShipmentExpensesAndProofModal } from './ShipmentExpensesAndProofModal';
 import { TruckControlPanelModal } from './TruckControlPanelModal';
 import { FleetUpgradeGateModal } from './FleetUpgradeGateModal';
+import { DriverHrmsWpsPanel } from './DriverHrmsWpsPanel';
 
-type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'AI_OPS' | 'EARNINGS' | 'RECORDS';
+type CarrierTab = 'FLEET' | 'LOADS' | 'TRIPS' | 'CONTROL_TOWER' | 'WMS_LOAD' | 'HRMS_WPS' | 'AI_OPS' | 'EARNINGS' | 'RECORDS';
 
 interface PendingPayoutAction {
   kind: 'FUEL_ADVANCE' | 'SETTLEMENT';
@@ -758,6 +759,11 @@ export function CarrierOperationsConsole() {
           id: 'WMS_LOAD',
           label: t('3D Load & Axle Plan', 'تخطيط التحميل 3D'),
           icon: <Boxes className="w-4 h-4" />,
+        },
+        {
+          id: 'HRMS_WPS',
+          label: t('Driver HRMS & WPS', 'شؤون السائقين و WPS'),
+          icon: <ClipboardCheck className="w-4 h-4" />,
         },
         {
           id: 'AI_OPS',
@@ -2193,6 +2199,9 @@ export function CarrierOperationsConsole() {
       )}
       {activeTab === 'WMS_LOAD' && (
         <WmsLoadBuilderPanel defaultView="LOAD_3D" />
+      )}
+      {activeTab === 'HRMS_WPS' && (
+        <DriverHrmsWpsPanel />
       )}
       {activeTab === 'RECORDS' && (
         <UsersAndItemsGovernancePanel

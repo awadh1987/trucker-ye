@@ -17,7 +17,7 @@ from typing import Any
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from jose import JWTError, jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 JWT_ALGORITHM = "HS256"
 _DEV_EPHEMERAL_JWT_SECRET = secrets.token_hex(32)
@@ -240,3 +240,202 @@ def enforce_tenant_scope(
             detail="Forbidden: Cross-tenant accounting access blocked.",
         )
     return actor.tenant_id
+
+
+# ==============================================================================
+# Wave 3 A5: Declarative ABAC & Segregation-of-Duties (SoD) Policy Guardrails
+# ==============================================================================
+
+PAYROLL_RESTRICTED_ROLES = frozenset(
+    {"DRIVER", "LOGISTICS_DRIVER", "WAREHOUSE_OPERATOR", "VIEWER"}
+)
+SOD_PRIVILEGED_OVERRIDE_ROLES = frozenset(
+    {"SUPER_ADMIN", "TENANT_ADMIN", "FINANCE_CONTROLLER"}
+)
+_WRITE_ACTION_TOKENS = ("WRITE", "CREATE", "DELETE", "ADJUST", "UPDATE", "EXPORT")
+
+
+class ABACResourceScope(BaseModel):
+    """Structural security attributes of the target record evaluated by ABAC."""
+
+    tenant_id: uuid.UUID | None = None
+    tenant_scope_type: str | None = None
+    warehouse_id: uuid.UUID | None = None
+    fleet_region: str | None = None
+    allowed_warehouse_ids: list[uuid.UUID] = Field(default_factory=list)
+    allowed_fleet_regions: list[str] = Field(default_factory=list)
+
+
+def _safe_parse_uuid(raw: Any) -> uuid.UUID | None:
+    if isinstance(raw, uuid.UUID):
+        return raw
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def evaluate_abac_policy(
+    actor: VerifiedAccountingActor,
+    resource: ABACResourceScope,
+    action: str,
+) -> bool:
+    """Evaluate attribute-based access rules ported from OxenGL's ABAC engine."""
+    action_upper = (action or "").strip().upper()
+    role_upper = (actor.role or "").strip().upper().replace(" ", "_")
+
+    # 1. Role-action guardrail: field drivers / warehouse operators / viewers cannot access payroll/WPS/treasury
+    if action_upper.startswith(("PAYROLL_", "WPS_", "TREASURY_")) and role_upper in PAYROLL_RESTRICTED_ROLES:
+        return False
+
+    # 2. Platform SUPER_ADMIN has cross-tenant clearance (after role-action gate)
+    if actor.is_super_admin:
+        return True
+
+    # 3. Non-negotiable tenant isolation
+    if actor.tenant_id is None:
+        return False
+    if resource.tenant_id is not None and actor.tenant_id != resource.tenant_id:
+        return False
+
+    # 4. Warehouse-level write isolation when scopes are declared
+    if (
+        resource.warehouse_id is not None
+        and resource.allowed_warehouse_ids
+        and resource.warehouse_id not in resource.allowed_warehouse_ids
+        and any(tok in action_upper for tok in _WRITE_ACTION_TOKENS)
+    ):
+        return False
+
+    # 5. Fleet regional isolation when scopes are declared
+    if (
+        resource.fleet_region
+        and resource.allowed_fleet_regions
+        and resource.fleet_region.strip().upper()
+        not in {r.strip().upper() for r in resource.allowed_fleet_regions}
+    ):
+        return False
+
+    return True
+
+
+def enforce_abac_policy(action: str):
+    """FastAPI dependency factory enforcing ABAC isolation from verified JWT + resource headers/query."""
+
+    def _dependency(
+        request: Request,
+        actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+    ) -> VerifiedAccountingActor:
+        raw_tid = (
+            request.headers.get("x-tenant-id")
+            or request.query_params.get("tenant_id")
+            or None
+        )
+        raw_wh = (
+            request.headers.get("x-warehouse-id")
+            or request.query_params.get("warehouse_id")
+            or None
+        )
+        raw_region = (
+            request.headers.get("x-fleet-region")
+            or request.query_params.get("fleet_region")
+            or None
+        )
+        allowed_wh_raw = (request.headers.get("x-allowed-warehouses") or "").strip()
+        allowed_wh = [
+            uid
+            for uid in (_safe_parse_uuid(part) for part in allowed_wh_raw.split(",") if part.strip())
+            if uid is not None
+        ]
+        allowed_reg_raw = (request.headers.get("x-allowed-regions") or "").strip()
+        allowed_reg = [part.strip() for part in allowed_reg_raw.split(",") if part.strip()]
+
+        parsed_tid = _safe_parse_uuid(raw_tid)
+        if raw_tid and parsed_tid is None:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="ABAC Access Denied: Invalid tenant identifier.",
+            )
+
+        resource = ABACResourceScope(
+            tenant_id=parsed_tid,
+            warehouse_id=_safe_parse_uuid(raw_wh),
+            fleet_region=raw_region,
+            allowed_warehouse_ids=allowed_wh,
+            allowed_fleet_regions=allowed_reg,
+        )
+        if not evaluate_abac_policy(actor, resource, action):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"ABAC Access Denied for action '{action}'.",
+            )
+        return actor
+
+    return _dependency
+
+
+def enforce_segregation_of_duties(
+    actor: VerifiedAccountingActor,
+    *,
+    action: str,
+    entity_type: str,
+    entity_id: Any,
+    maker_user_id: uuid.UUID | str | None,
+    maker_email: str | None = None,
+    single_user_override_enabled: bool = False,
+    active_finance_users: int = 2,
+    override_reason: str = "",
+) -> dict[str, Any]:
+    """Enforce Maker != Checker separation of duties with audited single-user override."""
+    actor_uid = str(actor.user_id).strip().lower()
+    actor_email = (actor.email or "").strip().lower()
+    maker_uid_norm = str(maker_user_id).strip().lower() if maker_user_id is not None else ""
+    maker_email_norm = (maker_email or "").strip().lower()
+
+    same_actor = bool(
+        (maker_uid_norm and maker_uid_norm == actor_uid)
+        or (maker_uid_norm and maker_uid_norm == actor_email)
+        or (maker_email_norm and maker_email_norm == actor_email)
+    )
+    if not same_actor:
+        return {
+            "sod_enforced": True,
+            "override_used": False,
+            "action": action,
+            "entity_type": entity_type,
+            "entity_id": str(entity_id),
+            "checker_id": str(actor.user_id),
+        }
+
+    clean_reason = (override_reason or "").strip()
+    role_upper = (actor.role or "").strip().upper()
+    single_user_ok = (
+        single_user_override_enabled
+        and role_upper in SOD_PRIVILEGED_OVERRIDE_ROLES
+        and active_finance_users <= 1
+    )
+    emergency_super_ok = (
+        single_user_override_enabled
+        and actor.is_super_admin
+        and len(clean_reason) >= 10
+    )
+    if single_user_ok or emergency_super_ok:
+        return {
+            "sod_enforced": True,
+            "override_used": True,
+            "action": action,
+            "entity_type": entity_type,
+            "entity_id": str(entity_id),
+            "checker_id": str(actor.user_id),
+            "override_reason": clean_reason or "Single-user workspace override",
+        }
+
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=(
+            f"Segregation of Duties violation: user cannot perform '{action}' on "
+            f"{entity_type} '{entity_id}' they created/initiated."
+        ),
+    )

@@ -1393,6 +1393,112 @@ class WeighbridgeTicket(Base, TimestampMixin):
     dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class DriverContractWps(Base, TimestampMixin):
+    """Wave 3 A5: Driver HRMS contract, CDL/medical compliance & WPS payroll record."""
+
+    __tablename__ = "driver_contracts_wps"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "employee_code", name="uq_driver_contracts_wps_tenant_code"),
+        CheckConstraint(
+            "tenant_scope_type IN ('CARRIER_FLEET', 'FREIGHT_FORWARDER_3PL', 'UN_NGO_HUMANITARIAN')",
+            name="ck_driver_contracts_wps_scope_type",
+        ),
+        CheckConstraint(
+            "base_salary_cents >= 0 AND housing_allowance_cents >= 0 AND transport_allowance_cents >= 0 "
+            "AND trip_allowance_cents >= 0 AND fuel_advance_deduction_cents >= 0 AND other_deduction_cents >= 0",
+            name="ck_driver_contracts_wps_nonneg",
+        ),
+        Index("ix_driver_contracts_wps_tenant_active", "tenant_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    driver_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    employee_code: Mapped[str] = mapped_column(String(48), nullable=False)
+    driver_name_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    driver_name_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    tenant_scope_type: Mapped[str] = mapped_column(
+        String(32), default="CARRIER_FLEET", nullable=False
+    )
+    id_type: Mapped[str] = mapped_column(String(32), default="IQAMA", nullable=False)
+    identity_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    cdl_license_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    cdl_license_type: Mapped[str] = mapped_column(String(24), default="HEAVY", nullable=False)
+    cdl_expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    medical_card_number: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    medical_card_expiry_date: Mapped[date] = mapped_column(Date, nullable=False)
+    iqama_or_border_expiry_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_type: Mapped[str] = mapped_column(String(32), default="FIXED_TERM", nullable=False)
+    contract_start_date: Mapped[date] = mapped_column(Date, nullable=False)
+    contract_end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    iban_number: Mapped[str] = mapped_column(String(34), nullable=False)
+    bank_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    bank_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    currency_code: Mapped[str] = mapped_column(String(16), default="SAR", nullable=False)
+    base_salary_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    housing_allowance_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    transport_allowance_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    trip_allowance_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    fuel_advance_deduction_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    other_deduction_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    custom_attributes: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
+
+class UserWebAuthnPasskey(Base, TimestampMixin):
+    """Wave 3 A5: Host-bound (RP_ID) & tenant-isolated WebAuthn Passkey credential."""
+
+    __tablename__ = "user_webauthn_passkeys"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "rp_id",
+            "credential_id",
+            name="uq_user_webauthn_passkeys_tenant_rp_cred",
+        ),
+        Index(
+            "ix_user_webauthn_passkeys_tenant_rp_email",
+            "tenant_id",
+            "rp_id",
+            "user_email",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_email: Mapped[str] = mapped_column(String(255), nullable=False)
+    rp_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    credential_id: Mapped[str] = mapped_column(String(512), nullable=False)
+    public_key_b64: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sign_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    device_label: Mapped[str] = mapped_column(
+        String(128), default="Platform Biometric Passkey", nullable=False
+    )
+    transports_json: Mapped[list[str]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class JournalEntry(Base):
     """Immutable US GAAP double-entry journal header with DB-enforced balance invariant."""
 

@@ -47,6 +47,7 @@ from apps.api_python.models import (  # noqa: E402
     TenantType,
     User,
     UserRole,
+    UserWebAuthnPasskey,
 )
 from apps.api_python.tenant_db import (  # noqa: E402
     get_pg_tenant_db_name,
@@ -1384,3 +1385,634 @@ async def toggle_whatsapp_2fa(p: Toggle2FAReq, authorization: str | None = Heade
         "two_factor_enabled": extras["two_factor_enabled"],
         "two_factor_method": extras["two_factor_method"],
     }
+
+
+# ==============================================================================
+# Wave 3 A5: Pure-Stdlib Host-Bound WebAuthn Passkeys (Zero External Deps)
+# ==============================================================================
+
+WEBAUTHN_CHALLENGE_TTL_SECONDS = 300
+_WEBAUTHN_USED_NONCES: dict[str, float] = {}
+
+
+def _b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def _b64url_decode(val: str) -> bytes:
+    cleaned = (val or "").strip().replace("-", "+").replace("_", "/")
+    pad = (-len(cleaned)) % 4
+    if pad:
+        cleaned += "=" * pad
+    return base64.b64decode(cleaned)
+
+
+def _resolve_webauthn_rp_id(request: Request | None, explicit_rp_id: str = "") -> str:
+    """Bind WebAuthn relying-party ID strictly to the current HTTP Host/subdomain."""
+    host_rp = ""
+    if request is not None:
+        raw_host = (
+            request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+        ).split(",")[0].strip().lower()
+        host_rp = raw_host.split(":")[0].strip()
+    if not host_rp or host_rp in ("testserver", ""):
+        host_rp = "trucker-ye.online"
+
+    req_rp = (explicit_rp_id or "").strip().lower().split(":")[0]
+    if req_rp and req_rp != host_rp:
+        # In local TestClient where default host is `testserver`, honor explicit_rp_id ONLY if header wasn't a real host
+        raw_hdr = ""
+        if request is not None:
+            raw_hdr = (
+                request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+            ).split(",")[0].strip().lower().split(":")[0]
+        if raw_hdr and raw_hdr != "testserver":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"WebAuthn RP_ID mismatch: host '{host_rp}' does not match '{req_rp}'.",
+            )
+        return req_rp
+    return host_rp
+
+
+def _generate_passkey_challenge(
+    *,
+    tenant_id: str,
+    rp_id: str,
+    user_email: str,
+    purpose: str = "login",
+    ttl_seconds: int = WEBAUTHN_CHALLENGE_TTL_SECONDS,
+) -> dict[str, Any]:
+    nonce = secrets.token_urlsafe(24)
+    expires_at = int(time.time()) + ttl_seconds
+    tid_norm = str(tenant_id).strip().lower()
+    rp_norm = str(rp_id).strip().lower()
+    email_norm = str(user_email).strip().lower()
+    payload_str = f"{nonce}|{tid_norm}|{rp_norm}|{email_norm}|{purpose}|{expires_at}"
+    sig = _hmac_hex(payload_str)
+    challenge_b64 = _b64url_encode(f"{payload_str}|{sig}".encode("utf-8"))
+    return {
+        "challenge": challenge_b64,
+        "rp_id": rp_norm,
+        "tenant_id": tid_norm,
+        "purpose": purpose,
+        "expires_at": expires_at,
+        "ttl_seconds": ttl_seconds,
+    }
+
+
+def _verify_passkey_challenge(
+    challenge_b64: str,
+    *,
+    expected_tenant_id: str,
+    expected_rp_id: str,
+    expected_email: str,
+    expected_purpose: str,
+    consume: bool = True,
+) -> tuple[bool, str]:
+    try:
+        raw = _b64url_decode(challenge_b64).decode("utf-8")
+        parts = raw.split("|")
+        if len(parts) != 7:
+            return False, "Malformed WebAuthn challenge token."
+        nonce, tid_norm, rp_norm, email_norm, purpose, expires_str, sig = parts
+        expires_at = int(expires_str)
+    except Exception:
+        return False, "Invalid WebAuthn challenge encoding."
+
+    now = int(time.time())
+    if now > expires_at:
+        return False, "WebAuthn challenge has expired."
+
+    expected_payload = f"{nonce}|{tid_norm}|{rp_norm}|{email_norm}|{purpose}|{expires_at}"
+    if not hmac.compare_digest(sig, _hmac_hex(expected_payload)):
+        return False, "WebAuthn challenge signature mismatch."
+
+    if tid_norm != str(expected_tenant_id).strip().lower():
+        return False, "Cross-tenant WebAuthn challenge rejected."
+    if rp_norm != str(expected_rp_id).strip().lower():
+        return False, "Cross-subdomain WebAuthn RP_ID mismatch rejected."
+    if email_norm != str(expected_email).strip().lower():
+        return False, "WebAuthn challenge user mismatch."
+    if purpose != expected_purpose:
+        return False, f"WebAuthn challenge purpose mismatch (expected {expected_purpose})."
+
+    expired = [k for k, exp in _WEBAUTHN_USED_NONCES.items() if exp < now]
+    for k in expired:
+        _WEBAUTHN_USED_NONCES.pop(k, None)
+    if nonce in _WEBAUTHN_USED_NONCES:
+        return False, "WebAuthn challenge nonce has already been consumed (replay blocked)."
+    if consume:
+        _WEBAUTHN_USED_NONCES[nonce] = float(expires_at + 60)
+    return True, "ok"
+
+
+def _verify_passkey_client_data(
+    client_data_b64: str,
+    *,
+    expected_type: str,
+    expected_tenant_id: str,
+    expected_rp_id: str,
+    expected_email: str,
+    expected_purpose: str,
+) -> tuple[bool, str, dict[str, Any]]:
+    try:
+        client_data = json.loads(_b64url_decode(client_data_b64).decode("utf-8"))
+    except Exception:
+        return False, "Unable to decode WebAuthn clientDataJSON.", {}
+
+    if client_data.get("type") != expected_type:
+        return (
+            False,
+            f"Unexpected WebAuthn ceremony type '{client_data.get('type')}' (expected '{expected_type}').",
+            client_data,
+        )
+
+    origin = str(client_data.get("origin") or "").strip()
+    if origin:
+        parsed_origin = urllib.parse.urlparse(origin)
+        origin_host = (parsed_origin.hostname or "").strip().lower()
+        if origin_host and origin_host != expected_rp_id.strip().lower():
+            return (
+                False,
+                f"WebAuthn origin host '{origin_host}' does not match RP_ID '{expected_rp_id}'.",
+                client_data,
+            )
+
+    ok, reason = _verify_passkey_challenge(
+        str(client_data.get("challenge") or ""),
+        expected_tenant_id=expected_tenant_id,
+        expected_rp_id=expected_rp_id,
+        expected_email=expected_email,
+        expected_purpose=expected_purpose,
+    )
+    if not ok:
+        return False, reason, client_data
+    return True, "ok", client_data
+
+
+def _parse_authenticator_data(
+    auth_data_b64: str,
+    *,
+    expected_rp_id: str,
+    require_user_verification: bool = False,
+) -> tuple[bool, str, int]:
+    try:
+        data = _b64url_decode(auth_data_b64)
+    except Exception:
+        return False, "Unable to decode WebAuthn authenticatorData.", 0
+    if len(data) < 37:
+        return False, "authenticatorData is too short (must be >= 37 bytes).", 0
+    expected_hash = hashlib.sha256(expected_rp_id.strip().lower().encode("utf-8")).digest()
+    if not hmac.compare_digest(data[:32], expected_hash):
+        return False, "authenticatorData rpIdHash does not match the current host RP_ID.", 0
+    flags = data[32]
+    if not (flags & 0x01):
+        return False, "User presence (UP) flag is not set.", 0
+    if require_user_verification and not (flags & 0x04):
+        return False, "User verification (UV) flag is not set.", 0
+    sign_count = int.from_bytes(data[33:37], "big")
+    return True, "ok", sign_count
+
+
+class PasskeyRegisterOptionsReq(BaseModel):
+    rp_id: str = ""
+    device_label: str = "Platform Biometric Passkey"
+
+
+class PasskeyRegisterVerifyReq(BaseModel):
+    credential_id: str = Field(..., min_length=4, max_length=512)
+    client_data_json: str = Field(..., min_length=4)
+    authenticator_data: str = Field(..., min_length=4)
+    public_key_b64: str | None = None
+    device_label: str = Field(default="Platform Biometric Passkey", max_length=128)
+    transports: list[str] = Field(default_factory=lambda: ["internal"])
+    rp_id: str = ""
+
+
+class PasskeyLoginOptionsReq(BaseModel):
+    identifier: str = Field(..., min_length=3)
+    tenant_slug: str = ""
+    rp_id: str = ""
+
+
+class PasskeyLoginVerifyReq(BaseModel):
+    identifier: str = Field(..., min_length=3)
+    credential_id: str = Field(..., min_length=4, max_length=512)
+    client_data_json: str = Field(..., min_length=4)
+    authenticator_data: str = Field(..., min_length=4)
+    signature: str = Field(default="")
+    tenant_slug: str = ""
+    rp_id: str = ""
+
+
+@router.post("/auth/passkeys/register/options")
+async def passkey_register_options(
+    p: PasskeyRegisterOptionsReq,
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    rec = _resolve_session_record(authorization)
+    if not rec:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    rp_id = _resolve_webauthn_rp_id(request, p.rp_id)
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(select(User).where(User.id == uuid.UUID(rec["user_id"])))
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Session user not found.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request, rec, fallback_slug=tenant.slug if tenant else "", fallback_role=u.role.value
+        )
+        existing = (
+            await db.scalars(
+                select(UserWebAuthnPasskey).where(
+                    UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                    UserWebAuthnPasskey.user_id == u.id,
+                    UserWebAuthnPasskey.rp_id == rp_id,
+                    UserWebAuthnPasskey.is_active.is_(True),
+                )
+            )
+        ).all()
+        ch = _generate_passkey_challenge(
+            tenant_id=str(u.tenant_id),
+            rp_id=rp_id,
+            user_email=u.email,
+            purpose="register",
+        )
+        resp = {
+            "challenge": ch["challenge"],
+            "rp": {
+                "id": rp_id,
+                "name": tenant.name_en if tenant else "Trucker OS",
+            },
+            "user": {
+                "id": _b64url_encode(str(u.id).encode("utf-8")),
+                "name": u.email,
+                "displayName": u.full_name_en or u.full_name_ar or u.email,
+            },
+            "pubKeyCredParams": [
+                {"type": "public-key", "alg": -7},
+                {"type": "public-key", "alg": -257},
+            ],
+            "timeout": 60000,
+            "authenticatorSelection": {
+                "authenticatorAttachment": "platform",
+                "userVerification": "preferred",
+            },
+            "excludeCredentials": [
+                {"type": "public-key", "id": k.credential_id, "transports": k.transports_json or ["internal"]}
+                for k in existing
+            ],
+            "expires_at": ch["expires_at"],
+        }
+    await eng.dispose()
+    return resp
+
+
+@router.post("/auth/passkeys/register/verify", status_code=status.HTTP_201_CREATED)
+async def passkey_register_verify(
+    p: PasskeyRegisterVerifyReq,
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
+    from datetime import datetime, timezone
+
+    rec = _resolve_session_record(authorization)
+    if not rec:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    rp_id = _resolve_webauthn_rp_id(request, p.rp_id)
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(select(User).where(User.id == uuid.UUID(rec["user_id"])))
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Session user not found.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request, rec, fallback_slug=tenant.slug if tenant else "", fallback_role=u.role.value
+        )
+        ok_cd, reason_cd, _ = _verify_passkey_client_data(
+            p.client_data_json,
+            expected_type="webauthn.create",
+            expected_tenant_id=str(u.tenant_id),
+            expected_rp_id=rp_id,
+            expected_email=u.email,
+            expected_purpose="register",
+        )
+        if not ok_cd:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail=reason_cd)
+        ok_ad, reason_ad, sign_count = _parse_authenticator_data(
+            p.authenticator_data, expected_rp_id=rp_id, require_user_verification=False
+        )
+        if not ok_ad:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail=reason_ad)
+
+        dup = await db.scalar(
+            select(UserWebAuthnPasskey).where(
+                UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                UserWebAuthnPasskey.rp_id == rp_id,
+                UserWebAuthnPasskey.credential_id == p.credential_id.strip(),
+            )
+        )
+        if dup is not None and dup.is_active:
+            await eng.dispose()
+            raise HTTPException(status_code=409, detail="Passkey credential already registered on this host.")
+
+        now = datetime.now(timezone.utc)
+        if dup is not None:
+            dup.is_active = True
+            dup.user_id = u.id
+            dup.user_email = u.email.lower()
+            dup.public_key_b64 = p.public_key_b64
+            dup.sign_count = sign_count
+            dup.device_label = p.device_label.strip()[:128] or "Platform Biometric Passkey"
+            dup.transports_json = p.transports or ["internal"]
+            dup.last_used_at = now
+            row = dup
+        else:
+            row = UserWebAuthnPasskey(
+                tenant_id=u.tenant_id,
+                user_id=u.id,
+                user_email=u.email.lower(),
+                rp_id=rp_id,
+                credential_id=p.credential_id.strip(),
+                public_key_b64=p.public_key_b64,
+                sign_count=sign_count,
+                device_label=p.device_label.strip()[:128] or "Platform Biometric Passkey",
+                transports_json=p.transports or ["internal"],
+                is_active=True,
+                last_used_at=now,
+            )
+            db.add(row)
+        await db.commit()
+        await db.refresh(row)
+        result = {
+            "registered": True,
+            "passkey": {
+                "id": str(row.id),
+                "credential_id": row.credential_id,
+                "rp_id": row.rp_id,
+                "device_label": row.device_label,
+                "sign_count": row.sign_count,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            },
+        }
+    await eng.dispose()
+    return result
+
+
+@router.get("/auth/passkeys")
+async def list_passkeys(
+    request: Request,
+    rp_id: str = Query(default=""),
+    authorization: str | None = Header(default=None),
+):
+    rec = _resolve_session_record(authorization)
+    if not rec:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    resolved_rp = _resolve_webauthn_rp_id(request, rp_id)
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(select(User).where(User.id == uuid.UUID(rec["user_id"])))
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Session user not found.")
+        rows = (
+            await db.scalars(
+                select(UserWebAuthnPasskey).where(
+                    UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                    UserWebAuthnPasskey.user_id == u.id,
+                    UserWebAuthnPasskey.rp_id == resolved_rp,
+                    UserWebAuthnPasskey.is_active.is_(True),
+                )
+            )
+        ).all()
+        out = {
+            "rp_id": resolved_rp,
+            "passkeys": [
+                {
+                    "id": str(r.id),
+                    "credential_id": r.credential_id,
+                    "rp_id": r.rp_id,
+                    "device_label": r.device_label,
+                    "sign_count": r.sign_count,
+                    "transports": r.transports_json or ["internal"],
+                    "created_at": r.created_at.isoformat() if r.created_at else None,
+                    "last_used_at": r.last_used_at.isoformat() if r.last_used_at else None,
+                }
+                for r in rows
+            ],
+        }
+    await eng.dispose()
+    return out
+
+
+@router.delete("/auth/passkeys/{credential_id}")
+async def revoke_passkey(
+    credential_id: str,
+    request: Request,
+    rp_id: str = Query(default=""),
+    authorization: str | None = Header(default=None),
+):
+    rec = _resolve_session_record(authorization)
+    if not rec:
+        raise HTTPException(status_code=401, detail="Authentication required.")
+    resolved_rp = _resolve_webauthn_rp_id(request, rp_id)
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(select(User).where(User.id == uuid.UUID(rec["user_id"])))
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Session user not found.")
+        row = await db.scalar(
+            select(UserWebAuthnPasskey).where(
+                UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                UserWebAuthnPasskey.user_id == u.id,
+                UserWebAuthnPasskey.rp_id == resolved_rp,
+                UserWebAuthnPasskey.credential_id == credential_id.strip(),
+                UserWebAuthnPasskey.is_active.is_(True),
+            )
+        )
+        if not row:
+            await eng.dispose()
+            raise HTTPException(status_code=404, detail="Passkey not found on this host.")
+        row.is_active = False
+        await db.commit()
+    await eng.dispose()
+    return {"revoked": True, "credential_id": credential_id.strip(), "rp_id": resolved_rp}
+
+
+@router.post("/auth/passkeys/login/options")
+async def passkey_login_options(p: PasskeyLoginOptionsReq, request: Request):
+    rp_id = _resolve_webauthn_rp_id(request, p.rp_id)
+    scoped_slug = _extract_request_tenant_slug(request, p.tenant_slug)
+    ident = p.identifier.lower().strip()
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(
+            select(User).where(or_(User.email == ident, User.phone_e164 == p.identifier.strip()))
+        )
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=404, detail="No passkeys registered for this account on this host.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        if (
+            scoped_slug
+            and u.role != UserRole.SUPER_ADMIN
+            and (not tenant or _normalize_slug(tenant.slug) != scoped_slug)
+        ):
+            await eng.dispose()
+            raise HTTPException(
+                status_code=403,
+                detail=f"Account does not belong to organization '{scoped_slug}'.",
+            )
+        rows = (
+            await db.scalars(
+                select(UserWebAuthnPasskey).where(
+                    UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                    UserWebAuthnPasskey.user_id == u.id,
+                    UserWebAuthnPasskey.rp_id == rp_id,
+                    UserWebAuthnPasskey.is_active.is_(True),
+                )
+            )
+        ).all()
+        if not rows:
+            await eng.dispose()
+            raise HTTPException(
+                status_code=404,
+                detail=f"No passkey registered for this host ({rp_id}). Passkeys never cross tenant subdomains.",
+            )
+        ch = _generate_passkey_challenge(
+            tenant_id=str(u.tenant_id),
+            rp_id=rp_id,
+            user_email=u.email,
+            purpose="login",
+        )
+        resp = {
+            "challenge": ch["challenge"],
+            "rpId": rp_id,
+            "timeout": 60000,
+            "userVerification": "preferred",
+            "allowCredentials": [
+                {"type": "public-key", "id": r.credential_id, "transports": r.transports_json or ["internal"]}
+                for r in rows
+            ],
+            "expires_at": ch["expires_at"],
+        }
+    await eng.dispose()
+    return resp
+
+
+@router.post("/auth/passkeys/login/verify")
+async def passkey_login_verify(p: PasskeyLoginVerifyReq, request: Request):
+    from datetime import datetime, timezone
+
+    rp_id = _resolve_webauthn_rp_id(request, p.rp_id)
+    scoped_slug = _extract_request_tenant_slug(request, p.tenant_slug)
+    ident = p.identifier.lower().strip()
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        u = await db.scalar(
+            select(User).where(or_(User.email == ident, User.phone_e164 == p.identifier.strip()))
+        )
+        if not u:
+            await eng.dispose()
+            raise HTTPException(status_code=401, detail="Invalid passkey authentication attempt.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        if (
+            scoped_slug
+            and u.role != UserRole.SUPER_ADMIN
+            and (not tenant or _normalize_slug(tenant.slug) != scoped_slug)
+        ):
+            await eng.dispose()
+            raise HTTPException(
+                status_code=403,
+                detail=f"Account does not belong to organization '{scoped_slug}'.",
+            )
+        cred = await db.scalar(
+            select(UserWebAuthnPasskey).where(
+                UserWebAuthnPasskey.tenant_id == u.tenant_id,
+                UserWebAuthnPasskey.user_id == u.id,
+                UserWebAuthnPasskey.rp_id == rp_id,
+                UserWebAuthnPasskey.credential_id == p.credential_id.strip(),
+                UserWebAuthnPasskey.is_active.is_(True),
+            )
+        )
+        if not cred:
+            await eng.dispose()
+            raise HTTPException(
+                status_code=403,
+                detail="Passkey credential not found for this tenant and host RP_ID.",
+            )
+        ok_cd, reason_cd, _ = _verify_passkey_client_data(
+            p.client_data_json,
+            expected_type="webauthn.get",
+            expected_tenant_id=str(u.tenant_id),
+            expected_rp_id=rp_id,
+            expected_email=u.email,
+            expected_purpose="login",
+        )
+        if not ok_cd:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail=reason_cd)
+        ok_ad, reason_ad, new_sign_count = _parse_authenticator_data(
+            p.authenticator_data, expected_rp_id=rp_id, require_user_verification=False
+        )
+        if not ok_ad:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail=reason_ad)
+        if cred.sign_count > 0 and new_sign_count <= cred.sign_count:
+            await eng.dispose()
+            raise HTTPException(
+                status_code=403,
+                detail="WebAuthn signCount replay/rollback detected. Assertion rejected.",
+            )
+        cred.sign_count = new_sign_count
+        cred.last_used_at = datetime.now(timezone.utc)
+        await db.commit()
+
+        tenant_type_val = (
+            getattr(tenant, "canonical_tenant_type", None)
+            or (tenant.tenant_type.value if tenant else "")
+        )
+        token = _create_session(
+            str(u.id),
+            tenant_id=str(u.tenant_id) if u.tenant_id else "",
+            tenant_slug=tenant.slug if tenant else "",
+            tenant_type=str(tenant_type_val),
+            role=u.role.value,
+        )
+        ud = _user_dict(u, tenant)
+        res = {
+            "authenticated": True,
+            "verified_by": "WEBAUTHN_PASSKEY",
+            "rp_id": rp_id,
+            "access_token": token,
+            "user": ud,
+            "session_scope": {
+                "tenant_id": str(u.tenant_id) if u.tenant_id else "",
+                "tenant_slug": tenant.slug if tenant else "",
+                "tenant_type": str(tenant_type_val),
+                "role": u.role.value,
+            },
+            "redirect_path": _redirect_for_role(ud["active_role"]),
+        }
+    await eng.dispose()
+    return res

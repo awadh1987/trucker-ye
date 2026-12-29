@@ -7,6 +7,7 @@ import {
   AlertCircle,
   ArrowRight,
   Building2,
+  Fingerprint,
   KeyRound,
   Package,
   Search,
@@ -83,6 +84,9 @@ export function PortalLoginView({
   const [errorMsg, setErrorMsg] = useState('');
   const [sessionExpired, setSessionExpired] = useState(false);
   const [nextPath, setNextPath] = useState<string | null>(null);
+  const [passkeyBusy, setPasskeyBusy] = useState(false);
+  const [passkeySupported, setPasskeySupported] = useState(false);
+  const [passkeyNotice, setPasskeyNotice] = useState('');
 
   const effectiveLoginTenantType =
     canonicalTenantType ||
@@ -106,6 +110,7 @@ export function PortalLoginView({
       if (safeNext) {
         setNextPath(safeNext);
       }
+      setPasskeySupported(Boolean(window.PublicKeyCredential && navigator.credentials?.get));
     }
   }, [tenant?.slug]);
 
@@ -154,6 +159,127 @@ export function PortalLoginView({
       setErrorMsg(t('Connection error during sign-in.', 'حدث خطأ في الاتصال أثناء تسجيل الدخول.'));
     } finally {
       setLoading(false);
+    }
+  };
+
+  const base64urlToBytes = (b64u: string): ArrayBuffer => {
+    const pad = '='.repeat((4 - (b64u.length % 4)) % 4);
+    const b64 = (b64u + pad).replace(/-/g, '+').replace(/_/g, '/');
+    const raw = window.atob(b64);
+    const out = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out.buffer;
+  };
+
+  const bytesToBase64url = (buf: ArrayBuffer): string => {
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.byteLength; i++) bin += String.fromCharCode(bytes[i]);
+    return window.btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+
+  const handlePasskeySignIn = async () => {
+    setErrorMsg('');
+    setPasskeyNotice('');
+    if (!identifier.trim()) {
+      setErrorMsg(
+        t(
+          'Enter your email or phone first to locate host-bound passkeys for this portal.',
+          'أدخل بريدك الإلكتروني أو رقم هاتفك أولاً للتحقق من مفاتيح المرور المرتبطة بهذا النطاق.'
+        )
+      );
+      return;
+    }
+    if (!passkeySupported) {
+      setPasskeyNotice(
+        t(
+          'Platform biometrics / WebAuthn is unavailable on this browser. Use password sign-in above.',
+          'المصادقة البيومترية (WebAuthn) غير متاحة في هذا المتصفح. استخدم كلمة المرور أعلاه.'
+        )
+      );
+      return;
+    }
+    setPasskeyBusy(true);
+    try {
+      const rpId = window.location.hostname;
+      const optRes = await authFetch('/v2/auth/passkeys/login/options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          tenant_slug: tenant?.slug || '',
+          rp_id: rpId,
+        }),
+      });
+      const optData = await optRes.json();
+      if (!optRes.ok) {
+        setErrorMsg(
+          optData?.detail ||
+            t(
+              'No passkey is registered for this account on this host.',
+              'لا يوجد مفتاح مرور مسجل لهذا الحساب على هذا النطاق.'
+            )
+        );
+        return;
+      }
+      const cred = (await navigator.credentials.get({
+        publicKey: {
+          challenge: base64urlToBytes(String(optData.challenge || '')),
+          rpId: String(optData.rpId || rpId),
+          allowCredentials: Array.isArray(optData.allowCredentials)
+            ? optData.allowCredentials.map((c: { id: string; transports?: AuthenticatorTransport[] }) => ({
+                type: 'public-key' as const,
+                id: base64urlToBytes(c.id),
+                transports: c.transports,
+              }))
+            : [],
+          userVerification: 'preferred',
+          timeout: 60000,
+        },
+      })) as PublicKeyCredential | null;
+      if (!cred) {
+        setPasskeyNotice(t('Passkey prompt cancelled.', 'تم إلغاء التحقق بالبصمة.'));
+        return;
+      }
+      const assertion = cred.response as AuthenticatorAssertionResponse;
+      const verifyRes = await authFetch('/v2/auth/passkeys/login/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: identifier.trim(),
+          credential_id: bytesToBase64url(cred.rawId),
+          client_data_json: bytesToBase64url(assertion.clientDataJSON),
+          authenticator_data: bytesToBase64url(assertion.authenticatorData),
+          signature: bytesToBase64url(assertion.signature),
+          tenant_slug: tenant?.slug || '',
+          rp_id: rpId,
+        }),
+      });
+      const verifyData = await verifyRes.json();
+      if (!verifyRes.ok) {
+        setErrorMsg(
+          verifyData?.detail ||
+            t('Passkey verification failed on this host.', 'فشل التحقق من مفتاح المرور على هذا النطاق.')
+        );
+        return;
+      }
+      if (verifyData.authenticated && verifyData.user) {
+        setSession(verifyData.user, verifyData.access_token);
+        const safeApiRedirect = sanitizeNextRedirectPath(
+          verifyData.redirect_path,
+          tenant?.slug || verifyData.user.tenant_slug
+        );
+        router.push(nextPath || safeApiRedirect || (tenant ? '/portal' : '/account'));
+      }
+    } catch {
+      setPasskeyNotice(
+        t(
+          'Biometric verification was cancelled or timed out.',
+          'تم إلغاء المصادقة البيومترية أو انتهت المهلة.'
+        )
+      );
+    } finally {
+      setPasskeyBusy(false);
     }
   };
 
@@ -357,6 +483,27 @@ export function PortalLoginView({
                 ? t('Authenticating...', 'جاري التحقق...')
                 : t('Sign In to Portal', 'تسجيل الدخول إلى البوابة')}
             </button>
+
+            <button
+              type="button"
+              data-testid="passkey-signin-btn"
+              disabled={passkeyBusy || loading}
+              onClick={() => void handlePasskeySignIn()}
+              className="w-full py-2.5 rounded-xl border border-amber-500/35 bg-slate-950 hover:border-amber-500/70 disabled:opacity-60 text-amber-300 font-bold text-xs inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+            >
+              <Fingerprint className="w-4 h-4 shrink-0" />
+              <span>
+                {passkeyBusy
+                  ? t('Waiting for Passkey / Biometrics…', 'بانتظار البصمة أو مفتاح المرور…')
+                  : t('Passkey / Biometric Sign-In (Host-Bound)', 'تسجيل الدخول بالبصمة / مفتاح المرور (مقيد بالنطاق)')}
+              </span>
+            </button>
+
+            {passkeyNotice && (
+              <div className="p-2.5 rounded-xl border border-amber-500/30 bg-slate-950 text-[11px] text-amber-300 font-medium">
+                {passkeyNotice}
+              </div>
+            )}
           </form>
 
           {/* Create Account Footer (only on global platform login, hidden on isolated tenant login) */}

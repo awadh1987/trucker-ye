@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
+  Activity,
   AlertTriangle,
   BookOpenCheck,
   Bot,
@@ -52,6 +53,7 @@ import { EmailTemplatesConfigPanel } from './EmailTemplatesConfigPanel';
 import { SubscriptionTiersAdminPanel } from './SubscriptionTiersAdminPanel';
 import { HomeMediaCmsPanel } from './HomeMediaCmsPanel';
 import { TenantIsolationConfigPanel } from './TenantIsolationConfigPanel';
+import { ObservabilityRadarDeck } from './ObservabilityRadarDeck';
 
 interface SuperAdminOverviewPayload {
   actor: {
@@ -88,6 +90,7 @@ interface SuperAdminOverviewPayload {
 
 type SuperTab =
   | 'tenants'
+  | 'observability'
   | 'plans'
   | 'cms'
   | 'pricing'
@@ -572,6 +575,7 @@ export function SuperAdminControlTower() {
 
   const tabs: { id: SuperTab; labelEn: string; labelAr: string; icon: React.ReactNode }[] = [
     { id: 'tenants', labelEn: 'Tenants & Flags', labelAr: 'المؤسسات والميزات', icon: <Building2 className="w-4 h-4" /> },
+    { id: 'observability', labelEn: 'Observability Radar', labelAr: 'رادار المراقبة التنفيذية', icon: <Activity className="w-4 h-4" /> },
     { id: 'plans', labelEn: 'Subscriptions & Watchdog', labelAr: 'الباقات وحماية الجلسة', icon: <Crown className="w-4 h-4" /> },
     { id: 'cms', labelEn: 'Home Media CMS', labelAr: 'وسائط ومحتوى الرئيسية', icon: <LayoutTemplate className="w-4 h-4" /> },
     { id: 'pricing', labelEn: 'Pricing & Guardrails', labelAr: 'التسعير والهوامش', icon: <Sliders className="w-4 h-4" /> },
@@ -777,7 +781,7 @@ export function SuperAdminControlTower() {
                   <tr key={ten.slug}>
                     <td className="py-3.5 px-4">
                       <div className="flex items-start gap-2.5">
-                        <div className="w-9 h-9 rounded-lg border border-[var(--border-subtle)] bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
+                        <div className="w-9 h-9 rounded-lg border border-[var(--border-subtle)] bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
                           {ten.logoUrl ? (
                             <img
                               src={ten.logoUrl}
@@ -2003,6 +2007,14 @@ export function SuperAdminControlTower() {
             )}
           </div>
         </div>
+      )}
+
+      {tab === 'observability' && (
+        <ObservabilityRadarDeck
+          tenants={data.tenants}
+          trialBalance={data.trialBalance}
+          kpis={data.kpis}
+        />
       )}
 
       {tab === 'plans' && (
