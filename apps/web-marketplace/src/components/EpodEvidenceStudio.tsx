@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import type { DocumentCategory, ShipmentDocumentRecord } from '@trucker-os/shared-contracts';
 import { useTrucker } from '../context/TruckerContext';
+import { DynamicCustomFieldsPanel } from './DynamicCustomFieldsPanel';
+import { WeighbridgeScaleTicketCard } from './WeighbridgeScaleTicketCard';
 
 interface EpodEvidenceStudioProps {
   shipmentId: string;
@@ -37,6 +39,7 @@ export function EpodEvidenceStudio({
   onUploaded,
 }: EpodEvidenceStudioProps) {
   const { t, authFetch, user } = useTrucker();
+  const [studioTab, setStudioTab] = useState<'EVIDENCE' | 'WEIGHBRIDGE' | 'CUSTOM_FIELDS'>('EVIDENCE');
   const [category, setCategory] = useState<DocumentCategory>('EPOD');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
@@ -258,8 +261,40 @@ export function EpodEvidenceStudio({
         </span>
       </div>
 
+      {/* Wave 2 Sub-Navigation: Evidence | IoT Weighbridge 80T | Custom Fields */}
+      <div className="flex flex-wrap gap-2 border-b border-slate-800 pb-3">
+        {(
+          [
+            ['EVIDENCE', t('eBOL / ePOD Evidence', 'المستندات والتوقيع')],
+            ['WEIGHBRIDGE', t('IoT Weighbridge & Scale Ticket Verification', 'قبان 80 طن وتذكرة الوزن')],
+            ['CUSTOM_FIELDS', t('Dynamic Custom Fields', 'الحقول المخصصة')],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setStudioTab(id)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+              studioTab === id
+                ? 'border-amber-500/60 bg-amber-500/20 text-amber-300'
+                : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:text-amber-200 hover:border-amber-500/30'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {studioTab === 'WEIGHBRIDGE' && (
+        <WeighbridgeScaleTicketCard shipmentId={shipmentId} />
+      )}
+
+      {studioTab === 'CUSTOM_FIELDS' && (
+        <DynamicCustomFieldsPanel entityType="SHIPMENT" recordId={shipmentId} readOnly={readOnly} />
+      )}
+
       {/* Upload + Digital Signature Composer */}
-      {!readOnly && (
+      {studioTab === 'EVIDENCE' && !readOnly && (
         <form
           onSubmit={handleUpload}
           className="pt-4 border-t border-[var(--border-subtle)] space-y-4"
@@ -410,7 +445,7 @@ export function EpodEvidenceStudio({
       )}
 
       {/* Uploaded Documents Gallery */}
-      {documents.length === 0 ? (
+      {studioTab === 'EVIDENCE' && (documents.length === 0 ? (
         <div className="py-6 text-center text-xs theme-muted border-t border-[var(--border-subtle)]">
           {t(
             'No eBOL, ePOD, or cargo inspection photos attached yet.',
@@ -484,7 +519,7 @@ export function EpodEvidenceStudio({
             );
           })}
         </div>
-      )}
+      ))}
     </section>
   );
 }

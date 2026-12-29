@@ -659,3 +659,160 @@ async def receive_asn_barcode(
 async def build_3d_trailer_load_plan(body: LoadBuilderPlanRequest) -> dict[str, Any]:
     """Generate a 3D coordinate packing plan & DOT axle/weight check for commercial trailers."""
     return plan_3d_trailer_load(body)
+
+
+# ==============================================================================
+# Wave 2 A3 — IoT 80-Ton Weighbridge Scale Tickets & Lifecycle Endpoints
+# ==============================================================================
+
+from apps.api_python.accounting_auth import (  # noqa: E402
+    VerifiedAccountingActor,
+    enforce_tenant_scope,
+    get_verified_accounting_actor,
+)
+from apps.api_python.tenant_db import get_tenant_async_session  # noqa: E402
+from apps.api_python.weighbridge_state_service import (  # noqa: E402
+    DEFAULT_VARIANCE_TOLERANCE_PCT,
+    ImmutableRecordError,
+    InvalidStateTransitionError,
+    MAX_WEIGHBRIDGE_CAPACITY_KG,
+    OptimisticConcurrencyError,
+    WeighbridgeError,
+    WeighbridgeService,
+    calculate_weighbridge_metrics,
+    serialize_weighbridge_ticket,
+)
+
+
+class WeighbridgeCalculateRequest(BaseModel):
+    gross_weight: Decimal = Field(..., ge=Decimal("0"))
+    tare_weight: Decimal = Field(..., ge=Decimal("0"))
+    uom: str = Field(default="KG", max_length=16)
+    declared_weight: Decimal | None = Field(default=None, ge=Decimal("0"))
+    tolerance_pct: Decimal = Field(default=DEFAULT_VARIANCE_TOLERANCE_PCT, ge=Decimal("0"))
+    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"))
+
+
+class WeighbridgeCreateRequest(BaseModel):
+    tenant_id: uuid.UUID | None = None
+    vehicle_plate: str = Field(..., min_length=2, max_length=40)
+    shipment_id: uuid.UUID | None = None
+    declared_weight: Decimal | None = Field(default=None, ge=Decimal("0"))
+    uom: str = Field(default="KG", max_length=16)
+    scale_station_code: str = Field(default="WB-80T-MAIN", max_length=64)
+    tolerance_pct: Decimal = Field(default=DEFAULT_VARIANCE_TOLERANCE_PCT, ge=Decimal("0"))
+    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"))
+    notes: str | None = Field(default=None, max_length=500)
+    custom_attributes: dict[str, Any] = Field(default_factory=dict)
+
+
+class WeighbridgeTransitionRequest(BaseModel):
+    tenant_id: uuid.UUID | None = None
+    target_status: str = Field(..., min_length=3, max_length=24)
+    expected_version: int = Field(..., ge=1)
+    weight_reading: Decimal | None = Field(default=None, ge=Decimal("0"))
+    uom: str | None = Field(default=None, max_length=16)
+    notes: str | None = Field(default=None, max_length=500)
+
+
+@router.post("/v2/wms/weighbridge/calculate")
+@router.post("/api/v2/wms/weighbridge/calculate")
+async def calculate_weighbridge_ticket_preview(body: WeighbridgeCalculateRequest) -> dict[str, Any]:
+    """Stateless 80-ton Gross / Tare / Net weighbridge calculator & SHA-256 preview."""
+    try:
+        return calculate_weighbridge_metrics(
+            gross_weight=body.gross_weight,
+            tare_weight=body.tare_weight,
+            uom=body.uom,
+            declared_weight=body.declared_weight,
+            tolerance_pct=body.tolerance_pct,
+            max_legal_gross_kg=body.max_legal_gross_kg,
+        )
+    except WeighbridgeError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+
+@router.get("/v2/wms/weighbridge/tickets")
+@router.get("/api/v2/wms/weighbridge/tickets")
+async def list_weighbridge_tickets(
+    tenant_id: uuid.UUID | None = Query(default=None),
+    shipment_id: uuid.UUID | None = Query(default=None),
+    status_filter: str | None = Query(default=None, alias="status"),
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    resolved_tid = enforce_tenant_scope(actor, tenant_id)
+    if resolved_tid is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")
+    rows = await WeighbridgeService.list_tickets(
+        session, tenant_id=resolved_tid, shipment_id=shipment_id, status_filter=status_filter
+    )
+    return {
+        "tenant_id": str(resolved_tid),
+        "count": len(rows),
+        "tickets": [serialize_weighbridge_ticket(t) for t in rows],
+    }
+
+
+@router.post("/v2/wms/weighbridge/tickets", status_code=status.HTTP_201_CREATED)
+@router.post("/api/v2/wms/weighbridge/tickets", status_code=status.HTTP_201_CREATED)
+async def create_weighbridge_ticket(
+    body: WeighbridgeCreateRequest,
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    resolved_tid = enforce_tenant_scope(actor, body.tenant_id)
+    if resolved_tid is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")
+    try:
+        ticket = await WeighbridgeService.create_gate_in_ticket(
+            session,
+            tenant_id=resolved_tid,
+            vehicle_plate=body.vehicle_plate,
+            shipment_id=body.shipment_id,
+            declared_weight=body.declared_weight,
+            uom=body.uom,
+            scale_station_code=body.scale_station_code,
+            tolerance_pct=body.tolerance_pct,
+            max_legal_gross_kg=body.max_legal_gross_kg,
+            operator_user_id=actor.user_id,
+            notes=body.notes,
+            custom_attributes=body.custom_attributes,
+        )
+    except WeighbridgeError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return serialize_weighbridge_ticket(ticket)
+
+
+@router.post("/v2/wms/weighbridge/tickets/{ticket_id}/transition")
+@router.post("/api/v2/wms/weighbridge/tickets/{ticket_id}/transition")
+async def transition_weighbridge_ticket(
+    ticket_id: uuid.UUID,
+    body: WeighbridgeTransitionRequest,
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    resolved_tid = enforce_tenant_scope(actor, body.tenant_id)
+    if resolved_tid is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")
+    try:
+        ticket = await WeighbridgeService.transition_ticket(
+            session,
+            tenant_id=resolved_tid,
+            ticket_id=ticket_id,
+            target_status=body.target_status,
+            expected_version=body.expected_version,
+            weight_reading=body.weight_reading,
+            uom=body.uom,
+            operator_user_id=actor.user_id,
+            notes=body.notes,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except (ImmutableRecordError, OptimisticConcurrencyError) as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except InvalidStateTransitionError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except WeighbridgeError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return serialize_weighbridge_ticket(ticket)

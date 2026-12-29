@@ -58,9 +58,31 @@ class PublishReq(BaseModel):
     target_temp_celsius: float | None = None
 
 
+from apps.api_python.weighbridge_state_service import (  # noqa: E402
+    ImmutableRecordError,
+    InvalidStateTransitionError,
+    OptimisticConcurrencyError,
+    WeighbridgeError,
+    WeighbridgeService,
+    assert_expected_version,
+    serialize_weighbridge_ticket,
+    validate_shipment_transition,
+)
+
+
 class TransitionReq(BaseModel):
     stage: str = Field(..., min_length=3)
     notes: str = ""
+    expected_version: int | None = Field(default=None, ge=1)
+    enforce_strict_state_machine: bool = True
+
+
+class ShipmentWeighbridgeReq(BaseModel):
+    vehicle_plate: str = Field(..., min_length=2, max_length=40)
+    declared_weight: float | None = Field(default=None, ge=0.0)
+    uom: str = Field(default="KG", max_length=16)
+    scale_station_code: str = Field(default="WB-80T-MAIN", max_length=64)
+    notes: str | None = Field(default=None, max_length=500)
 
 
 @router.get("/live")
@@ -193,13 +215,78 @@ async def transition_shipment(shipment_id: str, body: TransitionReq) -> dict[str
         if target_status is None:
             await eng.dispose()
             raise HTTPException(status_code=400, detail=f"Invalid shipment stage: {body.stage}")
+
+        current_version = int(shipment.updated_at.timestamp()) if shipment.updated_at else 1
+        if body.expected_version is not None:
+            try:
+                assert_expected_version(
+                    current_version,
+                    body.expected_version,
+                    entity_type="SHIPMENT",
+                    entity_id=shipment.id,
+                )
+            except OptimisticConcurrencyError as exc:
+                await eng.dispose()
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+        if body.enforce_strict_state_machine:
+            try:
+                validate_shipment_transition(
+                    shipment.status.value,
+                    target_status.value,
+                    shipment_id=shipment.id,
+                )
+            except ImmutableRecordError as exc:
+                await eng.dispose()
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except InvalidStateTransitionError as exc:
+                await eng.dispose()
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        now = datetime.now(timezone.utc)
         shipment.status = target_status
+        shipment.updated_at = now
         await db.commit()
         out = {
             "id": str(shipment.id),
             "ref": shipment.reference_code,
             "status": shipment.status.value,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "version": int(now.timestamp()),
+            "updated_at": now.isoformat(),
         }
+    await eng.dispose()
+    return out
+
+
+@router.post("/{shipment_id}/weighbridge-ticket", status_code=201)
+async def create_shipment_weighbridge_ticket(
+    shipment_id: str, body: ShipmentWeighbridgeReq
+) -> dict[str, Any]:
+    eng, sf = _sf()
+    async with eng.begin() as c:
+        await c.run_sync(Base.metadata.create_all)
+    async with sf() as db:
+        try:
+            shipment = await db.scalar(select(Shipment).where(Shipment.id == uuid.UUID(shipment_id)))
+        except ValueError:
+            shipment = await db.scalar(select(Shipment).where(Shipment.reference_code == shipment_id))
+        if not shipment:
+            await eng.dispose()
+            raise HTTPException(status_code=404, detail="Shipment not found.")
+        try:
+            ticket = await WeighbridgeService.create_gate_in_ticket(
+                db,
+                tenant_id=shipment.shipper_tenant_id,
+                shipment_id=shipment.id,
+                vehicle_plate=body.vehicle_plate,
+                declared_weight=body.declared_weight if body.declared_weight is not None else shipment.cargo_weight_kg,
+                uom=body.uom,
+                scale_station_code=body.scale_station_code,
+                notes=body.notes,
+            )
+            out = serialize_weighbridge_ticket(ticket)
+        except WeighbridgeError as exc:
+            await eng.dispose()
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     await eng.dispose()
     return out

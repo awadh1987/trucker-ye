@@ -17,8 +17,10 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
+import { DynamicCustomFieldsPanel } from './DynamicCustomFieldsPanel';
+import { WeighbridgeScaleTicketCard } from './WeighbridgeScaleTicketCard';
 
-type WmsView = 'INVENTORY' | 'UOM' | 'LOAD_3D';
+type WmsView = 'INVENTORY' | 'UOM' | 'LOAD_3D' | 'WEIGHBRIDGE' | 'CUSTOM_FIELDS';
 type RenderAngle = 'ISO_3D' | 'TOP_PLAN' | 'SIDE_ELEV';
 
 interface WmsWarehouse {
@@ -436,6 +438,8 @@ export function WmsLoadBuilderPanel({ defaultView = 'LOAD_3D' }: WmsLoadBuilderP
               ['INVENTORY', t('Zones, Bins & SKUs', 'المناطق والأصناف'), <Warehouse key="w" className="w-3.5 h-3.5" />],
               ['UOM', t('Universal UoM Converter', 'محول وحدات القياس'), <ArrowLeftRight key="u" className="w-3.5 h-3.5" />],
               ['LOAD_3D', t('3D Trailer Load-Builder', 'مخطط التحميل ثلاثي الأبعاد'), <Box key="b" className="w-3.5 h-3.5" />],
+              ['WEIGHBRIDGE', t('IoT Weighbridge 80T', 'قبان 80 طن الذكي'), <Scale key="s" className="w-3.5 h-3.5" />],
+              ['CUSTOM_FIELDS', t('Custom Fields', 'الحقول المخصصة'), <Layers key="cf" className="w-3.5 h-3.5" />],
             ] as const
           ).map(([id, label, icon]) => (
             <button
@@ -801,6 +805,14 @@ export function WmsLoadBuilderPanel({ defaultView = 'LOAD_3D' }: WmsLoadBuilderP
             </div>
           </div>
         </div>
+      )}
+
+      {view === 'WEIGHBRIDGE' && (
+        <WeighbridgeScaleTicketCard />
+      )}
+
+      {view === 'CUSTOM_FIELDS' && (
+        <DynamicCustomFieldsPanel entityType="MANIFEST" />
       )}
     </div>
   );

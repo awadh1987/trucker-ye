@@ -1286,6 +1286,113 @@ class VoucherSequence(Base):
     )
 
 
+class CustomFieldDefinition(Base, TimestampMixin):
+    """Tenant-persisted dynamic custom field definition (Wave 2 A2)."""
+
+    __tablename__ = "custom_field_definitions"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "entity_type",
+            "field_key",
+            name="uq_custom_field_defs_tenant_entity_key",
+        ),
+        Index("ix_custom_field_defs_tenant_entity", "tenant_id", "entity_type"),
+        CheckConstraint(
+            "entity_type IN ('SHIPMENT', 'TENDER', 'PR', 'MANIFEST', 'VEHICLE', 'KYB_DOC')",
+            name="ck_custom_field_defs_entity_type",
+        ),
+        CheckConstraint(
+            "field_type IN ('TEXT', 'NUMBER', 'DECIMAL', 'DATE', 'BOOLEAN', 'SELECT', 'MULTI_UOM')",
+            name="ck_custom_field_defs_field_type",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    entity_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    field_key: Mapped[str] = mapped_column(String(96), nullable=False)
+    label_en: Mapped[str] = mapped_column(String(160), nullable=False)
+    label_ar: Mapped[str] = mapped_column(String(160), nullable=False)
+    field_type: Mapped[str] = mapped_column(String(24), nullable=False, default="TEXT")
+    is_required: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=text("true"), nullable=False
+    )
+    promoted_from_other: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    options_json: Mapped[list[Any]] = mapped_column(
+        JSON_TYPE, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    validation_rules_json: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    default_value_json: Mapped[Any | None] = mapped_column(JSON_TYPE, nullable=True)
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default=text("0"), nullable=False
+    )
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+
+
+class WeighbridgeTicket(Base, TimestampMixin):
+    """IoT 80-Ton Weighbridge Scale Ticket with SHA-256 hash chain & optimistic locking (Wave 2 A3)."""
+
+    __tablename__ = "weighbridge_tickets"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "ticket_number", name="uq_weighbridge_tickets_tenant_number"),
+        CheckConstraint(
+            "status IN ('GATE_IN', 'TARE_SCALED', 'GROSS_SCALED', 'NET_VERIFIED', 'DISPATCHED')",
+            name="ck_weighbridge_tickets_status",
+        ),
+        CheckConstraint("version >= 1", name="ck_weighbridge_tickets_version_pos"),
+        Index("ix_weighbridge_tickets_tenant_status", "tenant_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    shipment_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shipments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    ticket_number: Mapped[str] = mapped_column(String(64), nullable=False)
+    vehicle_plate: Mapped[str] = mapped_column(String(40), nullable=False)
+    scale_station_code: Mapped[str] = mapped_column(String(64), default="WB-80T-MAIN", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="GATE_IN", nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"), nullable=False)
+    input_uom: Mapped[str] = mapped_column(String(16), default="KG", nullable=False)
+    tare_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    gross_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    net_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    declared_weight_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    max_legal_gross_kg: Mapped[Decimal] = mapped_column(
+        Numeric(12, 3), default=Decimal("80000.000"), nullable=False
+    )
+    tolerance_pct: Mapped[Decimal] = mapped_column(
+        Numeric(5, 2), default=Decimal("2.00"), nullable=False
+    )
+    variance_kg: Mapped[Decimal | None] = mapped_column(Numeric(12, 3), nullable=True)
+    variance_pct: Mapped[Decimal | None] = mapped_column(Numeric(8, 3), nullable=True)
+    variance_alert_level: Mapped[str] = mapped_column(String(32), default="OK", nullable=False)
+    ticket_hash_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    prev_ticket_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    custom_attributes: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, server_default=text("'{}'::jsonb"), nullable=False
+    )
+    operator_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    notes: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    gated_in_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    tare_scaled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    gross_scaled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    net_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    dispatched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class JournalEntry(Base):
     """Immutable US GAAP double-entry journal header with DB-enforced balance invariant."""
 
