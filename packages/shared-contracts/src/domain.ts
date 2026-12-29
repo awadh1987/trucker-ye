@@ -2033,6 +2033,8 @@ export interface TenantGovernanceRecord {
   featureFlags: TenantFeatureFlags;
   brandPrimaryColor: string;
   brandAccentColor: string;
+  logoUrl?: string;
+  logoInitials?: string;
   activeTrucks: number;
   activeShipments: number;
   subdomain?: string;

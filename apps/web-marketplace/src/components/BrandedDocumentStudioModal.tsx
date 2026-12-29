@@ -21,6 +21,7 @@ import {
 import { useTrucker } from '@/context/TruckerContext';
 import {
   exportRowsToExcel,
+  humanizeTruckerEnum,
   printBrandedDocumentAsPdf,
 } from '@/lib/excelPdfToolkit';
 
@@ -182,11 +183,10 @@ export function BrandedDocumentStudioModal({
                 key={item.kind}
                 type="button"
                 onClick={() => setKind(item.kind)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  active
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${active
                     ? 'bg-amber-500/18 text-amber-400 border border-amber-500/45'
                     : 'theme-muted hover:text-[var(--text-primary)] border border-transparent hover:border-[var(--border-subtle)]'
-                }`}
+                  }`}
               >
                 {t(item.en, item.ar)}
               </button>
@@ -213,12 +213,22 @@ export function BrandedDocumentStudioModal({
                 style={{ borderBottomColor: doc.issuerBrand.primaryColor }}
               >
                 <div className="flex items-start gap-3">
-                  <div
-                    className="w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-sm text-slate-950 shrink-0"
-                    style={{ backgroundColor: doc.issuerBrand.primaryColor }}
-                  >
-                    {doc.issuerBrand.logoInitials}
-                  </div>
+                  {doc.issuerBrand.logoUrl ? (
+                    <div className="w-12 h-12 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-[var(--border-subtle)] flex items-center justify-center overflow-hidden p-1 shrink-0">
+                      <img
+                        src={doc.issuerBrand.logoUrl}
+                        alt={t(doc.issuerBrand.nameEn, doc.issuerBrand.nameAr)}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <div
+                      className="w-11 h-11 rounded-xl flex items-center justify-center font-extrabold text-sm text-slate-950 shrink-0"
+                      style={{ backgroundColor: doc.issuerBrand.primaryColor }}
+                    >
+                      {doc.issuerBrand.logoInitials}
+                    </div>
+                  )}
                   <div className="space-y-0.5">
                     <h3 className="text-base font-bold">
                       {t(doc.issuerBrand.nameEn, doc.issuerBrand.nameAr)}
@@ -264,8 +274,8 @@ export function BrandedDocumentStudioModal({
                     {t(doc.corridor.routeEn, doc.corridor.routeAr)}
                   </div>
                   <div className="theme-muted">
-                    {doc.corridor.equipmentType}
-                    {doc.corridor.truckPlate ? ` · ${doc.corridor.truckPlate}` : ''} · {doc.corridor.status} · {t('Seal', 'الختم')}: {doc.corridor.sealNumber || '—'}
+                    {humanizeTruckerEnum(doc.corridor.equipmentType, locale)}
+                    {doc.corridor.truckPlate ? ` · ${doc.corridor.truckPlate}` : ''} · {humanizeTruckerEnum(doc.corridor.status, locale)} · {t('Seal', 'الختم')}: <bdi dir="ltr">{doc.corridor.sealNumber || '—'}</bdi>
                   </div>
                 </div>
               </div>
@@ -309,11 +319,10 @@ export function BrandedDocumentStudioModal({
                 {Array.from(new Set([...CORE_YEMEN_GCC_CURRENCY_CODES, currency])).map((code) => (
                   <div
                     key={code}
-                    className={`p-3 rounded-xl border space-y-0.5 ${
-                      code === currency
+                    className={`p-3 rounded-xl border space-y-0.5 ${code === currency
                         ? 'border-amber-500/50 bg-amber-500/10'
                         : 'border-[var(--border-subtle)]'
-                    }`}
+                      }`}
                   >
                     <div className="text-[11px] theme-muted">
                       {isAr ? CURRENCY_SPECS[code].nameAr : CURRENCY_SPECS[code].nameEn}

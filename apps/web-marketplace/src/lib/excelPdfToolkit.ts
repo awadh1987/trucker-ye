@@ -220,7 +220,144 @@ export function downloadSampleTemplate(entityType: BulkImportEntityType, format:
 }
 
 /**
+ * Strictly isolates LTR codes, plate numbers, verification codes, phone numbers,
+ * timestamps, and tabular numbers in `<bdi dir="ltr">`.
+ */
+function isolateLtr(raw: string | number | null | undefined, className = ''): string {
+  const safe = escapeHtml(String(raw ?? ''));
+  const cls = className ? ` class="${className}"` : '';
+  return `<bdi dir="ltr"${cls}>${safe}</bdi>`;
+}
+
+/**
+ * RTL/Bidi Fix #1: Balanced Parentheses Around LTR Codes in RTL Text.
+ * Wraps the ENTIRE parenthesized LTR code—including BOTH `(` and `)`—inside
+ * `<bdi dir="ltr">(CODE-101)</bdi>` so RTL bidi mirroring never flips `)` into `(`.
+ */
+export function formatRtlTextWithBalancedCodes(raw: string | number | null | undefined): string {
+  const text = String(raw ?? '');
+  const parts: string[] = [];
+  const parenCodeRe = /\(([A-Za-z0-9×x+\-._/:,\s]{1,48})\)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = parenCodeRe.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      parts.push(escapeHtml(text.slice(lastIndex, match.index)));
+    }
+    if (/[A-Za-z0-9]/.test(match[1])) {
+      parts.push(`<bdi dir="ltr">${escapeHtml(match[0])}</bdi>`);
+    } else {
+      parts.push(escapeHtml(match[0]));
+    }
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    parts.push(escapeHtml(text.slice(lastIndex)));
+  }
+  return parts.join('');
+}
+
+/**
+ * RTL/Bidi Fix #2: Non-Splitting Bilingual Pill Badges.
+ * Isolates the Arabic phrase and English phrase each in its own `<bdi>` span
+ * so multi-word English labels never split onto opposite ends of the Arabic phrase.
+ */
+export function renderBilingualPill(labelAr: string, labelEn: string): string {
+  return `<bdi dir="rtl">${escapeHtml(labelAr)}</bdi> &nbsp;•&nbsp; <bdi dir="ltr">${escapeHtml(labelEn)}</bdi>`;
+}
+
+/**
+ * RTL/Bidi Fix #3: Proper RTL Label-Before-Value Timestamp & Code Order.
+ */
+export function formatRtlLabelValue(labelAr: string, value: string | number | null | undefined): string {
+  return `<span dir="rtl">${escapeHtml(labelAr)}: ${isolateLtr(value)}</span>`;
+}
+
+const TRUCKER_ENUM_LABELS: Record<string, { ar: string; en: string }> = {
+  IN_TRANSIT: { ar: 'قيد النقل', en: 'In Transit' },
+  DELIVERED: { ar: 'تم التسليم', en: 'Delivered' },
+  DISPATCHED: { ar: 'تم الإرسال', en: 'Dispatched' },
+  ASSIGNED: { ar: 'تم التعيين', en: 'Assigned' },
+  BOOKED: { ar: 'محجوز', en: 'Booked' },
+  OPEN: { ar: 'مفتوح', en: 'Open' },
+  POSTED: { ar: 'معتمد ومرحل', en: 'Posted' },
+  DRAFT: { ar: 'مسودة', en: 'Draft' },
+  PENDING: { ar: 'قيد الانتظار', en: 'Pending' },
+  PENDING_APPROVAL: { ar: 'قيد الاعتماد', en: 'Pending Approval' },
+  POD_CONFIRMED: { ar: 'تم تأكيد الاستلام', en: 'POD Confirmed' },
+  SETTLED: { ar: 'تمت التسوية', en: 'Settled' },
+  HOLD: { ar: 'موقوف مؤقتاً', en: 'On Hold' },
+  ACTIVE: { ar: 'نشط', en: 'Active' },
+  CLEAR: { ar: 'خالص', en: 'Clear' },
+  CANCELLED: { ar: 'ملغي', en: 'Cancelled' },
+  FLATBED_12M: { ar: 'سطحة 12 متر', en: 'Flatbed 12m' },
+  FLATBED_40FT: { ar: 'سطحة 40 قدم', en: 'Flatbed 40ft' },
+  REEFER_53: { ar: 'براد 53 قدم', en: 'Reefer 53ft' },
+  REEFER_40FT: { ar: 'براد 40 قدم', en: 'Reefer 40ft' },
+  LOWBED_50T: { ar: 'لوبد 50 طن', en: 'Lowbed 50T' },
+  TANKER_35KL: { ar: 'صهريج 35 ألف لتر', en: 'Tanker 35KL' },
+  BOX_TRUCK: { ar: 'شاحنة مغلقة', en: 'Box Truck' },
+  CURTAINSIDER: { ar: 'شاحنة ستائرية', en: 'Curtainsider' },
+  CONTAINER_40HC: { ar: 'حاوية 40 قدم مرتفعة', en: 'Container 40HC' },
+  CONTAINER_20FT: { ar: 'حاوية 20 قدم', en: 'Container 20ft' },
+  EBOL: { ar: 'بوليصة شحن إلكترونية', en: 'eBOL' },
+  EPOD: { ar: 'إثبات تسليم إلكتروني', en: 'ePOD' },
+  FREIGHT_INVOICE: { ar: 'فاتورة شحن', en: 'Freight Invoice' },
+  PAYMENT_RECEIPT: { ar: 'إيصال سداد', en: 'Payment Receipt' },
+  RATE_CONFIRMATION: { ar: 'تأكيد سعر النقل', en: 'Rate Confirmation' },
+  ACCOUNT_STATEMENT: { ar: 'كشف حساب', en: 'Account Statement' },
+  RECEIPT_VOUCHER: { ar: 'سند قبض', en: 'Receipt Voucher' },
+  PAYMENT_VOUCHER: { ar: 'سند صرف', en: 'Payment Voucher' },
+  JOURNAL_ENTRY: { ar: 'قيد يومية', en: 'Journal Entry' },
+};
+
+export function humanizeTruckerEnum(raw: string | null | undefined, locale: LocaleCode): string {
+  const key = String(raw || '').trim().toUpperCase();
+  const entry = TRUCKER_ENUM_LABELS[key];
+  if (!entry) return String(raw || '—');
+  return locale === 'ar' ? `${entry.ar} • ${entry.en}` : entry.en;
+}
+
+export function humanizeTruckerEnumPillHtml(raw: string | null | undefined): string {
+  const key = String(raw || '').trim().toUpperCase();
+  const entry = TRUCKER_ENUM_LABELS[key];
+  if (!entry) return isolateLtr(raw || '—');
+  return renderBilingualPill(entry.ar, entry.en);
+}
+
+const inlineLogoCache = new Map<string, string>();
+
+async function resolveInlineLogoDataUri(logoUrl?: string | null): Promise<string | undefined> {
+  const clean = String(logoUrl || '').trim();
+  if (!clean) return undefined;
+  if (clean.startsWith('data:image/')) return clean;
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return clean;
+  const cached = inlineLogoCache.get(clean);
+  if (cached) return cached;
+  try {
+    const res = await fetch(clean, { credentials: 'same-origin', cache: 'no-cache' });
+    if (!res.ok) return clean;
+    const blob = await res.blob();
+    if (!blob.type.startsWith('image/') || blob.size === 0) return clean;
+    const dataUri = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onloadend = () => resolve(String(reader.result || ''));
+      reader.onerror = reject;
+      reader.readAsDataURL(blob);
+    });
+    if (dataUri.startsWith('data:image/')) {
+      inlineLogoCache.set(clean, dataUri);
+      return dataUri;
+    }
+    return clean;
+  } catch {
+    return clean;
+  }
+}
+
+/**
  * Print HTML inside a hidden sandboxed iframe (never uses window.open).
+ * Waits for all embedded images to finish decoding before triggering print().
  */
 function printHtmlViaHiddenIframe(html: string): void {
   const iframe = document.createElement('iframe');
@@ -241,7 +378,7 @@ function printHtmlViaHiddenIframe(html: string): void {
   doc.write(html);
   doc.close();
 
-  setTimeout(() => {
+  const triggerPrint = () => {
     try {
       iframe.contentWindow?.focus();
       iframe.contentWindow?.print();
@@ -252,7 +389,30 @@ function printHtmlViaHiddenIframe(html: string): void {
         }
       }, 1500);
     }
-  }, 250);
+  };
+
+  const imgs = Array.from(doc.images || []);
+  if (imgs.length === 0) {
+    setTimeout(triggerPrint, 200);
+    return;
+  }
+  let done = false;
+  const finishOnce = () => {
+    if (done) return;
+    done = true;
+    setTimeout(triggerPrint, 120);
+  };
+  Promise.all(
+    imgs.map((img) =>
+      img.complete
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => {
+            img.onload = () => resolve();
+            img.onerror = () => resolve();
+          })
+    )
+  ).then(finishOnce);
+  setTimeout(finishOnce, 1200);
 }
 
 export function buildBrandedDocumentPrintHtml(
@@ -265,15 +425,29 @@ export function buildBrandedDocumentPrintHtml(
     ? doc.issuerBrand.primaryColor
     : '#d97706';
 
+  const issuedUtc = (() => {
+    try {
+      const d = new Date(doc.issuedAt);
+      if (Number.isNaN(d.getTime())) return String(doc.issuedAt || '');
+      return `${d.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+    } catch {
+      return String(doc.issuedAt || '');
+    }
+  })();
+
+  const logoHtml = doc.issuerBrand.logoUrl
+    ? `<img src="${escapeHtml(doc.issuerBrand.logoUrl)}" alt="${escapeHtml(isAr ? doc.issuerBrand.nameAr : doc.issuerBrand.nameEn)}" class="brand-logo-img" />`
+    : `<div class="brand-crest" style="background:${escapeHtml(accent)};">${escapeHtml(doc.issuerBrand.logoInitials || 'TO')}</div>`;
+
   const itemRowsHtml = doc.lineItems
     .map(
       (item) => `
       <tr>
-        <td style="padding:10px;border-bottom:1px solid #e2e8f0;font-family:monospace;">${escapeHtml(item.code)}</td>
-        <td style="padding:10px;border-bottom:1px solid #e2e8f0;">${escapeHtml(isAr ? item.descriptionAr : item.descriptionEn)}</td>
-        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:center;">${item.quantity} ${escapeHtml(item.uom)}</td>
-        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:center;">${item.weightKg ? `${item.weightKg.toLocaleString('en-US')} kg` : '—'}</td>
-        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:end;font-family:monospace;">$${(item.amountCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}</td>
+        <td style="padding:10px;border-bottom:1px solid #e2e8f0;font-family:monospace;">${isolateLtr(item.code)}</td>
+        <td style="padding:10px;border-bottom:1px solid #e2e8f0;">${formatRtlTextWithBalancedCodes(isAr ? item.descriptionAr : item.descriptionEn)}</td>
+        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:center;">${isolateLtr(`${item.quantity} ${item.uom}`)}</td>
+        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:center;">${item.weightKg ? isolateLtr(`${item.weightKg.toLocaleString('en-US')} kg`) : '—'}</td>
+        <td style="padding:10px;border-bottom:1px solid #e2e8f0;text-align:end;font-family:monospace;font-variant-numeric:tabular-nums;">${isolateLtr(`$${(item.amountCents / 100).toLocaleString('en-US', { minimumFractionDigits: 2 })}`)}</td>
       </tr>`
     )
     .join('');
@@ -285,13 +459,30 @@ export function buildBrandedDocumentPrintHtml(
   <title>${escapeHtml(doc.documentNumber)} — ${escapeHtml(isAr ? doc.titleAr : doc.titleEn)}</title>
   <style>
     @page { size: A4; margin: 14mm; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: #0f172a; margin: 0; padding: 0; background: #fff; }
+    * { box-sizing: border-box; }
+    bdi { unicode-bidi: isolate; }
+    body { font-family: "Cairo", "Tajawal", system-ui, -apple-system, 'Segoe UI', Tahoma, sans-serif; color: #0f172a; margin: 0; padding: 0; background: #fff; }
     .sheet { max-width: 780px; margin: 0 auto; padding: 12px; }
-    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 3px solid ${escapeHtml(accent)}; padding-bottom: 14px; margin-bottom: 18px; }
+    /* Deterministic RTL-safe Table Letterhead (min 16pt separation) */
+    .header-tbl { display: table; width: 100%; border-collapse: separate; border-bottom: 3px solid ${escapeHtml(accent)}; padding-bottom: 14px; margin-bottom: 16px; }
+    .header-left, .header-right { display: table-cell; vertical-align: middle; }
+    .header-left { width: 64%; padding-inline-end: 16pt; }
+    .header-right { width: 36%; text-align: end; padding-inline-start: 16pt; }
+    .brand-tbl { display: table; border-collapse: separate; }
+    .brand-logo-cell, .brand-text-cell { display: table-cell; vertical-align: middle; }
+    .brand-logo-cell { padding-inline-end: 14pt; }
+    .brand-logo-img { display: block; max-width: 78px; max-height: 54px; width: auto; height: auto; object-fit: contain; background: transparent; border: none; }
+    .brand-crest { width: 48px; height: 48px; border-radius: 10px; color: #0f172a; font-weight: 900; font-size: 16px; display: flex; align-items: center; justify-content: center; }
+    .status-pill { display: inline-block; margin-top: 6px; padding: 3px 10px; border-radius: 999px; font-size: 10px; font-weight: 800; white-space: nowrap; background: #f1f5f9; border: 1px solid #cbd5e1; color: #0f172a; }
+    .meta-bar { display: table; width: 100%; border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; margin-bottom: 14px; font-size: 11px; }
+    .meta-cell { display: table-cell; padding: 8px 10px; border-inline-end: 1px solid #cbd5e1; vertical-align: top; }
+    .meta-cell:last-child { border-inline-end: none; }
+    .meta-lbl { font-size: 9.5px; color: #475569; font-weight: 700; display: block; margin-bottom: 2px; }
+    .meta-val { font-weight: 800; color: #0f172a; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 16px; }
-    .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; font-size: 12px; line-height: 1.6; }
+    .box { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; font-size: 12px; line-height: 1.65; }
     .curr-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 14px 0; }
-    .curr-cell { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; text-align: center; font-size: 11px; }
+    .curr-cell { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px; text-align: center; font-size: 11px; font-variant-numeric: tabular-nums; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 16px; }
     th { background: #f1f5f9; text-align: start; padding: 9px 10px; border-bottom: 2px solid #cbd5e1; font-size: 11px; }
     .footer { margin-top: 22px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #475569; display: flex; justify-content: space-between; }
@@ -299,32 +490,55 @@ export function buildBrandedDocumentPrintHtml(
 </head>
 <body>
   <div class="sheet">
-    <div class="header">
-      <div>
-        <div style="font-size:20px;font-weight:800;color:#0f172a;">${escapeHtml(isAr ? doc.issuerBrand.nameAr : doc.issuerBrand.nameEn)}</div>
-        <div style="font-size:12px;color:#475569;">${escapeHtml(isAr ? doc.issuerBrand.cityAr : doc.issuerBrand.cityEn)} · ${escapeHtml(doc.issuerBrand.commercialRegId)} · ${escapeHtml(doc.issuerBrand.phone)}</div>
-        <div style="font-size:11px;color:#64748b;">${escapeHtml(doc.issuerBrand.website)} · ${escapeHtml(doc.issuerBrand.email)}</div>
+    <div class="header-tbl">
+      <div class="header-left">
+        <div class="brand-tbl">
+          <div class="brand-logo-cell">${logoHtml}</div>
+          <div class="brand-text-cell">
+            <div style="font-size:18px;font-weight:800;color:#0f172a;">${formatRtlTextWithBalancedCodes(isAr ? doc.issuerBrand.nameAr : doc.issuerBrand.nameEn)}</div>
+            <div style="font-size:11.5px;color:#475569;margin-top:2px;">${formatRtlTextWithBalancedCodes(isAr ? doc.issuerBrand.cityAr : doc.issuerBrand.cityEn)} · ${isolateLtr(doc.issuerBrand.commercialRegId)} · ${isolateLtr(doc.issuerBrand.phone)}</div>
+            <div style="font-size:10.5px;color:#64748b;margin-top:2px;">${isolateLtr(doc.issuerBrand.website)} · ${isolateLtr(doc.issuerBrand.email)}</div>
+          </div>
+        </div>
       </div>
-      <div style="text-align:end;">
-        <div style="font-size:16px;font-weight:800;color:${escapeHtml(accent)};">${escapeHtml(isAr ? doc.titleAr : doc.titleEn)}</div>
-        <div style="font-family:monospace;font-size:12px;margin-top:4px;"><strong>${escapeHtml(doc.documentNumber)}</strong></div>
-        <div style="font-size:11px;color:#64748b;">${escapeHtml(doc.operationRef)} · Verify: ${escapeHtml(doc.verificationCode)}</div>
-        <div style="font-size:11px;color:#64748b;">${new Date(doc.issuedAt).toLocaleString(isAr ? 'ar-YE' : 'en-US')}</div>
+      <div class="header-right">
+        <div style="font-size:15px;font-weight:800;color:${escapeHtml(accent)};">${formatRtlTextWithBalancedCodes(isAr ? doc.titleAr : doc.titleEn)}</div>
+        <div style="font-family:monospace;font-size:12px;margin-top:4px;"><strong>${isolateLtr(doc.documentNumber)}</strong></div>
+        <div class="status-pill">${humanizeTruckerEnumPillHtml(doc.corridor.status)}</div>
+      </div>
+    </div>
+
+    <div class="meta-bar" dir="${dir}">
+      <div class="meta-cell">
+        <span class="meta-lbl">${isAr ? 'المرجع التشغيلي' : 'Operation Ref'}</span>
+        <span class="meta-val">${isolateLtr(doc.operationRef)}</span>
+      </div>
+      <div class="meta-cell">
+        <span class="meta-lbl">${isAr ? 'رمز التحقق' : 'Verification Code'}</span>
+        <span class="meta-val">${isolateLtr(doc.verificationCode)}</span>
+      </div>
+      <div class="meta-cell">
+        <span class="meta-lbl">${isAr ? 'تاريخ الإصدار' : 'Issue Date'}</span>
+        <span class="meta-val">${isAr ? formatRtlLabelValue('تاريخ الإصدار', issuedUtc) : isolateLtr(issuedUtc)}</span>
+      </div>
+      <div class="meta-cell">
+        <span class="meta-lbl">${isAr ? 'نوع المستند' : 'Document Type'}</span>
+        <span class="meta-val">${humanizeTruckerEnumPillHtml(doc.kind)}</span>
       </div>
     </div>
 
     <div class="grid2">
       <div class="box">
         <div style="font-weight:700;margin-bottom:4px;">${isAr ? 'الطرف المقابل / العميل' : 'Counterparty / Client'}</div>
-        <div><strong>${escapeHtml(isAr ? doc.counterparty.nameAr : doc.counterparty.nameEn)}</strong></div>
-        <div>${escapeHtml(isAr ? doc.counterparty.roleAr : doc.counterparty.roleEn)} · ${escapeHtml(isAr ? doc.counterparty.cityAr : doc.counterparty.cityEn)}</div>
-        <div>${escapeHtml(doc.counterparty.phone)}</div>
+        <div><strong>${formatRtlTextWithBalancedCodes(isAr ? doc.counterparty.nameAr : doc.counterparty.nameEn)}</strong></div>
+        <div>${formatRtlTextWithBalancedCodes(isAr ? doc.counterparty.roleAr : doc.counterparty.roleEn)} · ${formatRtlTextWithBalancedCodes(isAr ? doc.counterparty.cityAr : doc.counterparty.cityEn)}</div>
+        <div>${isAr ? formatRtlLabelValue('الهاتف', doc.counterparty.phone) : isolateLtr(doc.counterparty.phone)}</div>
       </div>
       <div class="box">
         <div style="font-weight:700;margin-bottom:4px;">${isAr ? 'بيانات المسار والأسطول' : 'Corridor & Fleet Details'}</div>
-        <div><strong>${escapeHtml(isAr ? doc.corridor.routeAr : doc.corridor.routeEn)}</strong></div>
-        <div>${escapeHtml(doc.corridor.equipmentType)} ${doc.corridor.truckPlate ? `· ${escapeHtml(doc.corridor.truckPlate)}` : ''}</div>
-        <div>${isAr ? 'الحالة' : 'Status'}: <strong>${escapeHtml(doc.corridor.status)}</strong> · ${isAr ? 'رقم الختم' : 'Seal'}: ${escapeHtml(doc.corridor.sealNumber || '—')}</div>
+        <div><strong>${formatRtlTextWithBalancedCodes(isAr ? doc.corridor.routeAr : doc.corridor.routeEn)}</strong></div>
+        <div>${humanizeTruckerEnumPillHtml(doc.corridor.equipmentType)}${doc.corridor.truckPlate ? ` · ${isAr ? formatRtlLabelValue('اللوحة', doc.corridor.truckPlate) : isolateLtr(doc.corridor.truckPlate)}` : ''}</div>
+        <div>${isAr ? 'الحالة' : 'Status'}: <strong>${humanizeTruckerEnumPillHtml(doc.corridor.status)}</strong> · ${isAr ? formatRtlLabelValue('رقم الختم', doc.corridor.sealNumber || '—') : `Seal: ${isolateLtr(doc.corridor.sealNumber || '—')}`}</div>
       </div>
     </div>
 
@@ -335,48 +549,53 @@ export function buildBrandedDocumentPrintHtml(
           <th>${isAr ? 'الوصف / البيان' : 'Description'}</th>
           <th style="text-align:center;">${isAr ? 'الكمية / الوحدة' : 'Qty / UoM'}</th>
           <th style="text-align:center;">${isAr ? 'الوزن' : 'Weight'}</th>
-          <th style="text-align:end;">${isAr ? 'القيمة (USD)' : 'Amount (USD)'}</th>
+          <th style="text-align:end;">${isAr ? 'القيمة <bdi dir="ltr">(USD)</bdi>' : 'Amount (USD)'}</th>
         </tr>
       </thead>
       <tbody>${itemRowsHtml}</tbody>
     </table>
 
     <div class="curr-grid">
-      <div class="curr-cell"><div style="color:#64748b;">USD</div><strong style="font-family:monospace;">${escapeHtml(doc.currencyBreakdown.USD.formattedEn)}</strong></div>
-      <div class="curr-cell"><div style="color:#64748b;">SAR</div><strong style="font-family:monospace;">${escapeHtml(isAr ? doc.currencyBreakdown.SAR.formattedAr : doc.currencyBreakdown.SAR.formattedEn)}</strong></div>
-      <div class="curr-cell"><div style="color:#64748b;">${isAr ? 'ريال يمني (عدن)' : 'YER (Aden)'}</div><strong style="font-family:monospace;">${escapeHtml(isAr ? doc.currencyBreakdown.YER_ADEN.formattedAr : doc.currencyBreakdown.YER_ADEN.formattedEn)}</strong></div>
-      <div class="curr-cell"><div style="color:#64748b;">${isAr ? 'ريال يمني (صنعاء)' : "YER (Sana'a)"}</div><strong style="font-family:monospace;">${escapeHtml(isAr ? doc.currencyBreakdown.YER_SANAA.formattedAr : doc.currencyBreakdown.YER_SANAA.formattedEn)}</strong></div>
+      <div class="curr-cell"><div style="color:#64748b;">USD</div><strong style="font-family:monospace;">${isolateLtr(doc.currencyBreakdown.USD.formattedEn)}</strong></div>
+      <div class="curr-cell"><div style="color:#64748b;">SAR</div><strong style="font-family:monospace;">${isolateLtr(isAr ? doc.currencyBreakdown.SAR.formattedAr : doc.currencyBreakdown.SAR.formattedEn)}</strong></div>
+      <div class="curr-cell"><div style="color:#64748b;">${isAr ? 'ريال يمني (عدن)' : 'YER (Aden)'}</div><strong style="font-family:monospace;">${isolateLtr(isAr ? doc.currencyBreakdown.YER_ADEN.formattedAr : doc.currencyBreakdown.YER_ADEN.formattedEn)}</strong></div>
+      <div class="curr-cell"><div style="color:#64748b;">${isAr ? 'ريال يمني (صنعاء)' : "YER (Sana'a)"}</div><strong style="font-family:monospace;">${isolateLtr(isAr ? doc.currencyBreakdown.YER_SANAA.formattedAr : doc.currencyBreakdown.YER_SANAA.formattedEn)}</strong></div>
     </div>
 
     <div class="grid2">
       <div class="box">
-        <div style="font-weight:700;margin-bottom:4px;">${isAr ? 'ملخص التسوية والضمان المالي (US GAAP)' : 'Financial & Escrow Settlement Summary'}</div>
-        <div>${isAr ? 'إجمالي العقد' : 'Contract Total'}: <strong style="font-family:monospace;">$${(doc.totalsCents.subtotalCents / 100).toFixed(2)}</strong></div>
-        <div>${isAr ? 'المدفوع حتى تاريخه' : 'Paid to Date'}: <strong style="font-family:monospace;">$${(doc.totalsCents.paidToDateCents / 100).toFixed(2)}</strong></div>
-        <div>${isAr ? 'المبلغ المجمد' : 'Held Reserve'}: <strong style="font-family:monospace;">$${(doc.totalsCents.heldCents / 100).toFixed(2)}</strong> · ${isAr ? 'المسترد' : 'Refunded'}: <strong style="font-family:monospace;">$${(doc.totalsCents.refundedCents / 100).toFixed(2)}</strong></div>
-        <div>${isAr ? 'الرصيد المتبقي' : 'Balance Due'}: <strong style="font-family:monospace;">$${(doc.totalsCents.balanceDueCents / 100).toFixed(2)}</strong></div>
+        <div style="font-weight:700;margin-bottom:4px;">${isAr ? 'ملخص التسوية والضمان المالي <bdi dir="ltr">(US GAAP)</bdi>' : 'Financial & Escrow Settlement Summary'}</div>
+        <div>${isAr ? 'إجمالي العقد' : 'Contract Total'}: <strong style="font-family:monospace;">${isolateLtr(`$${(doc.totalsCents.subtotalCents / 100).toFixed(2)}`)}</strong></div>
+        <div>${isAr ? 'المدفوع حتى تاريخه' : 'Paid to Date'}: <strong style="font-family:monospace;">${isolateLtr(`$${(doc.totalsCents.paidToDateCents / 100).toFixed(2)}`)}</strong></div>
+        <div>${isAr ? 'المبلغ المجمد' : 'Held Reserve'}: <strong style="font-family:monospace;">${isolateLtr(`$${(doc.totalsCents.heldCents / 100).toFixed(2)}`)}</strong> · ${isAr ? 'المسترد' : 'Refunded'}: <strong style="font-family:monospace;">${isolateLtr(`$${(doc.totalsCents.refundedCents / 100).toFixed(2)}`)}</strong></div>
+        <div>${isAr ? 'الرصيد المتبقي' : 'Balance Due'}: <strong style="font-family:monospace;">${isolateLtr(`$${(doc.totalsCents.balanceDueCents / 100).toFixed(2)}`)}</strong></div>
       </div>
       <div class="box">
         <div style="font-weight:700;margin-bottom:4px;">${isAr ? 'التواقيع والتحقق الرقمي' : 'Signatures & Verification'}</div>
-        <div>${isAr ? 'توقيع الشاحن' : 'Shipper'}: ${doc.signatures.shipperSigned ? '✓' : '—'} · ${isAr ? 'الناقل' : 'Carrier'}: ${doc.signatures.carrierSigned ? '✓' : '—'} · ${isAr ? 'المستلم (ePOD)' : 'Receiver (ePOD)'}: ${doc.signatures.receiverSigned ? '✓' : 'Pending'}</div>
-        <div>${isAr ? 'صور الأختام والتحميل' : 'Seal / Cargo Photos'}: ${doc.signatures.sealPhotoCount}</div>
-        <div style="font-family:monospace;font-size:10px;color:#475569;margin-top:4px;">${escapeHtml(doc.trackingUrl)}</div>
+        <div>${isAr ? 'توقيع الشاحن' : 'Shipper'}: ${doc.signatures.shipperSigned ? '✓' : '—'} · ${isAr ? 'الناقل' : 'Carrier'}: ${doc.signatures.carrierSigned ? '✓' : '—'} · ${isAr ? 'المستلم <bdi dir="ltr">(ePOD)</bdi>' : 'Receiver (ePOD)'}: ${doc.signatures.receiverSigned ? '✓' : (isAr ? 'قيد الانتظار' : 'Pending')}</div>
+        <div>${isAr ? 'صور الأختام والتحميل' : 'Seal / Cargo Photos'}: ${isolateLtr(doc.signatures.sealPhotoCount)}</div>
+        <div style="font-family:monospace;font-size:10px;color:#475569;margin-top:4px;">${isolateLtr(doc.trackingUrl)}</div>
       </div>
     </div>
 
-    <div style="font-size:11px;color:#475569;line-height:1.6;">${escapeHtml(isAr ? doc.notesAr : doc.notesEn)}</div>
+    <div style="font-size:11px;color:#475569;line-height:1.6;">${formatRtlTextWithBalancedCodes(isAr ? doc.notesAr : doc.notesEn)}</div>
 
     <div class="footer">
-      <span>Trucker OS · https://trucker-ye.online</span>
-      <span>Verify ID: ${escapeHtml(doc.verificationCode)}</span>
+      <span>${formatRtlTextWithBalancedCodes(isAr ? doc.issuerBrand.nameAr : doc.issuerBrand.nameEn)} · ${isolateLtr(doc.issuerBrand.website || 'https://trucker-ye.online')}</span>
+      <span>${isAr ? formatRtlLabelValue('رمز التحقق', doc.verificationCode) : `Verify ID: ${isolateLtr(doc.verificationCode)}`}</span>
     </div>
   </div>
 </body>
 </html>`;
 }
 
-export function printBrandedDocumentAsPdf(doc: BrandedDocumentPayload, locale: LocaleCode): void {
-  const html = buildBrandedDocumentPrintHtml(doc, locale);
+export async function printBrandedDocumentAsPdf(doc: BrandedDocumentPayload, locale: LocaleCode): Promise<void> {
+  const inlineLogo = await resolveInlineLogoDataUri(doc.issuerBrand.logoUrl);
+  const enriched: BrandedDocumentPayload =
+    inlineLogo && inlineLogo !== doc.issuerBrand.logoUrl
+      ? { ...doc, issuerBrand: { ...doc.issuerBrand, logoUrl: inlineLogo } }
+      : doc;
+  const html = buildBrandedDocumentPrintHtml(enriched, locale);
   printHtmlViaHiddenIframe(html);
 }
 
@@ -457,6 +676,9 @@ export function buildBatchVouchersPrintHtml(params: {
   locale: LocaleCode;
   subtitleEn?: string;
   subtitleAr?: string;
+  brandNameEn?: string;
+  brandNameAr?: string;
+  brandLogoUrl?: string;
 }): string {
   const isAr = params.locale === 'ar';
   const title = isAr
@@ -465,6 +687,7 @@ export function buildBatchVouchersPrintHtml(params: {
   const subtitle = isAr
     ? params.subtitleAr || 'دفتر الأستاذ العام — Trucker OS (US GAAP)'
     : params.subtitleEn || 'General Ledger — Trucker OS (US GAAP)';
+  const issuedUtc = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 
   const cardsHtml = params.vouchers
     .map((v, idx) => {
@@ -476,25 +699,25 @@ export function buildBatchVouchersPrintHtml(params: {
           const memo = (isAr ? ln.memoAr : ln.memoEn) || '';
           const memoCell = dims ? `${memo ? `${memo} — ` : ''}${dims}` : memo || '—';
           return `<tr>
-            <td style="font-family:monospace;font-weight:700;">${escapeHtml(String(sanitizeExportCell(ln.accountCode)))}</td>
-            <td>${escapeHtml(String(sanitizeExportCell(isAr ? ln.accountNameAr : ln.accountNameEn)))}</td>
-            <td>${escapeHtml(String(sanitizeExportCell(memoCell)))}</td>
-            <td style="text-align:end;font-family:monospace;">${ln.debitCents > 0 ? `$${(ln.debitCents / 100).toFixed(2)}` : '—'}</td>
-            <td style="text-align:end;font-family:monospace;">${ln.creditCents > 0 ? `$${(ln.creditCents / 100).toFixed(2)}` : '—'}</td>
+            <td style="font-family:monospace;font-weight:700;">${isolateLtr(String(sanitizeExportCell(ln.accountCode)))}</td>
+            <td>${formatRtlTextWithBalancedCodes(String(sanitizeExportCell(isAr ? ln.accountNameAr : ln.accountNameEn)))}</td>
+            <td>${formatRtlTextWithBalancedCodes(String(sanitizeExportCell(memoCell)))}</td>
+            <td style="text-align:end;font-family:monospace;font-variant-numeric:tabular-nums;">${ln.debitCents > 0 ? isolateLtr(`$${(ln.debitCents / 100).toFixed(2)}`) : '—'}</td>
+            <td style="text-align:end;font-family:monospace;font-variant-numeric:tabular-nums;">${ln.creditCents > 0 ? isolateLtr(`$${(ln.creditCents / 100).toFixed(2)}`) : '—'}</td>
           </tr>`;
         })
         .join('');
 
       return `<section class="voucher-card${idx > 0 ? ' page-break' : ''}">
-        <div class="v-header">
-          <div>
-            <div class="v-num">${escapeHtml(String(sanitizeExportCell(v.entryNumber)))}</div>
-            <div class="v-desc">${escapeHtml(String(sanitizeExportCell(isAr ? v.descriptionAr : v.descriptionEn)))}</div>
-            <div class="v-meta">${escapeHtml(String(sanitizeExportCell(v.referenceType)))} · ${escapeHtml(String(sanitizeExportCell(v.referenceId)))}</div>
+        <div class="v-header-tbl">
+          <div class="v-header-cell">
+            <div class="v-num">${isolateLtr(String(sanitizeExportCell(v.entryNumber)))}</div>
+            <div class="v-desc">${formatRtlTextWithBalancedCodes(String(sanitizeExportCell(isAr ? v.descriptionAr : v.descriptionEn)))}</div>
+            <div class="v-meta">${humanizeTruckerEnumPillHtml(v.referenceType)} · ${isolateLtr(String(sanitizeExportCell(v.referenceId)))}</div>
           </div>
-          <div style="text-align:end;">
-            <span class="badge ${balanced ? 'badge-ok' : 'badge-err'}">${escapeHtml(statusLabel)} · ${balanced ? 'DR == CR' : 'UNBALANCED'}</span>
-            <div class="v-meta" style="margin-top:4px;">${escapeHtml(v.postedAt.slice(0, 10))}</div>
+          <div class="v-header-cell" style="text-align:end;">
+            <span class="badge ${balanced ? 'badge-ok' : 'badge-err'}">${humanizeTruckerEnumPillHtml(statusLabel)} · ${isolateLtr(balanced ? 'DR == CR' : 'UNBALANCED')}</span>
+            <div class="v-meta" style="margin-top:4px;">${isAr ? formatRtlLabelValue('تاريخ القيد', v.postedAt.slice(0, 10)) : isolateLtr(v.postedAt.slice(0, 10))}</div>
           </div>
         </div>
         <table>
@@ -503,22 +726,26 @@ export function buildBatchVouchersPrintHtml(params: {
               <th>${isAr ? 'الكود' : 'Code'}</th>
               <th>${isAr ? 'الحساب' : 'GL Account'}</th>
               <th>${isAr ? 'البيان / الأبعاد' : 'Memo / Logistics Dims'}</th>
-              <th style="text-align:end;">${isAr ? 'مدين (USD)' : 'Debit (USD)'}</th>
-              <th style="text-align:end;">${isAr ? 'دائن (USD)' : 'Credit (USD)'}</th>
+              <th style="text-align:end;">${isAr ? 'مدين <bdi dir="ltr">(USD)</bdi>' : 'Debit (USD)'}</th>
+              <th style="text-align:end;">${isAr ? 'دائن <bdi dir="ltr">(USD)</bdi>' : 'Credit (USD)'}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
           <tfoot>
             <tr>
               <td colspan="3" style="font-weight:700;">${isAr ? 'الإجمالي' : 'Totals'}</td>
-              <td style="text-align:end;font-family:monospace;font-weight:700;">$${(v.totalDebitCents / 100).toFixed(2)}</td>
-              <td style="text-align:end;font-family:monospace;font-weight:700;">$${(v.totalCreditCents / 100).toFixed(2)}</td>
+              <td style="text-align:end;font-family:monospace;font-weight:700;font-variant-numeric:tabular-nums;">${isolateLtr(`$${(v.totalDebitCents / 100).toFixed(2)}`)}</td>
+              <td style="text-align:end;font-family:monospace;font-weight:700;font-variant-numeric:tabular-nums;">${isolateLtr(`$${(v.totalCreditCents / 100).toFixed(2)}`)}</td>
             </tr>
           </tfoot>
         </table>
       </section>`;
     })
     .join('\n');
+
+  const topLogoHtml = params.brandLogoUrl
+    ? `<img src="${escapeHtml(params.brandLogoUrl)}" alt="" style="max-height:38px;max-width:64px;object-fit:contain;background:transparent;" />`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="${isAr ? 'ar' : 'en'}" dir="${isAr ? 'rtl' : 'ltr'}">
@@ -527,17 +754,20 @@ export function buildBatchVouchersPrintHtml(params: {
   <title>${escapeHtml(title)}</title>
   <style>
     @page { size: A4 portrait; margin: 12mm; }
-    body { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; }
-    .top { border-bottom: 2px solid #d97706; padding-bottom: 8px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: baseline; }
+    bdi { unicode-bidi: isolate; }
+    body { font-family: "Cairo", "Tajawal", system-ui, -apple-system, 'Segoe UI', sans-serif; color: #0f172a; margin: 0; }
+    .top { display: table; width: 100%; border-bottom: 2px solid #d97706; padding-bottom: 10px; margin-bottom: 14px; }
+    .top-cell { display: table-cell; vertical-align: middle; }
     .top h1 { font-size: 16px; margin: 0; }
-    .top p { font-size: 11px; color: #475569; margin: 0; }
+    .top p { font-size: 11px; color: #475569; margin: 2px 0 0 0; }
     .voucher-card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 12px; margin-bottom: 14px; }
     .page-break { page-break-before: always; }
-    .v-header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 10px; }
+    .v-header-tbl { display: table; width: 100%; border-bottom: 1px solid #e2e8f0; padding-bottom: 8px; margin-bottom: 10px; }
+    .v-header-cell { display: table-cell; vertical-align: top; }
     .v-num { font-family: monospace; font-size: 14px; font-weight: 800; color: #b45309; }
     .v-desc { font-size: 12px; font-weight: 600; margin-top: 2px; }
     .v-meta { font-size: 10px; color: #64748b; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; }
     .badge-ok { background: #dcfce7; color: #166534; }
     .badge-err { background: #fee2e2; color: #991b1b; }
     table { width: 100%; border-collapse: collapse; font-size: 11px; }
@@ -548,22 +778,35 @@ export function buildBatchVouchersPrintHtml(params: {
 </head>
 <body>
   <div class="top">
-    <h1>${escapeHtml(title)}</h1>
-    <p>${escapeHtml(subtitle)} · ${new Date().toLocaleString(isAr ? 'ar-YE' : 'en-US')}</p>
+    ${topLogoHtml ? `<div class="top-cell" style="width:70px;padding-inline-end:14pt;">${topLogoHtml}</div>` : ''}
+    <div class="top-cell">
+      <h1>${formatRtlTextWithBalancedCodes(title)}</h1>
+      <p>${formatRtlTextWithBalancedCodes(subtitle)}</p>
+    </div>
+    <div class="top-cell" style="text-align:end;font-size:10.5px;color:#475569;">
+      ${isAr ? formatRtlLabelValue('تاريخ الإصدار', issuedUtc) : isolateLtr(issuedUtc)}
+    </div>
   </div>
   ${cardsHtml}
 </body>
 </html>`;
 }
 
-export function exportBatchVouchersToPrintablePdf(params: {
+export async function exportBatchVouchersToPrintablePdf(params: {
   vouchers: BatchVoucherPdfItem[];
   locale: LocaleCode;
   subtitleEn?: string;
   subtitleAr?: string;
-}): void {
+  brandNameEn?: string;
+  brandNameAr?: string;
+  brandLogoUrl?: string;
+}): Promise<void> {
   if (params.vouchers.length === 0) return;
-  const html = buildBatchVouchersPrintHtml(params);
+  const inlineLogo = await resolveInlineLogoDataUri(params.brandLogoUrl);
+  const html = buildBatchVouchersPrintHtml({
+    ...params,
+    brandLogoUrl: inlineLogo || params.brandLogoUrl,
+  });
   printHtmlViaHiddenIframe(html);
 }
 

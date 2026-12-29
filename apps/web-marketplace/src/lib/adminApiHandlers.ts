@@ -360,6 +360,8 @@ export async function handleAdminGet(req: NextRequest, path: string[]): Promise<
         featureFlags: gov.featureFlags,
         brandPrimaryColor: ten.branding?.primary_color || '#f59e0b',
         brandAccentColor: ten.branding?.accent_color || '#10b981',
+        logoUrl: ten.branding?.logo_url || undefined,
+        logoInitials: ten.branding?.logo_initials || ten.name_en.slice(0, 2).toUpperCase(),
         activeTrucks: store.trucks.filter((t) => t.carrier_slug === ten.slug).length,
         activeShipments: store.shipments.filter(
           (s) => s.shipperSlug === ten.slug || s.assignedCarrierSlug === ten.slug

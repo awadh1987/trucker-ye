@@ -128,6 +128,7 @@ export function SuperAdminControlTower() {
   const { t, locale, isAr, formatMoney, authFetch, user, updateFxRates, refreshFeeSchedule } = useTrucker();
   const [tab, setTab] = useState<SuperTab>('tenants');
   const [data, setData] = useState<SuperAdminOverviewPayload | null>(null);
+  const [uploadingLogoSlug, setUploadingLogoSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorCode, setErrorCode] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
@@ -775,19 +776,39 @@ export function SuperAdminControlTower() {
                 {data.tenants.map((ten) => (
                   <tr key={ten.slug}>
                     <td className="py-3.5 px-4">
-                      <div className="font-bold">
-                        {isAr ? ten.nameAr : ten.nameEn}{' '}
-                        <Link href={`/${ten.slug}`} className="font-mono text-amber-500 hover:underline">
-                          /{ten.slug}
-                        </Link>
-                      </div>
-                      <div className="theme-muted font-mono">
-                        {ten.tenantType} · {ten.status} · {ten.activeTrucks} {t('trucks', 'شاحنات')} ·{' '}
-                        {ten.activeShipments} {t('loads', 'شحنات')}
-                      </div>
-                      <div className="text-[11px] font-mono text-emerald-500 mt-0.5" dir="ltr">
-                        {ten.customDomain || `${ten.subdomain || ten.slug}.trucker-ye.online`} ·{' '}
-                        {ten.dbRouting?.isolation_mode || 'SHARED_FALLBACK'} ({ten.dbRouting?.db_engine || 'sqlite'})
+                      <div className="flex items-start gap-2.5">
+                        <div className="w-9 h-9 rounded-lg border border-[var(--border-subtle)] bg-white dark:bg-slate-900 flex items-center justify-center overflow-hidden shrink-0">
+                          {ten.logoUrl ? (
+                            <img
+                              src={ten.logoUrl}
+                              alt={isAr ? ten.nameAr : ten.nameEn}
+                              className="w-full h-full object-contain p-0.5"
+                            />
+                          ) : (
+                            <span
+                              className="w-full h-full flex items-center justify-center font-mono font-extrabold text-[11px] text-slate-950"
+                              style={{ backgroundColor: ten.brandPrimaryColor || '#f59e0b' }}
+                            >
+                              {ten.logoInitials || ten.nameEn.slice(0, 2).toUpperCase()}
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold">
+                            {isAr ? ten.nameAr : ten.nameEn}{' '}
+                            <Link href={`/${ten.slug}`} className="font-mono text-amber-500 hover:underline">
+                              <bdi dir="ltr">/{ten.slug}</bdi>
+                            </Link>
+                          </div>
+                          <div className="theme-muted font-mono">
+                            {ten.tenantType} · {ten.status} · {ten.activeTrucks} {t('trucks', 'شاحنات')} ·{' '}
+                            {ten.activeShipments} {t('loads', 'شحنات')}
+                          </div>
+                          <div className="text-[11px] font-mono text-emerald-500 mt-0.5" dir="ltr">
+                            {ten.customDomain || `${ten.subdomain || ten.slug}.trucker-ye.online`} ·{' '}
+                            {ten.dbRouting?.isolation_mode || 'SHARED_FALLBACK'} ({ten.dbRouting?.db_engine || 'sqlite'})
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td className="py-3.5 px-4">
@@ -827,6 +848,50 @@ export function SuperAdminControlTower() {
                     </td>
                     <td className="py-3.5 px-4 text-end">
                       <div className="inline-flex items-center gap-2">
+                        <label className="px-2.5 py-1.5 rounded-lg border border-sky-500/40 text-sky-500 hover:bg-sky-500/10 text-xs font-bold cursor-pointer whitespace-nowrap inline-flex items-center gap-1">
+                          <span>
+                            {uploadingLogoSlug === ten.slug
+                              ? t('Uploading...', 'جاري الرفع...')
+                              : t('Logo', 'الشعار')}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                            className="hidden"
+                            disabled={uploadingLogoSlug === ten.slug}
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              if (!file) return;
+                              setUploadingLogoSlug(ten.slug);
+                              try {
+                                const fd = new FormData();
+                                fd.append('logo', file);
+                                fd.append('tenant_slug', ten.slug);
+                                const res = await authFetch('/v2/tenant-portal/logo', {
+                                  method: 'POST',
+                                  headers: { 'X-Tenant-Slug': ten.slug },
+                                  body: fd,
+                                });
+                                const json = await res.json().catch(() => ({}));
+                                if (res.ok && json.logo_url) {
+                                  setData((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          tenants: prev.tenants.map((item) =>
+                                            item.slug === ten.slug ? { ...item, logoUrl: json.logo_url } : item
+                                          ),
+                                        }
+                                      : prev
+                                  );
+                                }
+                              } finally {
+                                setUploadingLogoSlug(null);
+                              }
+                            }}
+                          />
+                        </label>
                         <button
                           type="button"
                           onClick={() =>

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import {
   FileText,
@@ -68,6 +68,28 @@ export function TenantStandaloneShell({
   const accentColor = tenant.branding?.accent_color || '#10b981';
   const logoInitials = tenant.branding?.logo_initials || tenant.name_en.slice(0, 2).toUpperCase();
   const subdomainHost = `${tenant.subdomain || tenant.slug}.trucker-ye.online`;
+
+  // Bind dynamic browser favicon & document title to the active tenant's real brand identity
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const brandName = locale === 'ar' ? tenant.name_ar || tenant.name_en : tenant.name_en || tenant.name_ar;
+    if (brandName) {
+      document.title = `${brandName} | Trucker OS`;
+    }
+    const fav = (tenant.branding?.logo_url || '').trim();
+    if (!fav) return;
+    for (const rel of ['icon', 'shortcut icon', 'apple-touch-icon']) {
+      let link = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+      if (!link) {
+        link = document.createElement('link');
+        link.rel = rel;
+        document.head.appendChild(link);
+      }
+      if (link.getAttribute('href') !== fav) {
+        link.setAttribute('href', fav);
+      }
+    }
+  }, [locale, tenant.branding?.logo_url, tenant.name_ar, tenant.name_en]);
 
   // Clean root-relative URLs on `<slug>.trucker-ye.online`, slug-prefixed fallback on apex path
   const hrefFor = (subpath: string): string => {
@@ -151,11 +173,13 @@ export function TenantStandaloneShell({
             className="flex items-center gap-3 min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-xl"
           >
             {tenant.branding?.logo_url ? (
-              <img
-                src={tenant.branding.logo_url}
-                alt={t(tenant.name_en, tenant.name_ar)}
-                className="w-10 h-10 rounded-xl object-cover border border-[var(--border-subtle)] shrink-0"
-              />
+              <div className="w-10 h-10 rounded-xl bg-white/95 dark:bg-slate-900/90 border border-[var(--border-subtle)] flex items-center justify-center overflow-hidden p-0.5 shrink-0">
+                <img
+                  src={tenant.branding.logo_url}
+                  alt={t(tenant.name_en, tenant.name_ar)}
+                  className="w-full h-full object-contain"
+                />
+              </div>
             ) : (
               <div
                 className="w-10 h-10 rounded-xl flex items-center justify-center font-mono font-extrabold text-sm text-slate-950 shrink-0 shadow-sm"
