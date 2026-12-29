@@ -140,6 +140,7 @@ import {
   handleAccountingPost,
   hasAccountingReadRole,
 } from '@/lib/accountingApiHandlers';
+import { isWave13FastApiProxyPath, proxyWave13ToFastApi } from '@/lib/waveBffProxy';
 import {
   handlePlatformGet,
   handlePlatformJsonPost,
@@ -454,6 +455,12 @@ function buildTruckQuotaLimitResponse(
 
 export async function GET(req: NextRequest, context: RouteContext) {
   const { path } = await context.params;
+  if (isWave13FastApiProxyPath(path)) {
+    return proxyWave13ToFastApi(req, path, {
+      requestHostSlug: resolveRequestHostTenantSlug(req),
+      sessionUser: getAuthenticatedUser(req),
+    });
+  }
   const route = path.join('/');
   const store = getStore();
   await syncMockStoreFromPostgresAsync(store);
@@ -1862,6 +1869,14 @@ export async function POST(req: NextRequest, context: RouteContext) {
 
   if (!verifySameOriginOrHeader(req)) {
     return NextResponse.json({ detail: 'Cross-origin request rejected.' }, { status: 403 });
+  }
+
+  // Wave 1-3 FastAPI BFF proxy (ZATCA, vouchers, custom-fields, weighbridge, HRMS, passkeys)
+  if (isWave13FastApiProxyPath(path)) {
+    return proxyWave13ToFastApi(req, path, {
+      requestHostSlug: resolveRequestHostTenantSlug(req),
+      sessionUser: getAuthenticatedUser(req),
+    });
   }
 
   // Phase 6: Multipart chat PDF/photo/camera attachment upload (before JSON body parsing)
@@ -7799,6 +7814,13 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
     return NextResponse.json({ detail: 'Cross-origin request rejected.' }, { status: 403 });
   }
 
+  if (isWave13FastApiProxyPath(path)) {
+    return proxyWave13ToFastApi(req, path, {
+      requestHostSlug: resolveRequestHostTenantSlug(req),
+      sessionUser: getAuthenticatedUser(req),
+    });
+  }
+
   const authUser = getAuthenticatedUser(req);
   if (!authUser) {
     return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
@@ -7968,11 +7990,34 @@ export async function DELETE(req: NextRequest, context: RouteContext) {
   return NextResponse.json({ detail: 'Endpoint not found' }, { status: 404 });
 }
 
+export async function PUT(req: NextRequest, context: RouteContext) {
+  const { path } = await context.params;
+  if (!verifySameOriginOrHeader(req)) {
+    return NextResponse.json({ detail: 'Cross-origin request rejected.' }, { status: 403 });
+  }
+  if (isWave13FastApiProxyPath(path)) {
+    return proxyWave13ToFastApi(req, path, {
+      requestHostSlug: resolveRequestHostTenantSlug(req),
+      sessionUser: getAuthenticatedUser(req),
+    });
+  }
+  return NextResponse.json({ detail: 'Endpoint not found' }, { status: 404 });
+}
+
 export async function PATCH(
   req: NextRequest,
   context: { params: Promise<{ path: string[] }> }
 ): Promise<NextResponse> {
   const { path } = await context.params;
+  if (isWave13FastApiProxyPath(path)) {
+    if (!verifySameOriginOrHeader(req)) {
+      return NextResponse.json({ detail: 'Cross-origin request rejected.' }, { status: 403 });
+    }
+    return proxyWave13ToFastApi(req, path, {
+      requestHostSlug: resolveRequestHostTenantSlug(req),
+      sessionUser: getAuthenticatedUser(req),
+    });
+  }
   const route = path.join('/');
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
