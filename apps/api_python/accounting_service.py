@@ -18,7 +18,7 @@ from decimal import Decimal
 from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -42,6 +42,7 @@ from apps.api_python.models import (
     PeriodStatus,
     RentalStatus,
     TruckRentalBooking,
+    VoucherSequence,
 )
 
 
@@ -381,6 +382,161 @@ def _generate_doc_number(prefix: str) -> str:
     return f"{prefix}-{stamp}-{suffix}"
 
 
+VOUCHER_DOC_TYPE_PREFIXES: Final[dict[str, str]] = {
+    "JV": "JV",
+    "JE": "JE",
+    "VCH": "JV",
+    "ESC": "ESC",
+    "ESCROW_1010": "ESC",
+    "OPX": "OPX",
+    "OPERATING_1000": "OPX",
+    "REV": "REV",
+    "INV": "INV",
+    "CRN": "CRN",
+    "DBN": "DBN",
+    "PAY": "PAY",
+    "RCP": "RCP",
+}
+
+
+class GaplessVoucherSequenceService:
+    """Tenant-scoped atomic gapless voucher numbering (ported from OxenGL FinanceSequenceService)."""
+
+    @staticmethod
+    def _normalize_doc_type_and_prefix(
+        doc_type: str,
+        prefix: str | None = None,
+    ) -> tuple[str, str]:
+        norm_type = (doc_type or "JV").strip().upper()[:32]
+        if norm_type in {"VCH", "VOUCHER"}:
+            norm_type = "JV"
+        elif norm_type == "ESCROW_1010":
+            norm_type = "ESC"
+        elif norm_type == "OPERATING_1000":
+            norm_type = "OPX"
+        eff_prefix = (prefix or VOUCHER_DOC_TYPE_PREFIXES.get(norm_type, norm_type)).strip().upper()[:16]
+        return norm_type, eff_prefix
+
+    @classmethod
+    async def next_number(
+        cls,
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID | None,
+        doc_type: str = "JV",
+        fiscal_year: int | None = None,
+        prefix: str | None = None,
+    ) -> str:
+        """Atomically allocate and format the next gapless number `{PREFIX}-{YYYY}-{NNNNNN}`."""
+        scope_key = str(tenant_id) if tenant_id is not None else "PLATFORM_GLOBAL"
+        fy = int(fiscal_year if fiscal_year is not None else datetime.now(timezone.utc).year)
+        norm_type, eff_prefix = cls._normalize_doc_type_and_prefix(doc_type, prefix)
+
+        bind = session.get_bind()
+        dialect_name = getattr(getattr(bind, "dialect", None), "name", "") if bind is not None else ""
+
+        if dialect_name == "postgresql":
+            try:
+                async with session.begin_nested():
+                    res = await session.execute(
+                        text(
+                            """
+                            INSERT INTO voucher_sequences (
+                                id, tenant_scope_key, doc_type, fiscal_year, prefix, last_number, updated_at
+                            )
+                            VALUES (
+                                :id, :scope_key, :doc_type, :fiscal_year, :prefix, 1, NOW()
+                            )
+                            ON CONFLICT (tenant_scope_key, doc_type, fiscal_year)
+                            DO UPDATE SET
+                                last_number = voucher_sequences.last_number + 1,
+                                updated_at = NOW()
+                            RETURNING last_number, prefix
+                            """
+                        ),
+                        {
+                            "id": uuid.uuid4(),
+                            "scope_key": scope_key,
+                            "doc_type": norm_type,
+                            "fiscal_year": fy,
+                            "prefix": eff_prefix,
+                        },
+                    )
+                    row = res.fetchone()
+                if row:
+                    return f"{(row[1] or eff_prefix)}-{fy:04d}-{int(row[0]):06d}"
+            except Exception:
+                # Fallback if live DB has not yet run the additive voucher_sequences migration
+                count_like = await session.scalar(
+                    select(func.count(JournalEntry.id)).where(
+                        JournalEntry.entry_number.like(f"{eff_prefix}-{fy:04d}-%")
+                    )
+                )
+                return f"{eff_prefix}-{fy:04d}-{(int(count_like or 0) + 1):06d}"
+
+        # SQLite / ORM transactional path
+        seq_row = await session.scalar(
+            select(VoucherSequence)
+            .where(
+                VoucherSequence.tenant_scope_key == scope_key,
+                VoucherSequence.doc_type == norm_type,
+                VoucherSequence.fiscal_year == fy,
+            )
+            .with_for_update()
+        )
+        if seq_row is None:
+            seq_row = VoucherSequence(
+                tenant_scope_key=scope_key,
+                doc_type=norm_type,
+                fiscal_year=fy,
+                prefix=eff_prefix,
+                last_number=1,
+            )
+            session.add(seq_row)
+            await session.flush()
+            return f"{eff_prefix}-{fy:04d}-000001"
+
+        seq_row.last_number = int(seq_row.last_number or 0) + 1
+        seq_row.updated_at = datetime.now(timezone.utc)
+        await session.flush()
+        active_prefix = seq_row.prefix or eff_prefix
+        return f"{active_prefix}-{fy:04d}-{int(seq_row.last_number):06d}"
+
+    @classmethod
+    async def preview_next_number(
+        cls,
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID | None,
+        doc_type: str = "JV",
+        fiscal_year: int | None = None,
+    ) -> str:
+        """Read-only peek at the next gapless sequence number without mutating the counter."""
+        scope_key = str(tenant_id) if tenant_id is not None else "PLATFORM_GLOBAL"
+        fy = int(fiscal_year if fiscal_year is not None else datetime.now(timezone.utc).year)
+        norm_type, eff_prefix = cls._normalize_doc_type_and_prefix(doc_type)
+
+        try:
+            async with session.begin_nested():
+                seq_row = await session.scalar(
+                    select(VoucherSequence).where(
+                        VoucherSequence.tenant_scope_key == scope_key,
+                        VoucherSequence.doc_type == norm_type,
+                        VoucherSequence.fiscal_year == fy,
+                    )
+                )
+            if seq_row is not None:
+                return f"{(seq_row.prefix or eff_prefix)}-{fy:04d}-{(int(seq_row.last_number or 0) + 1):06d}"
+            return f"{eff_prefix}-{fy:04d}-000001"
+        except Exception:
+            count_like = await session.scalar(
+                select(func.count(JournalEntry.id)).where(
+                    JournalEntry.entry_number.like(f"{eff_prefix}-{fy:04d}-%")
+                )
+            )
+            return f"{eff_prefix}-{fy:04d}-{(int(count_like or 0) + 1):06d}"
+
+
 # ==============================================================================
 # Async US GAAP Double-Entry Accounting Engine
 # ==============================================================================
@@ -530,6 +686,7 @@ class AccountingService:
         allow_control_account_posting: bool = True,
         override_fx_rate_to_usd: Decimal | None = None,
         override_original_amounts_minor: list[int] | None = None,
+        explicit_entry_number: str | None = None,
     ) -> JournalEntryDTO:
         """Validate, period-check, control-check, balance-check, and persist an immutable US GAAP journal."""
         existing = await session.scalar(
@@ -582,7 +739,7 @@ class AccountingService:
             effective_fx_rate = fx_snapshot.rate_per_usd
 
         entry = JournalEntry(
-            entry_number=_generate_doc_number("JE"),
+            entry_number=explicit_entry_number or _generate_doc_number("JE"),
             idempotency_key=idempotency_key,
             reference_type=reference_type,
             reference_id=reference_id,
@@ -1059,3 +1216,82 @@ class AccountingService:
         original.reversed_by_entry_id = reversal_dto.id
         await session.flush()
         return reversal_dto
+
+    @classmethod
+    async def post_balanced_voucher(
+        cls,
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID | None,
+        journal_scope: str = "GENERAL",
+        description_en: str,
+        description_ar: str,
+        lines: list[JournalLineInput],
+        entry_date: date | None = None,
+        original_currency: CurrencyCode = CurrencyCode.USD,
+        actor_user_id: uuid.UUID | None = None,
+        reference_code: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> JournalEntryDTO:
+        """Post a balanced voucher with gapless sequence numbering and 1010/1000 segregation."""
+        scope = (journal_scope or "GENERAL").strip().upper()
+        if scope not in {"ESCROW_1010", "OPERATING_1000", "GENERAL"}:
+            raise AccountingError(
+                f"Unsupported journal_scope '{journal_scope}'. Use ESCROW_1010, OPERATING_1000, or GENERAL."
+            )
+        if len(lines) < 2:
+            raise UnbalancedJournalError("A double-entry voucher requires at least two lines.")
+
+        codes_present = {ln.account_code.strip() for ln in lines}
+        if GL_ESCROW_TRUST_CASH in codes_present and GL_OPERATING_CASH in codes_present:
+            raise AccountingError(
+                "Direct commingling between GL 1010 Escrow Trust Cash and GL 1000 Operating Cash is prohibited."
+            )
+        if scope == "ESCROW_1010" and GL_ESCROW_TRUST_CASH not in codes_present:
+            raise AccountingError("ESCROW_1010 vouchers must include GL 1010 Escrow Trust Cash.")
+        if scope == "OPERATING_1000" and GL_OPERATING_CASH not in codes_present:
+            raise AccountingError("OPERATING_1000 vouchers must include GL 1000 Operating Cash.")
+
+        total_dr = sum(ln.debit_cents for ln in lines)
+        total_cr = sum(ln.credit_cents for ln in lines)
+        if total_dr <= 0 or total_dr != total_cr:
+            raise UnbalancedJournalError(
+                f"Voucher out of balance: SUM(debit_cents)={total_dr} != SUM(credit_cents)={total_cr}."
+            )
+
+        effective_date = entry_date or datetime.now(timezone.utc).date()
+        scoped_lines = [
+            ln.model_copy(update={"tenant_id": ln.tenant_id or tenant_id})
+            for ln in lines
+        ]
+        idem_key = idempotency_key or f"voucher:{scope}:{tenant_id or 'global'}:{uuid.uuid4()}"
+        existing = await session.scalar(
+            select(JournalEntry).where(JournalEntry.idempotency_key == idem_key)
+        )
+        if existing is not None:
+            return await cls._serialize_journal_entry(session, existing)
+
+        doc_type = "ESC" if scope == "ESCROW_1010" else ("OPX" if scope == "OPERATING_1000" else "JV")
+        voucher_number = await GaplessVoucherSequenceService.next_number(
+            session,
+            tenant_id=tenant_id,
+            doc_type=doc_type,
+            fiscal_year=effective_date.year,
+        )
+        ref_id = uuid.uuid5(uuid.NAMESPACE_DNS, f"trucker-voucher:{reference_code or voucher_number}")
+
+        return await cls.post_journal_entry(
+            session,
+            idempotency_key=idem_key,
+            reference_type=f"BALANCED_VOUCHER_{scope}",
+            reference_id=ref_id,
+            description_en=description_en,
+            description_ar=description_ar,
+            lines=scoped_lines,
+            original_currency=original_currency,
+            created_by_user_id=actor_user_id,
+            entry_date=effective_date,
+            tenant_id=tenant_id,
+            allow_control_account_posting=True,
+            explicit_entry_number=voucher_number,
+        )

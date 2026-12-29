@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FileCode2,
   FileSpreadsheet,
   FileText,
   Loader2,
@@ -49,11 +50,29 @@ export function BrandedDocumentStudioModal({
   tenantSlug,
   onClose,
 }: BrandedDocumentStudioModalProps) {
-  const { t, locale, isAr, currency, formatMoney, authFetch } = useTrucker();
+  const { t, locale, isAr, currency, formatMoney, authFetch, user } = useTrucker();
   const [kind, setKind] = useState<BrandedDocumentKind>(initialKind);
   const [doc, setDoc] = useState<BrandedDocumentPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [zatcaData, setZatcaData] = useState<{
+    invoice_number: string;
+    icv: number;
+    invoice_hash_hex: string;
+    previous_invoice_hash: string;
+    qr_code_base64: string;
+    qr_verified: boolean;
+    is_un_ngo_exempt: boolean;
+    tax_category: string;
+    vat_rate_bps: number;
+    ubl_xml: string;
+  } | null>(null);
+  const [zatcaLoading, setZatcaLoading] = useState(false);
+
+  const isUnNgoTenant =
+    user?.role === 'NGO_ADMIN' ||
+    user?.role === 'NGO_LOGISTICS_OFFICER' ||
+    String(user?.tenant_type || '').toUpperCase().includes('NGO');
 
   useEffect(() => {
     setKind(initialKind);
@@ -84,6 +103,56 @@ export function BrandedDocumentStudioModal({
   useEffect(() => {
     void fetchDoc();
   }, [fetchDoc]);
+
+  const handleGenerateAndExportZatcaXml = async (download: boolean) => {
+    if (!doc) return;
+    setZatcaLoading(true);
+    try {
+      const res = await authFetch('/v2/accounting/tax/zatca/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoice_number: doc.documentNumber,
+          seller_name: doc.issuerBrand.nameEn,
+          seller_vat: '300000000000003',
+          buyer_name: doc.counterparty.nameEn,
+          buyer_vat: isUnNgoTenant ? '' : '311111111100003',
+          subtotal_cents: Math.max(0, doc.totalsCents.subtotalCents),
+          vat_rate_bps: isUnNgoTenant ? 0 : 1500,
+          currency_code: currency === 'SAR' || currency === 'USD' ? currency : 'SAR',
+          is_b2b: true,
+          document_type_code: '388',
+          tenant_type: isUnNgoTenant ? 'UN_NGO_HUMANITARIAN' : undefined,
+          line_description: doc.titleEn,
+          mode: 'sandbox',
+        }),
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      setZatcaData(json);
+      if (download && json.ubl_xml) {
+        const blob = new Blob([json.ubl_xml], { type: 'application/xml;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `zatca-ubl21-${doc.documentNumber}.xml`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      }
+    } finally {
+      setZatcaLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    setZatcaData(null);
+    if (doc && (kind === 'FREIGHT_INVOICE' || kind === 'PAYMENT_RECEIPT')) {
+      void handleGenerateAndExportZatcaXml(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [doc?.documentNumber, kind]);
 
   useEffect(() => {
     if (!open) return;
@@ -145,6 +214,15 @@ export function BrandedDocumentStudioModal({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={!doc || zatcaLoading}
+              onClick={() => void handleGenerateAndExportZatcaXml(true)}
+              className="px-3 py-1.5 rounded-lg border border-amber-500/35 bg-slate-950 text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 hover:bg-amber-500/15 disabled:opacity-40 whitespace-nowrap cursor-pointer"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-amber-400" />
+              <span>{t('UBL 2.1 XML', 'ملف UBL 2.1')}</span>
+            </button>
             <button
               type="button"
               disabled={!doc}
@@ -369,6 +447,21 @@ export function BrandedDocumentStudioModal({
                     <ShieldCheck className="w-4 h-4 text-emerald-500" />
                     <span>{t('Digital Signatures & Seal Verification', 'التواقيع الرقمية وتوثيق الأختام')}</span>
                   </div>
+                  {zatcaData && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-amber-500/30 bg-slate-950 p-2 text-[10px] font-mono">
+                      <span className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 font-bold text-emerald-300">
+                        <CheckCircle2 className="w-3 h-3" />
+                        {zatcaData.qr_verified ? 'ZATCA TLV QR VERIFIED' : 'QR UNVERIFIED'}
+                      </span>
+                      <span className="text-amber-300">ICV #{zatcaData.icv}</span>
+                      <span className="text-slate-300">SHA256:{zatcaData.invoice_hash_hex.slice(0, 10)}…</span>
+                      {zatcaData.is_un_ngo_exempt && (
+                        <span className="rounded border border-emerald-500/40 bg-emerald-950/60 px-1.5 py-0.5 text-emerald-300">
+                          UN/NGO 0% LOCKED
+                        </span>
+                      )}
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-3 theme-muted">
                     <span className="inline-flex items-center gap-1">
                       <CheckCircle2 className={`w-3.5 h-3.5 ${doc.signatures.shipperSigned ? 'text-emerald-500' : 'opacity-40'}`} />

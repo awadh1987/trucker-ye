@@ -1262,6 +1262,30 @@ class AccountingPeriod(Base, TimestampMixin):
     fiscal_year: Mapped[FiscalYear] = relationship(back_populates="periods")
 
 
+class VoucherSequence(Base):
+    """Tenant-scoped atomic gapless financial voucher counter (ESC, OPX, JV, JE, REV, etc.)."""
+
+    __tablename__ = "voucher_sequences"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_scope_key",
+            "doc_type",
+            "fiscal_year",
+            name="uq_voucher_sequences_scope_type_year",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_scope_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    doc_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    fiscal_year: Mapped[int] = mapped_column(Integer, nullable=False)
+    prefix: Mapped[str] = mapped_column(String(16), nullable=False)
+    last_number: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
+    )
+
+
 class JournalEntry(Base):
     """Immutable US GAAP double-entry journal header with DB-enforced balance invariant."""
 

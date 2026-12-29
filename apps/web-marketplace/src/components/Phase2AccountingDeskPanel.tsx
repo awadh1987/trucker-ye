@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, Edit3, Globe2, KeyRound, Landmark, Lock, Plus, ReceiptText, RefreshCw, Scale, Send, Wallet } from 'lucide-react';
+import { CheckCircle2, Download, Edit3, FileCode2, Globe2, KeyRound, Landmark, Lock, Plus, ReceiptText, RefreshCw, Scale, Send, ShieldCheck, Wallet } from 'lucide-react';
 import { useTrucker } from '../context/TruckerContext';
 import { exportRowsToCsv, exportRowsToExcel } from '../lib/excelPdfToolkit';
 import { GatewayPayoutModal } from './GatewayPayoutModal';
@@ -58,8 +58,27 @@ interface FxRevalPreview {
   net_unrealized_cents: number;
 }
 
+interface ZatcaBundleState {
+  invoice_number: string;
+  icv: number;
+  invoice_hash_hex: string;
+  previous_invoice_hash: string;
+  qr_code_base64: string;
+  qr_verified: boolean;
+  is_un_ngo_exempt: boolean;
+  tax_category: string;
+  vat_rate_bps: number;
+  ubl_xml: string;
+  qr_verification?: {
+    phase: number;
+    tags_present: number[];
+    ecdsa_signature_valid: boolean;
+    is_zero_vat: boolean;
+  };
+}
+
 export function Phase2AccountingDeskPanel() {
-  const { t, locale, formatMoney, authFetch } = useTrucker();
+  const { t, locale, formatMoney, authFetch, user } = useTrucker();
   const isAr = locale === 'ar';
   const today = new Date().toISOString().slice(0, 10);
   const yearStart = `${today.slice(0, 4)}-01-01`;
@@ -73,7 +92,70 @@ export function Phase2AccountingDeskPanel() {
   const [drawerTab, setDrawerTab] = useState<'VAULT' | 'GATEWAY'>('VAULT');
   const [editingVault, setEditingVault] = useState<TreasuryVaultItem | null>(null);
   const [payoutAccount, setPayoutAccount] = useState<TreasuryVaultItem | null>(null);
+  const [zatcaBundle, setZatcaBundle] = useState<ZatcaBundleState | null>(null);
+  const [zatcaBusy, setZatcaBusy] = useState(false);
+  const [zatcaError, setZatcaError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const inferredTenantType = (
+    user?.tenant_type ||
+    (user?.role === 'NGO_ADMIN' || user?.role === 'NGO_LOGISTICS_OFFICER' ? 'UN_NGO_HUMANITARIAN' : '')
+  ).toUpperCase();
+  const isUnNgoExemptTenant =
+    inferredTenantType === 'UN_NGO_HUMANITARIAN' ||
+    inferredTenantType === 'UN_NGO' ||
+    inferredTenantType === 'NGO_HUMANITARIAN' ||
+    inferredTenantType === 'NGO';
+
+  const handleGenerateZatcaPreview = async () => {
+    setZatcaBusy(true);
+    setZatcaError(null);
+    try {
+      const subtotalCents = Math.max(0, arAging?.total_open_cents || 100000);
+      const res = await authFetch('/v2/accounting/tax/zatca/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          invoice_number: `INV-${today.replace(/-/g, '')}-001`,
+          seller_name: user?.tenant_name_en || 'Trucker-YE Logistics LLC',
+          seller_vat: '300000000000003',
+          buyer_name: isUnNgoExemptTenant ? 'UN / Humanitarian Agency' : 'Commercial Freight Client',
+          buyer_vat: isUnNgoExemptTenant ? '' : '311111111100003',
+          subtotal_cents: subtotalCents,
+          vat_rate_bps: isUnNgoExemptTenant ? 0 : 1500,
+          currency_code: 'SAR',
+          is_b2b: true,
+          document_type_code: '388',
+          tenant_type: isUnNgoExemptTenant ? 'UN_NGO_HUMANITARIAN' : inferredTenantType || undefined,
+          line_description: 'Freight & Multimodal Logistics Services',
+          mode: 'sandbox',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setZatcaError(data?.detail || t('Failed to generate ZATCA UBL 2.1 XML.', 'تعذر توليد ملف ZATCA UBL 2.1.'));
+        return;
+      }
+      setZatcaBundle(data as ZatcaBundleState);
+    } catch {
+      setZatcaError(t('Network error reaching ZATCA engine.', 'خطأ اتصال بمحرك ZATCA.'));
+    } finally {
+      setZatcaBusy(false);
+    }
+  };
+
+  const handleDownloadZatcaXml = () => {
+    if (!zatcaBundle?.ubl_xml) return;
+    const blob = new Blob([zatcaBundle.ubl_xml], { type: 'application/xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `zatca-ubl21-${zatcaBundle.invoice_number}.xml`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -412,6 +494,72 @@ export function Phase2AccountingDeskPanel() {
                 .join(' · ')}
             </div>
           )}
+
+          {/* ZATCA Phase 2 UBL 2.1 XML + 9-Tag TLV QR + ECDSA Hash Chain */}
+          <div className="mt-3 rounded-xl border border-amber-500/30 bg-slate-950/85 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[11px] font-extrabold text-amber-300">
+                <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
+                <span>{t('ZATCA Phase 2 (UBL 2.1 · TLV QR · ECDSA Chain)', 'الفوترة الإلكترونية ZATCA المرحلة 2 (UBL 2.1 · QR · ECDSA)')}</span>
+                {isUnNgoExemptTenant && (
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-950/60 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                    UN_NGO · 0% TAX-EXEMPT LOCKED
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={zatcaBusy}
+                  onClick={() => void handleGenerateZatcaPreview()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                >
+                  <FileCode2 className="w-3 h-3" />
+                  {zatcaBusy
+                    ? t('Signing...', 'جاري التوقيع...')
+                    : t('Generate UBL 2.1', 'توليد UBL 2.1')}
+                </button>
+                <button
+                  type="button"
+                  disabled={!zatcaBundle}
+                  onClick={handleDownloadZatcaXml}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 disabled:opacity-40 cursor-pointer"
+                >
+                  <Download className="w-3 h-3" />
+                  {t('Export XML', 'تصدير XML')}
+                </button>
+              </div>
+            </div>
+            {zatcaError && (
+              <div className="rounded-lg border border-rose-500/35 bg-rose-950/40 px-2.5 py-1.5 text-[11px] text-rose-300">
+                {zatcaError}
+              </div>
+            )}
+            {zatcaBundle && (
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono">
+                <span className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 font-bold text-emerald-300">
+                  <CheckCircle2 className="w-3 h-3" />
+                  {zatcaBundle.qr_verified
+                    ? `QR VERIFIED · TLV 1-${zatcaBundle.qr_verification?.tags_present?.length || 9} · ECDSA`
+                    : 'QR PENDING'}
+                </span>
+                <span className="rounded-md border border-amber-500/30 bg-slate-900 px-2 py-0.5 text-amber-300">
+                  ICV #{zatcaBundle.icv}
+                </span>
+                <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                  SHA256: {zatcaBundle.invoice_hash_hex.slice(0, 14)}…
+                </span>
+                <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-slate-300">
+                  CAT {zatcaBundle.tax_category} ({(zatcaBundle.vat_rate_bps / 100).toFixed(0)}%)
+                </span>
+                {zatcaBundle.is_un_ngo_exempt && (
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-950/50 px-2 py-0.5 text-emerald-300 font-bold">
+                    VATEX-SA-29 · 0%
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 

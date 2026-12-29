@@ -45,6 +45,7 @@ import {
 } from '../lib/excelPdfToolkit';
 import { AccountingEscrowLedgerPanel } from './AccountingEscrowLedgerPanel';
 import { JournalCsvImportModal } from './JournalCsvImportModal';
+import { OfficialVoucherDocumentDrawer } from './OfficialVoucherDocumentDrawer';
 import { Phase2AccountingDeskPanel } from './Phase2AccountingDeskPanel';
 import { Phase3StatementsAndClosePanel } from './Phase3StatementsAndClosePanel';
 import { Phase4CostBudgetAssetsPanel } from './Phase4CostBudgetAssetsPanel';
@@ -258,6 +259,11 @@ export function UnifiedAccountingWorkspace({
   const [importModalMode, setImportModalMode] = useState<'JOURNAL_ENTRY' | 'OPENING_BALANCE' | null>(null);
   const [recurringDrawerOpen, setRecurringDrawerOpen] = useState(false);
   const [gatewayDrawerOpen, setGatewayDrawerOpen] = useState(false);
+  const [voucherDrawerState, setVoucherDrawerState] = useState<{
+    open: boolean;
+    mode: 'COMPOSE' | 'VIEW';
+    voucher: VoucherJournalRecord | null;
+  }>({ open: false, mode: 'COMPOSE', voucher: null });
   const [drillAccount, setDrillAccount] = useState<{
     account_code: string;
     account_name: string;
@@ -577,6 +583,16 @@ export function UnifiedAccountingWorkspace({
                 )}
                 <button
                   type="button"
+                  onClick={() =>
+                    setVoucherDrawerState({ open: true, mode: 'COMPOSE', voucher: null })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                >
+                  <Scale className="h-3.5 w-3.5" />
+                  {t('Balanced Voucher (1010/1000)', 'سند متوازن (1010/1000)')}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setRecurringDrawerOpen(true)}
                   className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-slate-950/60 px-3 py-1.5 text-xs font-extrabold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
                 >
@@ -754,6 +770,15 @@ export function UnifiedAccountingWorkspace({
                         <span className="text-xs font-mono font-extrabold text-emerald-400" dir="ltr">
                           {formatMoney(v.totalDebitCents)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setVoucherDrawerState({ open: true, mode: 'VIEW', voucher: v })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-slate-950/60 px-2 py-1 text-[11px] font-bold text-amber-300 hover:bg-amber-500/15 cursor-pointer"
+                        >
+                          <FileText className="w-3 h-3" /> {t('Official Voucher', 'السند الرسمي')}
+                        </button>
                         <button
                           type="button"
                           onClick={() => handlePrintVoucherPdf(v)}
@@ -1104,6 +1129,17 @@ export function UnifiedAccountingWorkspace({
         open={gatewayDrawerOpen}
         initialTab="GATEWAY"
         onClose={() => setGatewayDrawerOpen(false)}
+      />
+
+      {/* Wave 1 Official Printable Bilingual Voucher & Balanced Voucher Grid Drawer */}
+      <OfficialVoucherDocumentDrawer
+        open={voucherDrawerState.open}
+        mode={voucherDrawerState.mode}
+        voucher={voucherDrawerState.voucher}
+        onClose={() => setVoucherDrawerState((s) => ({ ...s, open: false }))}
+        onVoucherPosted={() => {
+          void loadGlVouchers();
+        }}
       />
 
       {/* Report -> JV Drill-Down Modal */}

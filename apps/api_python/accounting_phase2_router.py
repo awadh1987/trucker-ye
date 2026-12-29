@@ -24,8 +24,12 @@ from apps.api_python.accounting_auth import (
 )
 from apps.api_python.accounting_service import (
     AccountingError,
+    AccountingService,
     FuelAdvanceCapExceededError,
+    GaplessVoucherSequenceService,
     InvalidSettlementStateError,
+    JournalLineInput,
+    UnbalancedJournalError,
 )
 from apps.api_python.bank_reconciliation_service import (
     BankReconciliationService,
@@ -41,7 +45,10 @@ from apps.api_python.subledger_service import (
     SubledgerService,
     ThreeWayMatchError,
 )
-from apps.api_python.tax_engine_service import TaxEngineService
+from apps.api_python.tax_engine_service import (
+    TaxEngineService,
+    verify_zatca_phase2_qr_base64,
+)
 from apps.api_python.tenant_db import get_tenant_async_session
 
 router = APIRouter(prefix="/api/v2/accounting", tags=["Phase 2 Subledgers, Bank, FX & Tax"])
@@ -786,3 +793,191 @@ async def get_tax_return_summary(
         country_iso2=country_iso2,
         tenant_id=scoped_tid,
     )
+
+
+# ==============================================================================
+# ZATCA Phase 2 UBL 2.1 XML, 9-Tag TLV QR & Hash Chain Endpoints
+# ==============================================================================
+
+
+class ZatcaGenerateInvoiceRequest(BaseModel):
+    invoice_number: str = Field(..., min_length=1, max_length=64)
+    seller_name: str = Field(..., min_length=1, max_length=200)
+    seller_vat: str = Field(default="300000000000003", max_length=32)
+    buyer_name: str = Field(..., min_length=1, max_length=200)
+    buyer_vat: str = Field(default="", max_length=32)
+    subtotal_cents: int = Field(..., ge=0)
+    vat_rate_bps: int = Field(default=1500, ge=0, le=5000)
+    vat_cents: int | None = Field(default=None, ge=0)
+    currency_code: str = Field(default="SAR", min_length=3, max_length=3)
+    is_b2b: bool = True
+    document_type_code: str = Field(default="388", pattern="^(388|381|383)$")
+    tenant_type: str | None = Field(default=None, max_length=48)
+    line_description: str = Field(default="Freight & Logistics Services", max_length=240)
+    billing_reference_id: str | None = Field(default=None, max_length=64)
+    instruction_note: str | None = Field(default=None, max_length=240)
+    mode: str = Field(default="sandbox", pattern="^(sandbox|simulation|production)$")
+    tenant_id: uuid.UUID | None = None
+
+
+class ZatcaVerifyQrRequest(BaseModel):
+    qr_code_base64: str = Field(..., min_length=8, max_length=8192)
+
+
+@router.post("/tax/zatca/generate")
+async def generate_zatca_phase2_invoice(
+    body: ZatcaGenerateInvoiceRequest,
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Generate signed ZATCA Phase 2 UBL 2.1 XML, SHA-256 hash-chain link, and 9-tag TLV QR."""
+    scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    try:
+        return TaxEngineService.generate_zatca_phase2_invoice(
+            tenant_id=scoped_tid,
+            invoice_number=body.invoice_number,
+            seller_name=body.seller_name,
+            seller_vat=body.seller_vat,
+            buyer_name=body.buyer_name,
+            buyer_vat=body.buyer_vat,
+            subtotal_cents=body.subtotal_cents,
+            vat_rate_bps=body.vat_rate_bps,
+            vat_cents=body.vat_cents,
+            currency_code=body.currency_code,
+            is_b2b=body.is_b2b,
+            document_type_code=body.document_type_code,
+            tenant_type=body.tenant_type,
+            line_description=body.line_description,
+            billing_reference_id=body.billing_reference_id,
+            instruction_note=body.instruction_note,
+            mode=body.mode,
+        )
+    except AccountingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+@router.post("/tax/zatca/verify-qr")
+async def verify_zatca_phase2_qr(
+    body: ZatcaVerifyQrRequest,
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+) -> dict[str, Any]:
+    """Decode and cryptographically verify a ZATCA Phase 2 TLV Base64 QR code."""
+    enforce_tenant_scope(actor, None)
+    try:
+        return verify_zatca_phase2_qr_base64(body.qr_code_base64)
+    except AccountingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+@router.get("/tax/zatca/chain-status")
+async def get_zatca_chain_status(
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+) -> dict[str, Any]:
+    """Return ZATCA PIH hash-chain continuity status strictly scoped to the caller's tenant."""
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    return TaxEngineService.verify_tenant_zatca_chain(scoped_tid)
+
+
+# ==============================================================================
+# Gapless Voucher Sequence & Balanced Double-Entry Voucher Posting Endpoints
+# ==============================================================================
+
+
+class PostBalancedVoucherRequest(BaseModel):
+    journal_scope: str = Field(
+        default="GENERAL",
+        pattern="^(ESCROW_1010|OPERATING_1000|GENERAL)$",
+    )
+    description_en: str = Field(..., min_length=2, max_length=320)
+    description_ar: str = Field(default="", max_length=320)
+    entry_date: date | None = None
+    currency_code: CurrencyCode = CurrencyCode.USD
+    reference_code: str | None = Field(default=None, max_length=64)
+    idempotency_key: str | None = Field(default=None, max_length=128)
+    lines: list[JournalLineInput] = Field(..., min_length=2)
+    tenant_id: uuid.UUID | None = None
+
+
+@router.get("/vouchers/sequence/preview")
+async def preview_voucher_sequence(
+    doc_type: str = Query(default="JV", min_length=2, max_length=16),
+    fiscal_year: int | None = Query(default=None, ge=2000, le=2100),
+    tenant_id: uuid.UUID | None = Query(default=None),
+    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Read-only preview of the next gapless tenant-scoped voucher sequence number."""
+    scoped_tid = enforce_tenant_scope(actor, tenant_id)
+    next_number = await GaplessVoucherSequenceService.preview_next_number(
+        session,
+        tenant_id=scoped_tid,
+        doc_type=doc_type,
+        fiscal_year=fiscal_year,
+    )
+    return {
+        "doc_type": doc_type.strip().upper(),
+        "fiscal_year": fiscal_year or date.today().year,
+        "next_voucher_number": next_number,
+        "tenant_scope": str(scoped_tid) if scoped_tid else "PLATFORM_GLOBAL",
+    }
+
+
+@router.post("/vouchers/balanced", status_code=status.HTTP_201_CREATED)
+async def post_balanced_voucher_endpoint(
+    body: PostBalancedVoucherRequest,
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Post a balanced double-entry voucher with gapless numbering and 1010/1000 segregation."""
+    scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    try:
+        dto = await AccountingService.post_balanced_voucher(
+            session,
+            tenant_id=scoped_tid,
+            journal_scope=body.journal_scope,
+            description_en=body.description_en,
+            description_ar=body.description_ar or body.description_en,
+            lines=body.lines,
+            entry_date=body.entry_date,
+            original_currency=body.currency_code,
+            actor_user_id=actor.user_id,
+            reference_code=body.reference_code,
+            idempotency_key=body.idempotency_key,
+        )
+        await session.commit()
+        return {
+            "id": str(dto.id),
+            "entry_number": dto.entry_number,
+            "journal_scope": body.journal_scope,
+            "reference_type": dto.reference_type,
+            "reference_id": str(dto.reference_id),
+            "description_en": dto.description_en,
+            "description_ar": dto.description_ar,
+            "status": dto.status.value,
+            "total_debit_cents": dto.total_debit_cents,
+            "total_credit_cents": dto.total_credit_cents,
+            "is_balanced": dto.is_balanced,
+            "posted_at": dto.posted_at.isoformat(),
+            "lines": [
+                {
+                    "id": str(ln.id),
+                    "account_code": ln.account_code,
+                    "account_name_en": ln.account_name_en,
+                    "account_name_ar": ln.account_name_ar,
+                    "debit_cents": ln.debit_cents,
+                    "credit_cents": ln.credit_cents,
+                    "memo": ln.memo,
+                }
+                for ln in dto.lines
+            ],
+        }
+    except (UnbalancedJournalError, AccountingError) as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
