@@ -134,25 +134,62 @@ export function loadEnterpriseState(): PersistedEnterpriseState {
   }
 }
 
+function acquireStateLockSync(lockPath: string, timeoutMs = 4000): number {
+  const start = Date.now();
+  const sleepBuf = new Int32Array(new SharedArrayBuffer(4));
+  while (true) {
+    try {
+      return fs.openSync(lockPath, 'wx', 0o600);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EEXIST') throw err;
+      try {
+        const stat = fs.statSync(lockPath);
+        if (Date.now() - stat.mtimeMs > 10_000) {
+          fs.unlinkSync(lockPath);
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      if (Date.now() - start >= timeoutMs) {
+        throw new Error('Timed out acquiring enterprise state lock.');
+      }
+      Atomics.wait(sleepBuf, 0, 0, 20);
+    }
+  }
+}
+
 export function saveEnterpriseState(
   mutator: (state: PersistedEnterpriseState) => void
 ): PersistedEnterpriseState {
-  const state = loadEnterpriseState();
-  mutator(state);
-  state.updatedAt = new Date().toISOString();
-
   const filePath = getStateFilePath();
   const dir = path.dirname(filePath);
   if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   }
-  const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
-    encoding: 'utf8',
-    mode: 0o644,
-  });
-  fs.renameSync(tmpPath, filePath);
-  return state;
+  const lockPath = `${filePath}.lock`;
+  const lockFd = acquireStateLockSync(lockPath);
+  try {
+    const state = loadEnterpriseState();
+    mutator(state);
+    state.updatedAt = new Date().toISOString();
+
+    const tmpPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 8)}`;
+    fs.writeFileSync(tmpPath, `${JSON.stringify(state, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(tmpPath, filePath);
+    return state;
+  } finally {
+    try {
+      fs.closeSync(lockFd);
+    } catch {}
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {}
+  }
 }
 
 export function persistPartnerLead(lead: EnterprisePartnerLead): void {

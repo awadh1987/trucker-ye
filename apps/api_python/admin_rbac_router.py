@@ -178,11 +178,23 @@ async def platform_kyb_decision(
     return {"item_id": item_id, "status": body.decision, "audit": entry}
 
 
+def _require_admin_step_up(actor: VerifiedAccountingActor, token: str | None) -> None:
+    if actor.two_factor_verified:
+        return
+    cleaned = (token or "").strip()
+    if len(cleaned) < 16:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="MFA or valid action_verification_token (>=16 chars) required for Super Admin mutation.",
+        )
+
+
 @router.post("/super/pricing")
 async def update_super_pricing(
     body: PricingGuardrailsPayload,
     actor: VerifiedAccountingActor = Depends(require_super_admin),
 ) -> dict[str, Any]:
+    _require_admin_step_up(actor, body.action_verification_token)
     if body.managed_brokerage_margin_target_bps < body.managed_brokerage_margin_floor_bps:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -216,6 +228,7 @@ async def post_manual_ledger_adjustment(
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
     """Persist balanced manual US GAAP journal adjustment directly to the database."""
+    _require_admin_step_up(actor, body.action_verification_token)
     try:
         journal_lines = [
             JournalLineInput(

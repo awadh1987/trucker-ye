@@ -200,12 +200,27 @@ function printOfficialVoucherHtml(voucher: VoucherJournalRecord, locale: 'en' | 
 </body>
 </html>`;
 
-  const w = window.open('', '_blank', 'noopener,noreferrer,width=960,height=720');
-  if (w) {
-    w.document.open();
-    w.document.write(html);
-    w.document.close();
-  }
+  // FE-001: Print via hidden iframe (avoids popup blockers & window.open/document.write)
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.srcdoc = html.replace(/<script[\s\S]*?<\/script>/gi, '');
+  document.body.appendChild(iframe);
+  iframe.onload = () => {
+    try {
+      iframe.contentWindow?.focus();
+      iframe.contentWindow?.print();
+    } finally {
+      setTimeout(() => {
+        iframe.remove();
+      }, 1000);
+    }
+  };
 }
 
 export function OfficialVoucherDocument({

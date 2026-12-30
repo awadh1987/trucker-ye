@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import { cookies, headers } from 'next/headers';
+import { notFound } from 'next/navigation';
 import { SlugEntityView } from '@/components/SlugEntityView';
 import { TenantHomePageView } from '@/components/TenantHomePageView';
 import { SESSION_COOKIE_NAME, verifySessionCookie } from '@/lib/sessionCookie';
@@ -58,6 +59,10 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
 
 export default async function DynamicSlugPage({ params }: PageProps) {
   const { slug } = await params;
+  // FE-001: Reject dotfiles (e.g. /.env) immediately with true HTTP 404
+  if (!slug || slug.startsWith('.') || slug.includes('..')) {
+    notFound();
+  }
   const hdrs = await headers();
   const tenantCtx = await resolveTenantContextAsync({
     host: hdrs.get('x-forwarded-host') || hdrs.get('host'),
@@ -129,7 +134,9 @@ export default async function DynamicSlugPage({ params }: PageProps) {
       <>
         <script
           type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(jsonLd) }}
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(jsonLd).replace(/</g, '\\u003c'),
+          }}
         />
         <TenantHomePageView
           tenant={safeTenant}
@@ -145,16 +152,19 @@ export default async function DynamicSlugPage({ params }: PageProps) {
   }
 
   const resolved = resolvePublicSlug(slug);
+  if (!resolved) {
+    notFound();
+  }
   const directory = listFeaturedDirectorySlugs();
 
   return (
     <>
-      {resolved && (
-        <script
-          type="application/ld+json"
-          dangerouslySetInnerHTML={{ __html: JSON.stringify(buildEntityJsonLd(resolved)) }}
-        />
-      )}
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(buildEntityJsonLd(resolved)).replace(/</g, '\\u003c'),
+        }}
+      />
       <SlugEntityView
         resolved={resolved}
         rawSlug={slug}

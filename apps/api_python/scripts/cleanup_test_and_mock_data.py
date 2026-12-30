@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-load_dotenv("/srv/trucker-ye/data/keystore/pg_platform.env", override=True)
+# load_dotenv moved inside __main__ (SEC-022) to avoid import-time env override
 
 from apps.api_python.models import (  # noqa: E402
     Shipment,

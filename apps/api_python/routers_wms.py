@@ -690,7 +690,7 @@ class WeighbridgeCalculateRequest(BaseModel):
     uom: str = Field(default="KG", max_length=16)
     declared_weight: Decimal | None = Field(default=None, ge=Decimal("0"))
     tolerance_pct: Decimal = Field(default=DEFAULT_VARIANCE_TOLERANCE_PCT, ge=Decimal("0"))
-    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"))
+    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"), le=Decimal("80000"))
 
 
 class WeighbridgeCreateRequest(BaseModel):
@@ -701,7 +701,7 @@ class WeighbridgeCreateRequest(BaseModel):
     uom: str = Field(default="KG", max_length=16)
     scale_station_code: str = Field(default="WB-80T-MAIN", max_length=64)
     tolerance_pct: Decimal = Field(default=DEFAULT_VARIANCE_TOLERANCE_PCT, ge=Decimal("0"))
-    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"))
+    max_legal_gross_kg: Decimal = Field(default=MAX_WEIGHBRIDGE_CAPACITY_KG, gt=Decimal("0"), le=Decimal("80000"))
     notes: str | None = Field(default=None, max_length=500)
     custom_attributes: dict[str, Any] = Field(default_factory=dict)
 
@@ -761,6 +761,11 @@ async def create_weighbridge_ticket(
     actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    if actor.role in {"VIEWER", "DRIVER", "LOGISTICS_DRIVER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Role cannot create weighbridge tickets.",
+        )
     resolved_tid = enforce_tenant_scope(actor, body.tenant_id)
     if resolved_tid is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")
@@ -792,6 +797,11 @@ async def transition_weighbridge_ticket(
     actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
+    if actor.role in {"VIEWER", "DRIVER", "LOGISTICS_DRIVER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Role cannot transition weighbridge tickets.",
+        )
     resolved_tid = enforce_tenant_scope(actor, body.tenant_id)
     if resolved_tid is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="tenant_id is required.")

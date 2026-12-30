@@ -47,6 +47,10 @@ class JournalWorkflowStateError(ValueError):
     """Raised when a journal transition violates Draft/Pending/Posted/Rejected state rules."""
 
 
+class JournalTenantScopeError(PermissionError):
+    """Raised when a caller attempts to mutate a journal entry belonging to another tenant."""
+
+
 async def record_audit_log(
     session: AsyncSession,
     *,
@@ -343,6 +347,35 @@ class JournalApprovalService:
         return await cls.serialize_workflow_entry(session, entry)
 
     @classmethod
+    async def _assert_journal_tenant_access(
+        cls,
+        session: AsyncSession,
+        journal_entry_id: uuid.UUID,
+        tenant_id: uuid.UUID | None,
+    ) -> None:
+        """Enforce tenant ownership on journal approval state mutations."""
+        if tenant_id is None:
+            return
+        line_tids = set(
+            (
+                await session.scalars(
+                    select(JournalLine.tenant_id).where(
+                        JournalLine.journal_entry_id == journal_entry_id
+                    )
+                )
+            ).all()
+        )
+        non_null_tids = {t for t in line_tids if t is not None}
+        if non_null_tids and tenant_id not in non_null_tids:
+            raise JournalTenantScopeError(
+                "Forbidden: Cross-tenant journal mutation blocked."
+            )
+        if len(non_null_tids) > 1 and any(t != tenant_id for t in non_null_tids):
+            raise JournalTenantScopeError(
+                "Forbidden: Journal entry contains lines belonging to another tenant."
+            )
+
+    @classmethod
     async def submit_journal(
         cls,
         session: AsyncSession,
@@ -358,6 +391,7 @@ class JournalApprovalService:
         )
         if entry is None:
             raise InvalidSettlementStateError(f"Journal entry {journal_entry_id} not found.")
+        await cls._assert_journal_tenant_access(session, entry.id, tenant_id)
         if entry.status not in {JournalStatus.DRAFT, JournalStatus.REJECTED}:
             raise JournalWorkflowStateError(
                 f"Only DRAFT or REJECTED journals can be submitted (current status: {entry.status.value})."
@@ -403,6 +437,7 @@ class JournalApprovalService:
         )
         if entry is None:
             raise InvalidSettlementStateError(f"Journal entry {journal_entry_id} not found.")
+        await cls._assert_journal_tenant_access(session, entry.id, tenant_id)
         if entry.status != JournalStatus.PENDING_APPROVAL:
             raise JournalWorkflowStateError(
                 f"Only PENDING_APPROVAL journals can be approved (current status: {entry.status.value})."
@@ -475,6 +510,7 @@ class JournalApprovalService:
         )
         if entry is None:
             raise InvalidSettlementStateError(f"Journal entry {journal_entry_id} not found.")
+        await cls._assert_journal_tenant_access(session, entry.id, tenant_id)
         if entry.status != JournalStatus.PENDING_APPROVAL:
             raise JournalWorkflowStateError(
                 f"Only PENDING_APPROVAL journals can be rejected (current status: {entry.status.value})."

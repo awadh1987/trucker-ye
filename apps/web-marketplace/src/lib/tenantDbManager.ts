@@ -192,8 +192,15 @@ function getTenantsDataBaseDir(): string {
 function deriveTenantDsnKey(): Buffer {
   const rawSecret =
     process.env.TENANT_DB_ENCRYPTION_KEY?.trim() ||
-    process.env.JWT_SECRET_KEY?.trim() ||
-    'trucker-os-local-tenant-dsn-fallback-v1';
+    process.env.JWT_SECRET_KEY?.trim();
+  if (!rawSecret) {
+    if (process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production') {
+      throw new Error(
+        'Tenant DSN encryption misconfigured: TENANT_DB_ENCRYPTION_KEY (or JWT_SECRET_KEY) required in production.'
+      );
+    }
+    return crypto.createHash('sha256').update('trucker-os-local-tenant-dsn-fallback-v1', 'utf8').digest();
+  }
   return crypto.createHash('sha256').update(rawSecret, 'utf8').digest();
 }
 
@@ -252,6 +259,32 @@ export function maskTenantDsn(rawDsn: string | null | undefined): string {
   }
 }
 
+function isPrivateOrLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (
+    h === 'localhost' ||
+    h === 'localhost.localdomain' ||
+    h === 'metadata.google.internal' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal')
+  ) {
+    return true;
+  }
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+  }
+  return false;
+}
+
 export function validateExternalDsn(
   rawDsn: string
 ): { ok: true; engine: TenantDbEngine; normalizedDsn: string; sqliteFilePath?: string } | { ok: false; error: string } {
@@ -260,16 +293,21 @@ export function validateExternalDsn(
     return { ok: false, error: 'Database DSN must be non-empty and under 1024 characters.' };
   }
 
+  const isProd =
+    process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production';
+
   if (/^sqlite(?:\+aiosqlite)?:\/\/\//i.test(trimmed)) {
     const filePath = trimmed.replace(/^sqlite(?:\+aiosqlite)?:\/\//i, '');
     if (!filePath || filePath.includes('..') || filePath.includes('\0')) {
       return { ok: false, error: 'Invalid SQLite path in DSN.' };
     }
     const resolved = path.resolve(filePath);
-    if (!resolved.startsWith('/srv/trucker-ye/data/') && !resolved.startsWith('/tmp/')) {
+    const allowedData = resolved.startsWith('/srv/trucker-ye/data/');
+    const allowedTmp = !isProd && resolved.startsWith('/tmp/');
+    if (!allowedData && !allowedTmp) {
       return {
         ok: false,
-        error: 'External SQLite DSN path must reside under /srv/trucker-ye/data/ (or /tmp/ for tests).',
+        error: 'External SQLite DSN path must reside strictly under /srv/trucker-ye/data/.',
       };
     }
     return { ok: true, engine: 'sqlite', normalizedDsn: trimmed, sqliteFilePath: resolved };
@@ -283,6 +321,15 @@ export function validateExternalDsn(
       const u = new URL(normalizedForUrl);
       if (!u.hostname) {
         return { ok: false, error: 'PostgreSQL DSN must include a valid host.' };
+      }
+      if (
+        process.env.TRUCKER_ALLOW_PRIVATE_EXTERNAL_DB !== 'true' &&
+        isPrivateOrLoopbackHost(u.hostname)
+      ) {
+        return {
+          ok: false,
+          error: 'External PostgreSQL DSN cannot target loopback, metadata, or private IP hosts.',
+        };
       }
       return { ok: true, engine: 'postgresql', normalizedDsn: trimmed };
     } catch {
@@ -419,9 +466,9 @@ export function parseTenantHomeConfig(raw: string | null | undefined): TenantHom
     const cleanArr = (arr: unknown): string[] | undefined =>
       Array.isArray(arr)
         ? arr
-            .map((v) => String(v || '').trim())
-            .filter(Boolean)
-            .slice(0, 8)
+          .map((v) => String(v || '').trim())
+          .filter(Boolean)
+          .slice(0, 8)
         : undefined;
     const cleanStr = (v: unknown): string | undefined =>
       typeof v === 'string' && v.trim() ? v.trim().slice(0, 320) : undefined;
@@ -1519,6 +1566,16 @@ export function getTenantIsolatedDbDiagnostics(slug: string): TenantIsolatedDbDi
 // ============================================================================
 
 function tcpReachabilityCheck(host: string, port: number, timeoutMs = 4000): Promise<{ ok: boolean; latencyMs: number; message: string }> {
+  if (
+    process.env.TRUCKER_ALLOW_PRIVATE_EXTERNAL_DB !== 'true' &&
+    isPrivateOrLoopbackHost(host)
+  ) {
+    return Promise.resolve({
+      ok: false,
+      latencyMs: 0,
+      message: 'TCP probe blocked: private, loopback, or metadata hosts are disallowed.',
+    });
+  }
   return new Promise((resolve) => {
     const start = Date.now();
     const socket = net.createConnection({ host, port });
@@ -1770,13 +1827,13 @@ export async function testTenantDbConnectivity(options: {
     });
     const payload = (await resp.json().catch(() => null)) as
       | {
-          ok?: boolean;
-          status?: TenantDbHealthStatus;
-          latency_ms?: number;
-          target_masked?: string;
-          tables_verified?: string[];
-          message?: string;
-        }
+        ok?: boolean;
+        status?: TenantDbHealthStatus;
+        latency_ms?: number;
+        target_masked?: string;
+        tables_verified?: string[];
+        message?: string;
+      }
       | null;
     if (payload && typeof payload.ok === 'boolean') {
       return finalize({

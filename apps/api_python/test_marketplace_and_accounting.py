@@ -214,7 +214,7 @@ async def test_pillar_1_truck_status_toggle_and_pillar_2_direct_rental_api() -> 
 
     mock_session = AsyncMock(spec=AsyncSession)
     mock_session.add = MagicMock()
-    mock_session.scalar.side_effect = [truck, truck, None]
+    mock_session.scalar.side_effect = [truck, truck, truck, None]
 
     async def override_session():
         yield mock_session
@@ -222,12 +222,42 @@ async def test_pillar_1_truck_status_toggle_and_pillar_2_direct_rental_api() -> 
     app.dependency_overrides[get_async_session] = override_session
     app.state.redis = None
     try:
+        from apps.api_python.accounting_auth import create_accounting_jwt
+
+        carrier_tok = create_accounting_jwt(
+            user_id=uuid.uuid4(),
+            role="CARRIER_ADMIN",
+            tenant_id=carrier_id,
+            tenant_slug="carrier-owner",
+        )
+        other_carrier_tok = create_accounting_jwt(
+            user_id=uuid.uuid4(),
+            role="CARRIER_ADMIN",
+            tenant_id=uuid.uuid4(),
+            tenant_slug="other-carrier",
+        )
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://testserver"
         ) as client:
+            # 0a. SEC-011: Unauthenticated truck status toggle MUST be rejected (401)
+            unauth_toggle = await client.patch(
+                f"/v2/trucks/{truck_id}/status",
+                json={"availability_status": "AVAILABLE_SOON"},
+            )
+            assert unauth_toggle.status_code == 401
+
+            # 0b. SEC-011: Cross-tenant truck status toggle MUST be rejected (403)
+            cross_toggle = await client.patch(
+                f"/v2/trucks/{truck_id}/status",
+                headers={"Authorization": f"Bearer {other_carrier_tok}"},
+                json={"availability_status": "AVAILABLE_SOON"},
+            )
+            assert cross_toggle.status_code == 403
+
             # 1. Toggle availability status to AVAILABLE_SOON with live Aden coordinates
             toggle_resp = await client.patch(
                 f"/v2/trucks/{truck_id}/status",
+                headers={"Authorization": f"Bearer {carrier_tok}"},
                 json={
                     "availability_status": "AVAILABLE_SOON",
                     "reason_note": "Finishing unloading at Aden Port",
@@ -240,8 +270,8 @@ async def test_pillar_1_truck_status_toggle_and_pillar_2_direct_rental_api() -> 
             assert toggle_data["previous_status"] == "AVAILABLE_NOW"
             assert toggle_data["availability_status"] == "AVAILABLE_SOON"
 
-            # 2. Directly rent the truck for 5 days ($400/day = $2,000 base + 5% fee $100 = $2,100)
-            rent_resp = await client.post(
+            # 2. SEC-004: Unauthenticated direct rental MUST be rejected (401)
+            r_unauth = await client.post(
                 "/v2/marketplace/trucks/rent",
                 json={
                     "shipper_tenant_id": str(shipper_id),
@@ -249,15 +279,59 @@ async def test_pillar_1_truck_status_toggle_and_pillar_2_direct_rental_api() -> 
                     "start_at": datetime.now(timezone.utc).isoformat(),
                     "rental_days": 5,
                     "display_currency": "USD",
-                    "platform_commission_bps": 500,
+                    "platform_commission_bps": 0,
+                    "settle_immediately": False,
+                },
+            )
+            assert r_unauth.status_code == 401
+
+            # 2b. Cross-tenant rental attempt MUST be rejected (403)
+            other_shipper_tok = create_accounting_jwt(
+                user_id=uuid.uuid4(),
+                role="SHIPPER_ADMIN",
+                tenant_id=uuid.uuid4(),
+                tenant_slug="other-shipper",
+            )
+            r_cross = await client.post(
+                "/v2/marketplace/trucks/rent",
+                headers={"Authorization": f"Bearer {other_shipper_tok}"},
+                json={
+                    "shipper_tenant_id": str(shipper_id),
+                    "vehicle_id": str(truck_id),
+                    "start_at": datetime.now(timezone.utc).isoformat(),
+                    "rental_days": 5,
+                    "display_currency": "USD",
+                    "platform_commission_bps": 0,
+                    "settle_immediately": False,
+                },
+            )
+            assert r_cross.status_code == 403
+
+            # 2c. Authorized shipper sending platform_commission_bps=0 STILL gets server-side 5% fee
+            shipper_tok = create_accounting_jwt(
+                user_id=uuid.uuid4(),
+                role="SHIPPER_ADMIN",
+                tenant_id=shipper_id,
+                tenant_slug="shipper-a",
+            )
+            rent_resp = await client.post(
+                "/v2/marketplace/trucks/rent",
+                headers={"Authorization": f"Bearer {shipper_tok}"},
+                json={
+                    "shipper_tenant_id": str(shipper_id),
+                    "vehicle_id": str(truck_id),
+                    "start_at": datetime.now(timezone.utc).isoformat(),
+                    "rental_days": 5,
+                    "display_currency": "USD",
+                    "platform_commission_bps": 0,
                     "settle_immediately": False,
                 },
             )
             assert rent_resp.status_code == 201
             rent_data = rent_resp.json()
             assert rent_data["daily_rate_cents"] == 40_000
-            assert rent_data["platform_fee_cents"] == 10_000
-            assert rent_data["total_rental_cents"] == 210_000
+            assert rent_data["platform_fee_cents"] == 7_000
+            assert rent_data["total_rental_cents"] == 207_000
             assert rent_data["carrier_payout_cents"] == 200_000
             assert truck.availability_status == TruckAvailabilityStatus.EN_ROUTE_LOADED
     finally:

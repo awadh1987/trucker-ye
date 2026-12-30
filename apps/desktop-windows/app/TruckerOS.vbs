@@ -1,13 +1,17 @@
 ' Trucker OS Desktop Launcher (@trucker_ye) — https://trucker-ye.online
 Option Explicit
 
-Dim shell, fso, targetUrl, localAppData, profileDir, candidates, candidate, launched
+Dim shell, fso, targetUrl, localAppData, appVariant, profileDir, candidates, candidate, launched
 Set shell = CreateObject("WScript.Shell")
 Set fso = CreateObject("Scripting.FileSystemObject")
 
 targetUrl = "https://trucker-ye.online"
+appVariant = "hub"
+If WScript.Arguments.Count > 0 Then
+  appVariant = LCase(Trim(WScript.Arguments(0)))
+End If
 localAppData = shell.ExpandEnvironmentStrings("%LOCALAPPDATA%")
-profileDir = localAppData & "\Trucker OS\profile"
+profileDir = localAppData & "\Trucker OS\profile-" & appVariant
 launched = False
 
 candidates = Array( _

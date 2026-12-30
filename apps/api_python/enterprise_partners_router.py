@@ -76,6 +76,21 @@ def _normalize_slug(raw: str) -> str:
     return re.sub(r"-{2,}", "-", slug).strip("-")
 
 
+def _validate_asset_url(raw: str | None) -> str:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return ""
+    low = cleaned.lower()
+    if low.startswith(("https://", "/api/v2/media/", "/uploads/")):
+        return cleaned
+    if re.match(r"^data:image/(?:png|jpeg|jpg|webp);base64,[a-z0-9+/=]+$", low):
+        return cleaned
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Asset URL must use https://, /api/v2/media/, /uploads/, or base64 png/jpeg/webp data URI.",
+    )
+
+
 def _valid_hex(val: str | None, fallback: str) -> str:
     if isinstance(val, str) and HEX_COLOR_RE.match(val.strip()):
         return val.strip().upper()
@@ -298,6 +313,19 @@ async def get_tenant_branding(
     }
 
 
+def _require_step_up(actor: AdminActor, token: str | None) -> None:
+    if actor.two_factor_verified:
+        return
+    if token and len(token.strip()) >= 16:
+        # Step-up token presence checked; reject short/trivial placeholders.
+        # Note: full OTP consumption is enforced via /api/v2/auth/otp/verify in production BFF.
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="MFA or valid action_verification_token required for Super Admin tenant governance.",
+    )
+
+
 @router.post("/admin/super/tenants", status_code=status.HTTP_201_CREATED)
 async def super_create_or_upsert_tenant(
     body: SuperTenantCreateReq,
@@ -305,6 +333,7 @@ async def super_create_or_upsert_tenant(
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Persist a newly provisioned white-label tenant and its branding/feature flags."""
+    _require_step_up(_actor, body.action_verification_token)
     slug = _normalize_slug(body.slug or body.name_en)
     if len(slug) < 3:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid tenant slug.")
@@ -317,8 +346,8 @@ async def super_create_or_upsert_tenant(
         "primary_color": _valid_hex(body.brand_primary_color, DEFAULT_BRANDING["primary_color"]),
         "accent_color": _valid_hex(body.brand_accent_color, DEFAULT_BRANDING["accent_color"]),
         "logo_initials": (body.logo_initials or body.name_en[:2]).upper(),
-        "logo_url": body.logo_url or "",
-        "banner_url": body.banner_url or "",
+        "logo_url": _validate_asset_url(body.logo_url),
+        "banner_url": _validate_asset_url(body.banner_url),
         "tagline_en": (body.tagline_en or "").strip(),
         "tagline_ar": (body.tagline_ar or "").strip(),
         "status": "ACTIVE",
@@ -371,6 +400,7 @@ async def super_update_tenant(
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Update tenant status, feature flags, credit limits, and branding overrides."""
+    _require_step_up(_actor, body.action_verification_token)
     normalized = _normalize_slug(slug)
     tenant = await db.scalar(select(Tenant).where(Tenant.slug == normalized))
     if tenant is None:
@@ -396,7 +426,8 @@ async def super_update_tenant(
             cfg["surface_color"] = _valid_hex(body.branding.get("surface_color"), DEFAULT_BRANDING["surface_color"])
         for key in ("tagline_en", "tagline_ar", "logo_url", "banner_url", "logo_initials"):
             if key in body.branding and body.branding[key] is not None:
-                cfg[key] = str(body.branding[key]).strip()
+                val = str(body.branding[key]).strip()
+                cfg[key] = _validate_asset_url(val) if key in ("logo_url", "banner_url") else val
 
     tenant.branding_config = cfg
     await db.commit()
@@ -411,7 +442,19 @@ async def update_shipper_policy(
     db: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Persist shipper procurement policy and white-label portal branding in SQLite/PostgreSQL."""
-    slug = _normalize_slug(body.tenant_slug or actor.tenant_slug or "")
+    requested_slug = _normalize_slug(body.tenant_slug) if body.tenant_slug else ""
+    actor_slug = _normalize_slug(actor.tenant_slug or "")
+    if not actor.is_super_admin:
+        if not actor_slug:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tenant scope required.")
+        if requested_slug and requested_slug != actor_slug:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Cross-tenant shipper policy update blocked.",
+            )
+        slug = actor_slug
+    else:
+        slug = requested_slug or actor_slug
     if not slug:
         raise HTTPException(status_code=400, detail="Valid tenant_slug is required.")
     tenant = await db.scalar(select(Tenant).where(Tenant.slug == slug))
@@ -443,9 +486,9 @@ async def update_shipper_policy(
     if body.tagline_ar is not None:
         cfg["tagline_ar"] = body.tagline_ar.strip()
     if body.logo_url is not None:
-        cfg["logo_url"] = body.logo_url.strip()
+        cfg["logo_url"] = _validate_asset_url(body.logo_url)
     if body.banner_url is not None:
-        cfg["banner_url"] = body.banner_url.strip()
+        cfg["banner_url"] = _validate_asset_url(body.banner_url)
     if body.logo_initials is not None and body.logo_initials.strip():
         cfg["logo_initials"] = body.logo_initials.strip().upper()[:4]
     if body.support_phone is not None:

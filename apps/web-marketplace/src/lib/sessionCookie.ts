@@ -24,13 +24,19 @@ export interface SessionCookiePayload {
 }
 
 export function getSessionSecretMaterial(): string {
-  return (
+  const secret =
     process.env.SESSION_SIGNING_SECRET?.trim() ||
     process.env.JWT_SECRET_KEY?.trim() ||
-    process.env.TENANT_DB_ENCRYPTION_KEY?.trim() ||
-    process.env.DATABASE_URL?.trim() ||
-    'trucker-os-session-hmac-fallback-v1'
-  );
+    process.env.TENANT_DB_ENCRYPTION_KEY?.trim();
+  if (secret && secret.length >= 16) return secret;
+  const isProd =
+    process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production';
+  if (isProd) {
+    throw new Error(
+      'Session signing misconfigured: SESSION_SIGNING_SECRET or JWT_SECRET_KEY (>=16 chars) required in production.'
+    );
+  }
+  return secret || process.env.DATABASE_URL?.trim() || 'trucker-os-session-hmac-fallback-v1';
 }
 
 function bytesToBase64Url(bytes: Uint8Array): string {

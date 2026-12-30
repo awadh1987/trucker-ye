@@ -402,7 +402,35 @@ async def test_hrms_wps_router_abac_and_sod_endpoints(monkeypatch) -> None:
         )
         assert r_self.status_code == 403
 
-        # Distinct checker exports WPS batch -> 200
+        # BIZ-001: Maker omitting maker_user_id MUST STILL be blocked 403 (server-derived SoD)
+        r_omit = client.post(
+            "/api/v2/hrms/drivers/wps/export",
+            headers={"Authorization": f"Bearer {maker_token}"},
+            json={
+                "pay_period": "2026-12",
+                "establishment_id": "EST-API",
+                "bank_routing_code": "RJHI",
+                "export_format": "SIF",
+            },
+        )
+        assert r_omit.status_code == 403
+
+        # BIZ-001: Maker forging single_user_override_enabled + active_finance_users=1 MUST be blocked 403
+        r_forge_override = client.post(
+            "/api/v2/hrms/drivers/wps/export",
+            headers={"Authorization": f"Bearer {maker_token}"},
+            json={
+                "pay_period": "2026-12",
+                "establishment_id": "EST-API",
+                "bank_routing_code": "RJHI",
+                "export_format": "SIF",
+                "single_user_override_enabled": True,
+                "active_finance_users": 1,
+            },
+        )
+        assert r_forge_override.status_code == 403
+
+        # Distinct checker exports WPS batch -> 200 with persisted payroll_run_id
         r_ok = client.post(
             "/api/v2/hrms/drivers/wps/export",
             headers={"Authorization": f"Bearer {checker_token}"},
@@ -418,8 +446,48 @@ async def test_hrms_wps_router_abac_and_sod_endpoints(monkeypatch) -> None:
         body = r_ok.json()
         assert body["included_count"] == 1
         assert body["total_net_cents"] == 430_000
+        assert body["sod"]["sod_enforced"] is True
+        assert body["payroll_run_id"]
+        assert len(body["file_sha256"]) == 64
+
+        # BIZ-001: Duplicate export for same (tenant, pay_period, establishment_id) -> 409 Conflict
+        r_dup = client.post(
+            "/api/v2/hrms/drivers/wps/export",
+            headers={"Authorization": f"Bearer {checker_token}"},
+            json={
+                "pay_period": "2026-12",
+                "establishment_id": "EST-API",
+                "bank_routing_code": "RJHI",
+                "export_format": "SIF",
+                "maker_user_id": str(maker_id),
+            },
+        )
+        assert r_dup.status_code == 409
     finally:
         await eng.dispose()
+
+
+def _generate_ec_keypair_and_spki_b64():
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    priv = ec.generate_private_key(ec.SECP256R1())
+    spki_der = priv.public_key().public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    return priv, _b64u(spki_der)
+
+
+def _sign_webauthn_assertion(priv, auth_data_b64: str, client_data_b64: str) -> str:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    auth_bytes = base64.urlsafe_b64decode(auth_data_b64 + "=" * (-len(auth_data_b64) % 4))
+    client_bytes = base64.urlsafe_b64decode(client_data_b64 + "=" * (-len(client_data_b64) % 4))
+    signed_payload = auth_bytes + hashlib.sha256(client_bytes).digest()
+    sig = priv.sign(signed_payload, ec.ECDSA(hashes.SHA256()))
+    return _b64u(sig)
 
 
 def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeypatch) -> None:
@@ -495,7 +563,9 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
     )
     assert r_bad_rp.status_code == 403
 
-    # 3. Complete passkey registration on alpha.trucker-ye.online
+    # 3. Complete passkey registration on alpha.trucker-ye.online with real EC P-256 public key
+    priv_key, pub_key_b64 = _generate_ec_keypair_and_spki_b64()
+    other_priv_key, _ = _generate_ec_keypair_and_spki_b64()
     r_reg = client.post(
         "/api/v2/auth/passkeys/register/verify",
         headers={"Authorization": f"Bearer {alpha_token}", "Host": rp_alpha},
@@ -505,6 +575,7 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
                 "webauthn.create", reg_challenge, f"https://{rp_alpha}"
             ),
             "authenticator_data": _fake_auth_data(rp_alpha, flags=0x05, sign_count=1),
+            "public_key_b64": pub_key_b64,
             "device_label": "Mac Touch ID",
         },
     )
@@ -527,8 +598,65 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
     )
     assert r_cross.status_code in (403, 404)
 
-    # 6. Login verify succeeds on alpha host with incremented signCount=2
+    # 5b. SEC-001: Missing/empty signature is REJECTED (422)
     cd_login = _fake_client_data("webauthn.get", login_ch, f"https://{rp_alpha}")
+    ad_login_2 = _fake_auth_data(rp_alpha, flags=0x05, sign_count=2)
+    r_empty_sig = client.post(
+        "/api/v2/auth/passkeys/login/verify",
+        headers={"Host": rp_alpha},
+        json={
+            "identifier": "pilot@alpha.com",
+            "credential_id": cred_id,
+            "client_data_json": cd_login,
+            "authenticator_data": ad_login_2,
+            "signature": "",
+        },
+    )
+    assert r_empty_sig.status_code == 422
+
+    # 5c. SEC-001: Forged signature (signed with wrong key) is REJECTED (403)
+    r_opt_forged = client.post(
+        "/api/v2/auth/passkeys/login/options",
+        headers={"Host": rp_alpha},
+        json={"identifier": "pilot@alpha.com"},
+    )
+    cd_forged = _fake_client_data("webauthn.get", r_opt_forged.json()["challenge"], f"https://{rp_alpha}")
+    r_bad_sig = client.post(
+        "/api/v2/auth/passkeys/login/verify",
+        headers={"Host": rp_alpha},
+        json={
+            "identifier": "pilot@alpha.com",
+            "credential_id": cred_id,
+            "client_data_json": cd_forged,
+            "authenticator_data": ad_login_2,
+            "signature": _sign_webauthn_assertion(other_priv_key, ad_login_2, cd_forged),
+        },
+    )
+    assert r_bad_sig.status_code == 403
+
+    # 5d. SEC-001: Missing origin in clientDataJSON is REJECTED (403)
+    r_opt_noorig = client.post(
+        "/api/v2/auth/passkeys/login/options",
+        headers={"Host": rp_alpha},
+        json={"identifier": "pilot@alpha.com"},
+    )
+    cd_no_origin = _b64u(
+        json.dumps({"type": "webauthn.get", "challenge": r_opt_noorig.json()["challenge"]}).encode("utf-8")
+    )
+    r_no_orig = client.post(
+        "/api/v2/auth/passkeys/login/verify",
+        headers={"Host": rp_alpha},
+        json={
+            "identifier": "pilot@alpha.com",
+            "credential_id": cred_id,
+            "client_data_json": cd_no_origin,
+            "authenticator_data": ad_login_2,
+            "signature": _sign_webauthn_assertion(priv_key, ad_login_2, cd_no_origin),
+        },
+    )
+    assert r_no_orig.status_code == 403
+
+    # 6. Login verify succeeds on alpha host with valid EC signature and incremented signCount=2
     r_lver = client.post(
         "/api/v2/auth/passkeys/login/verify",
         headers={"Host": rp_alpha},
@@ -536,7 +664,8 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
             "identifier": "pilot@alpha.com",
             "credential_id": cred_id,
             "client_data_json": cd_login,
-            "authenticator_data": _fake_auth_data(rp_alpha, flags=0x05, sign_count=2),
+            "authenticator_data": ad_login_2,
+            "signature": _sign_webauthn_assertion(priv_key, ad_login_2, cd_login),
         },
     )
     assert r_lver.status_code == 200, r_lver.text
@@ -544,6 +673,7 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
     assert r_lver.json()["rp_id"] == rp_alpha
 
     # 7. Replay of same consumed challenge is REJECTED
+    ad_login_3 = _fake_auth_data(rp_alpha, flags=0x05, sign_count=3)
     r_replay = client.post(
         "/api/v2/auth/passkeys/login/verify",
         headers={"Host": rp_alpha},
@@ -551,7 +681,8 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
             "identifier": "pilot@alpha.com",
             "credential_id": cred_id,
             "client_data_json": cd_login,
-            "authenticator_data": _fake_auth_data(rp_alpha, flags=0x05, sign_count=3),
+            "authenticator_data": ad_login_3,
+            "signature": _sign_webauthn_assertion(priv_key, ad_login_3, cd_login),
         },
     )
     assert r_replay.status_code == 403
@@ -563,17 +694,42 @@ def test_webauthn_passkeys_host_isolation_replay_and_signcount(tmp_path, monkeyp
         json={"identifier": "pilot@alpha.com"},
     )
     login_ch2 = r_lopt2.json()["challenge"]
+    cd_rollback = _fake_client_data("webauthn.get", login_ch2, f"https://{rp_alpha}")
+    ad_rollback = _fake_auth_data(rp_alpha, flags=0x05, sign_count=1)
     r_rollback = client.post(
         "/api/v2/auth/passkeys/login/verify",
         headers={"Host": rp_alpha},
         json={
             "identifier": "pilot@alpha.com",
             "credential_id": cred_id,
-            "client_data_json": _fake_client_data("webauthn.get", login_ch2, f"https://{rp_alpha}"),
-            "authenticator_data": _fake_auth_data(rp_alpha, flags=0x05, sign_count=1),
+            "client_data_json": cd_rollback,
+            "authenticator_data": ad_rollback,
+            "signature": _sign_webauthn_assertion(priv_key, ad_rollback, cd_rollback),
         },
     )
     assert r_rollback.status_code == 403
+
+
+def test_alembic_0015_immutability_and_wps_runs_staged() -> None:
+    mig_path = (
+        Path(__file__).resolve().parent
+        / "alembic"
+        / "versions"
+        / "20261231_0015_wave1_ledger_immutability_and_wps_runs.py"
+    )
+    assert mig_path.exists()
+    source = mig_path.read_text(encoding="utf-8")
+    assert "BEFORE INSERT OR UPDATE OR DELETE ON journal_lines" in source
+    assert "BEFORE UPDATE ON journal_entries" in source
+    assert "wps_payroll_runs" in source
+    spec = importlib.util.spec_from_file_location("alembic_0015", mig_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.revision == "20261231_0015"
+    assert mod.down_revision == "20261231_0014"
+    assert callable(mod.upgrade)
+    assert callable(mod.downgrade)
 
 
 def test_alembic_0014_revision_chain_and_exports() -> None:

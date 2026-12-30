@@ -107,6 +107,8 @@ class VerifiedAccountingActor(BaseModel):
     tenant_slug: str = ""
     two_factor_verified: bool = False
     client_ip: str = "127.0.0.1"
+    allowed_warehouse_ids: list[uuid.UUID] = Field(default_factory=list)
+    allowed_fleet_regions: list[str] = Field(default_factory=list)
 
     @property
     def is_super_admin(self) -> bool:
@@ -166,6 +168,22 @@ def get_verified_accounting_actor(
                 detail="JWT tenant_id claim must be a valid UUID.",
             ) from exc
 
+    raw_allowed_wh = claims.get("allowed_warehouse_ids") or []
+    allowed_wh_claims = [
+        uid
+        for uid in (
+            _safe_parse_uuid(part)
+            for part in (raw_allowed_wh if isinstance(raw_allowed_wh, list) else [])
+        )
+        if uid is not None
+    ]
+    raw_allowed_reg = claims.get("allowed_fleet_regions") or []
+    allowed_reg_claims = [
+        str(part).strip()
+        for part in (raw_allowed_reg if isinstance(raw_allowed_reg, list) else [])
+        if str(part).strip()
+    ]
+
     client_ip = request.client.host if request.client else "127.0.0.1"
     return VerifiedAccountingActor(
         user_id=parsed_uid,
@@ -175,6 +193,8 @@ def get_verified_accounting_actor(
         tenant_slug=str(claims.get("tenant_slug") or "").strip().lower(),
         two_factor_verified=bool(claims.get("mfa", False)),
         client_ip=client_ip,
+        allowed_warehouse_ids=allowed_wh_claims,
+        allowed_fleet_regions=allowed_reg_claims,
     )
 
 
@@ -343,15 +363,6 @@ def enforce_abac_policy(action: str):
             or request.query_params.get("fleet_region")
             or None
         )
-        allowed_wh_raw = (request.headers.get("x-allowed-warehouses") or "").strip()
-        allowed_wh = [
-            uid
-            for uid in (_safe_parse_uuid(part) for part in allowed_wh_raw.split(",") if part.strip())
-            if uid is not None
-        ]
-        allowed_reg_raw = (request.headers.get("x-allowed-regions") or "").strip()
-        allowed_reg = [part.strip() for part in allowed_reg_raw.split(",") if part.strip()]
-
         parsed_tid = _safe_parse_uuid(raw_tid)
         if raw_tid and parsed_tid is None:
             raise HTTPException(
@@ -359,12 +370,13 @@ def enforce_abac_policy(action: str):
                 detail="ABAC Access Denied: Invalid tenant identifier.",
             )
 
+        # SEC-015: Read allowed scopes strictly from verified JWT claims (never spoofable headers)
         resource = ABACResourceScope(
             tenant_id=parsed_tid,
             warehouse_id=_safe_parse_uuid(raw_wh),
             fleet_region=raw_region,
-            allowed_warehouse_ids=allowed_wh,
-            allowed_fleet_regions=allowed_reg,
+            allowed_warehouse_ids=list(actor.allowed_warehouse_ids),
+            allowed_fleet_regions=list(actor.allowed_fleet_regions),
         )
         if not evaluate_abac_policy(actor, resource, action):
             raise HTTPException(

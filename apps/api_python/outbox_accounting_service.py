@@ -169,6 +169,14 @@ class OutboxAccountingService:
                 raise ValueError("EPOD_DELIVERY_REVENUE requires revenue_cents > 0 and vat_cents >= 0.")
             debit_acct = str(p.get("debit_account_code") or "1100").strip()
             rev_acct = str(p.get("revenue_account_code") or "4010").strip()
+            if debit_acct not in {"1100", "1000"}:
+                raise ValueError(
+                    f"EPOD_DELIVERY_REVENUE debit_account_code '{debit_acct}' is not allowlisted (use 1100 or 1000)."
+                )
+            if rev_acct not in {"4010", "4020", "4030", "4090"}:
+                raise ValueError(
+                    f"EPOD_DELIVERY_REVENUE revenue_account_code '{rev_acct}' is not allowlisted."
+                )
             total_dr = net_rev + vat_cents
             lines = [
                 JournalLineInput(account_code=debit_acct, debit_cents=total_dr, credit_cents=0, tenant_id=tid, cost_center_id=cc_id, shipment_id=ship_id, corridor_code=corridor, truck_id=truck_id, memo="ePOD verified freight receivable"),
@@ -251,16 +259,21 @@ class OutboxAccountingService:
         batch_size: int = 50,
         ignore_schedule: bool = False,
         tenant_id: uuid.UUID | None = None,
+        only_event_id: uuid.UUID | None = None,
         actor_user_id: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         """Process due PENDING outbox events with exponential retry backoff and DLQ transition."""
         now = datetime.now(timezone.utc)
         stmt = select(AccountingOutboxEvent).where(AccountingOutboxEvent.status == "PENDING")
+        if only_event_id is not None:
+            stmt = stmt.where(AccountingOutboxEvent.id == only_event_id)
         if tenant_id is not None:
             stmt = stmt.where(AccountingOutboxEvent.tenant_id == tenant_id)
         if not ignore_schedule:
             stmt = stmt.where(AccountingOutboxEvent.next_retry_at <= now)
         stmt = stmt.order_by(AccountingOutboxEvent.created_at.asc()).limit(max(1, min(200, batch_size)))
+        if session.bind is not None and session.bind.dialect.name == "postgresql":
+            stmt = stmt.with_for_update(skip_locked=True)
 
         events = list((await session.scalars(stmt)).all())
         processed_count = 0
@@ -272,41 +285,42 @@ class OutboxAccountingService:
             t0 = time.monotonic()
             attempt_num = ev.retry_count + 1
             try:
-                desc_en, desc_ar, edate, lines = cls._build_consumer_journal_spec(ev)
-                try:
-                    ref_uuid = uuid.UUID(ev.aggregate_id)
-                except ValueError:
-                    ref_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"{ev.aggregate_type}:{ev.aggregate_id}")
+                async with session.begin_nested():
+                    desc_en, desc_ar, edate, lines = cls._build_consumer_journal_spec(ev)
+                    try:
+                        ref_uuid = uuid.UUID(ev.aggregate_id)
+                    except ValueError:
+                        ref_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, f"{ev.aggregate_type}:{ev.aggregate_id}")
 
-                je = await AccountingService.post_journal_entry(
-                    session,
-                    idempotency_key=f"outbox:{ev.idempotency_key}",
-                    reference_type=ev.event_type,
-                    reference_id=ref_uuid,
-                    description_en=desc_en,
-                    description_ar=desc_ar,
-                    lines=lines,
-                    entry_date=edate,
-                    tenant_id=ev.tenant_id,
-                    created_by_user_id=actor_user_id,
-                    allow_control_account_posting=True,
-                )
-                ev.status = "PROCESSED"
-                ev.journal_entry_id = je.id
-                ev.last_error = None
-                ev.processed_at = datetime.now(timezone.utc)
-                processed_count += 1
-                elapsed_ms = int((time.monotonic() - t0) * 1000)
-                session.add(
-                    AccountingOutboxDelivery(
-                        id=uuid.uuid4(),
-                        event_id=ev.id,
-                        attempt_number=attempt_num,
-                        status="PROCESSED",
-                        duration_ms=elapsed_ms,
+                    je = await AccountingService.post_journal_entry(
+                        session,
+                        idempotency_key=f"outbox:{ev.idempotency_key}",
+                        reference_type=ev.event_type,
+                        reference_id=ref_uuid,
+                        description_en=desc_en,
+                        description_ar=desc_ar,
+                        lines=lines,
+                        entry_date=edate,
+                        tenant_id=ev.tenant_id,
+                        created_by_user_id=actor_user_id,
+                        allow_control_account_posting=True,
                     )
-                )
-                results.append({"event_id": str(ev.id), "status": "PROCESSED", "journal_entry_id": str(je.id)})
+                    ev.status = "PROCESSED"
+                    ev.journal_entry_id = je.id
+                    ev.last_error = None
+                    ev.processed_at = datetime.now(timezone.utc)
+                    processed_count += 1
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    session.add(
+                        AccountingOutboxDelivery(
+                            id=uuid.uuid4(),
+                            event_id=ev.id,
+                            attempt_number=attempt_num,
+                            status="PROCESSED",
+                            duration_ms=elapsed_ms,
+                        )
+                    )
+                    results.append({"event_id": str(ev.id), "status": "PROCESSED", "journal_entry_id": str(je.id)})
             except Exception as exc:
                 elapsed_ms = int((time.monotonic() - t0) * 1000)
                 err_msg = str(exc)[:500]
@@ -404,7 +418,14 @@ class OutboxAccountingService:
         )
 
         if process_immediately:
-            await cls.process_pending_batch(session, batch_size=50, ignore_schedule=True, actor_user_id=actor_user_id)
+            await cls.process_pending_batch(
+                session,
+                batch_size=1,
+                ignore_schedule=True,
+                tenant_id=ev.tenant_id,
+                only_event_id=ev.id,
+                actor_user_id=actor_user_id,
+            )
             await session.refresh(ev)
 
         return cls._serialize_event(ev)

@@ -25,6 +25,7 @@ from apps.api_python.accounting_auth import (
 from apps.api_python.driver_hrms_wps_service import (
     DriverHrmsError,
     DriverHrmsWpsService,
+    DuplicatePayrollRunError,
     InvalidIbanError,
     WpsComplianceError,
     serialize_driver_contract,
@@ -178,6 +179,38 @@ async def get_driver_compliance_radar(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
 
+@router.post("/wps/runs", status_code=status.HTTP_201_CREATED)
+async def create_wps_payroll_run(
+    body: ExportWpsPayrollRequest,
+    actor: VerifiedAccountingActor = Depends(enforce_abac_policy("PAYROLL_WRITE")),
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Maker endpoint: register a persistent PENDING_APPROVAL WPS payroll run prior to checker export."""
+    resolved_tid = _resolve_tenant(actor, body.tenant_id)
+    try:
+        run = await DriverHrmsWpsService.create_payroll_run(
+            session,
+            tenant_id=resolved_tid,
+            pay_period=body.pay_period,
+            establishment_id=body.establishment_id,
+            bank_routing_code=body.bank_routing_code,
+            export_format=body.export_format,
+            created_by_user_id=actor.user_id,
+        )
+        await session.commit()
+    except DuplicatePayrollRunError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {
+        "payroll_run_id": str(run.id),
+        "tenant_id": str(resolved_tid),
+        "pay_period": run.pay_period,
+        "establishment_id": run.establishment_id,
+        "status": run.status,
+        "created_by_user_id": str(run.created_by_user_id),
+    }
+
+
 @router.post("/wps/export")
 async def export_wps_payroll_file(
     body: ExportWpsPayrollRequest,
@@ -186,19 +219,50 @@ async def export_wps_payroll_file(
 ) -> dict[str, Any]:
     resolved_tid = _resolve_tenant(actor, body.tenant_id)
 
-    sod_result: dict[str, Any] = {"sod_enforced": False, "override_used": False}
-    if body.maker_user_id is not None or body.maker_email:
-        sod_result = enforce_segregation_of_duties(
-            actor,
-            action="WPS_PAYROLL_EXPORT",
-            entity_type="WPS_BATCH",
-            entity_id=f"{resolved_tid}:{body.pay_period}:{body.establishment_id}",
-            maker_user_id=body.maker_user_id,
-            maker_email=body.maker_email,
-            single_user_override_enabled=body.single_user_override_enabled,
-            active_finance_users=body.active_finance_users,
-            override_reason=body.override_reason,
+    try:
+        existing_run, server_maker_ids, db_active_finance_users = (
+            await DriverHrmsWpsService.resolve_server_sod_context(
+                session,
+                tenant_id=resolved_tid,
+                pay_period=body.pay_period,
+                establishment_id=body.establishment_id,
+            )
         )
+    except DuplicatePayrollRunError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    # Unconditional server-derived Maker-Checker SoD (never skipped when client omits maker_user_id)
+    if existing_run is not None:
+        authoritative_maker_id: uuid.UUID | None = existing_run.created_by_user_id
+    elif actor.user_id in server_maker_ids:
+        authoritative_maker_id = actor.user_id
+    elif server_maker_ids:
+        authoritative_maker_id = server_maker_ids[0]
+    elif body.maker_user_id is not None:
+        try:
+            authoritative_maker_id = uuid.UUID(str(body.maker_user_id))
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid maker_user_id UUID.",
+            ) from exc
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Maker-Checker SoD requires a server-recorded payroll run or distinct maker.",
+        )
+
+    sod_result = enforce_segregation_of_duties(
+        actor,
+        action="WPS_PAYROLL_EXPORT",
+        entity_type="WPS_BATCH",
+        entity_id=f"{resolved_tid}:{body.pay_period}:{body.establishment_id}",
+        maker_user_id=authoritative_maker_id,
+        maker_email=body.maker_email,
+        single_user_override_enabled=body.single_user_override_enabled,
+        active_finance_users=db_active_finance_users,
+        override_reason=body.override_reason,
+    )
 
     try:
         batch = await DriverHrmsWpsService.export_wps_batch(
@@ -214,6 +278,24 @@ async def export_wps_payroll_file(
     except (InvalidIbanError, WpsComplianceError, DriverHrmsError) as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    run, file_sha = await DriverHrmsWpsService.record_exported_payroll_run(
+        session,
+        existing_run=existing_run,
+        tenant_id=resolved_tid,
+        pay_period=body.pay_period,
+        establishment_id=body.establishment_id,
+        bank_routing_code=body.bank_routing_code,
+        export_format=body.export_format,
+        batch=batch,
+        maker_user_id=authoritative_maker_id,
+        checker_user_id=actor.user_id,
+        checker_role=actor.role,
+        override_used=bool(sod_result.get("override_used")),
+        override_reason=body.override_reason,
+    )
+
     batch["tenant_id"] = str(resolved_tid)
+    batch["payroll_run_id"] = str(run.id)
+    batch["file_sha256"] = file_sha
     batch["sod"] = sod_result
     return batch

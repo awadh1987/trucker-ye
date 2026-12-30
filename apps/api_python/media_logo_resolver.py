@@ -45,12 +45,28 @@ def _confined_roots() -> list[Path]:
 
 
 def _is_svg_safe(raw: bytes) -> bool:
-    head = raw[:65536].decode("utf-8", errors="ignore").lower()
-    return not (
-        "<script" in head
-        or "<foreignobject" in head
-        or "javascript:" in head
+    import re
+
+    content = raw.decode("utf-8", errors="ignore").lower()
+    forbidden = (
+        "<script",
+        "<foreignobject",
+        "<object",
+        "<embed",
+        "<iframe",
+        "<animate",
+        "<set",
+        "<use",
+        "xlink:href",
+        "javascript:",
+        "vbscript:",
+        "data:text/html",
     )
+    if any(tok in content for tok in forbidden):
+        return False
+    if re.search(r"\bon[a-z]+\s*=", content):
+        return False
+    return True
 
 
 def _convert_webp_to_png(raw: bytes) -> tuple[bytes, str]:
@@ -93,7 +109,7 @@ def resolve_tenant_logo_data_uri(
             if mime == "image/webp" and convert_webp_to_png:
                 decoded, mime = _convert_webp_to_png(decoded)
             return f"data:{mime};base64,{base64.b64encode(decoded).decode('ascii')}"
-        return raw
+        return None
 
     # 2. Map full https://<tenant>/... URL back to local path
     rel_path = raw

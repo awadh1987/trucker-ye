@@ -13,7 +13,7 @@ import math
 from dataclasses import dataclass
 from typing import Any, Final
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -147,6 +147,30 @@ async def search_gazetteer(
     }
 
 
+def _mask_plate(plate: str) -> str:
+    cleaned = (plate or "").strip()
+    if len(cleaned) <= 4:
+        return "****"
+    return f"{cleaned[:3]}***{cleaned[-2:]}"
+
+
+def _is_verified_search_caller(authorization: str | None) -> bool:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return False
+    token = authorization[7:].strip()
+    if not token:
+        return False
+    try:
+        from jose import jwt as jose_jwt
+
+        from apps.api_python.accounting_auth import JWT_ALGORITHM, get_verified_jwt_secret
+
+        jose_jwt.decode(token, get_verified_jwt_secret(), algorithms=[JWT_ALGORITHM])
+        return True
+    except Exception:
+        return False
+
+
 @router.get("/v2/search/omni")
 async def omni_search(
     q: str | None = Query(
@@ -161,9 +185,11 @@ async def omni_search(
     radius_km: float | None = Query(default=None, gt=0.0, le=2500.0),
     locale: LocaleCode = Query(default=LocaleCode.EN),
     limit: int = Query(default=50, ge=1, le=200),
+    authorization: str | None = Header(default=None),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Omni-search across fleet, shipments, and Yemen/GCC gazetteer with PostGIS radius & GeoJSON output."""
+    is_authenticated = _is_verified_search_caller(authorization)
     search_term = (q or "").strip()
     like_pattern = f"%{search_term}%" if search_term else None
 
@@ -244,34 +270,38 @@ async def omni_search(
             if not use_postgis and effective_radius_km is not None and distance_km > effective_radius_km:
                 continue
 
+        pub_lat = t_lat if is_authenticated or t_lat is None else round(t_lat, 1)
+        pub_lng = t_lng if is_authenticated or t_lng is None else round(t_lng, 1)
+        pub_plate = truck.plate_number if is_authenticated else _mask_plate(truck.plate_number)
+
         truck_record = {
             "vehicle_id": str(truck.id),
-            "plate_number": truck.plate_number,
+            "plate_number": pub_plate,
             "make_model": truck.make_model,
             "truck_type": truck.truck_type.value,
             "availability_status": truck.availability_status.value,
             "carrier_name": carrier.name_ar if locale == LocaleCode.AR else carrier.name_en,
             "driver_name": (
                 (driver.full_name_ar if locale == LocaleCode.AR else driver.full_name_en)
-                if driver
+                if (driver and is_authenticated)
                 else None
             ),
-            "latitude": t_lat,
-            "longitude": t_lng,
+            "latitude": pub_lat,
+            "longitude": pub_lng,
             "distance_km": distance_km,
             "daily_rental_rate_cents": truck.daily_rental_rate_cents,
         }
         matched_trucks.append(truck_record)
 
-        if t_lat is not None and t_lng is not None:
+        if pub_lat is not None and pub_lng is not None:
             geojson_features.append(
                 {
                     "type": "Feature",
                     "id": str(truck.id),
-                    "geometry": {"type": "Point", "coordinates": [t_lng, t_lat]},
+                    "geometry": {"type": "Point", "coordinates": [pub_lng, pub_lat]},
                     "properties": {
                         "entity_type": "TRUCK",
-                        "plate_number": truck.plate_number,
+                        "plate_number": pub_plate,
                         "truck_type": truck.truck_type.value,
                         "availability_status": truck.availability_status.value,
                         "distance_km": distance_km,

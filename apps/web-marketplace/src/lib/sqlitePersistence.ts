@@ -1852,7 +1852,7 @@ function withNotificationSqlite<T>(fn: (db: SqliteDatabaseLike) => T): T | null 
   let db: SqliteDatabaseLike | null = null;
   try {
     db = new sqlite.DatabaseSync(dbPath);
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON;');
     ensureNotificationTables(db);
     return fn(db);
   } catch {

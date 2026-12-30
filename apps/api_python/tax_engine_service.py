@@ -517,7 +517,7 @@ def verify_zatca_phase2_qr_base64(qr_b64: str) -> dict[str, Any]:
     is_zero_vat = vat_amount in {"0.00", "0", "0.0"}
 
     return {
-        "valid": bool(has_required and (ecdsa_valid if 8 in tags else True)),
+        "valid": bool(has_required and (8 in tags) and ecdsa_valid),
         "phase": phase,
         "seller_name": tags.get(1, b"").decode("utf-8", errors="replace"),
         "vat_number": tags.get(2, b"").decode("utf-8", errors="replace"),
@@ -829,11 +829,17 @@ class TaxEngineService:
             )
         else:
             eff_vat_rate_bps = int(vat_rate_bps)
-            eff_vat_cents = (
-                calculate_line_tax_cents(subtotal_cents, eff_vat_rate_bps)
-                if vat_cents is None
-                else int(vat_cents)
-            )
+            expected_vat_cents = calculate_line_tax_cents(subtotal_cents, eff_vat_rate_bps)
+            if vat_cents is None:
+                eff_vat_cents = expected_vat_cents
+            else:
+                eff_vat_cents = int(vat_cents)
+                if eff_vat_cents < 0:
+                    raise AccountingError("ZATCA vat_cents cannot be negative.")
+                if abs(eff_vat_cents - expected_vat_cents) > 1:
+                    raise AccountingError(
+                        f"ZATCA vat_cents ({eff_vat_cents}) does not match expected VAT ({expected_vat_cents}) at {eff_vat_rate_bps} bps."
+                    )
         total_cents = int(subtotal_cents) + int(eff_vat_cents)
 
         if norm_mode == "production":

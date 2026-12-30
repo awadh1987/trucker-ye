@@ -24,6 +24,10 @@ import uuid
 from pathlib import Path
 from typing import Any, Literal
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.responses import Response
@@ -445,9 +449,14 @@ def _issue_otp_challenge(
     }
 
     provider, delivery_status = _dispatch_whatsapp(norm_phone, outbound)
-    is_prod_strict = (
-        os.getenv("APP_ENV") == "production" and os.getenv("OTP_SANDBOX_PREVIEW") != "true"
-    )
+    from apps.api_python.accounting_auth import is_production_env
+
+    is_prod_strict = is_production_env()
+    if is_prod_strict and provider == "SANDBOX_PREVIEW":
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OTP delivery provider is not configured in production.",
+        )
     payload: dict[str, Any] = {
         "challenge_id": challenge_id,
         "purpose": purpose,
@@ -924,9 +933,25 @@ async def login_user(p: LoginReq, request: Request):
         u = await db.scalar(
             select(User).where(or_(User.email == ident, User.phone_e164 == p.identifier.strip()))
         )
+        client_ip = request.client.host if request.client else "unknown"
+        rl_key = f"login:{ident}@{client_ip}"
+        now_ts = time.time()
+        recent_fails = [t for t in _PHONE_RATE_LIMIT.get(rl_key, []) if now_ts - t < 900]
+        if len(recent_fails) >= 10:
+            await eng.dispose()
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed login attempts. Please wait 15 minutes before retrying.",
+            )
+        if u is not None and not u.is_active:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail="Account is deactivated.")
         if not u or not _verify_password_scrypt(p.password, u.password_hash):
+            recent_fails.append(now_ts)
+            _PHONE_RATE_LIMIT[rl_key] = recent_fails
             await eng.dispose()
             raise HTTPException(status_code=401, detail="Invalid email/phone or password.")
+        _PHONE_RATE_LIMIT.pop(rl_key, None)
         tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
         if (
             scoped_slug
@@ -1149,6 +1174,8 @@ async def update_profile(p: ProfileUpdateReq, authorization: str | None = Header
     is_sensitive = bool(p.new_password) or (
         bool(p.payout_currency) and p.payout_currency != extras.get("payout_currency")
     )
+    if p.email or p.phone:
+        is_sensitive = True
     if is_sensitive:
         _consume_verified_token(p.action_verification_token, "SENSITIVE_ACTION", user_id=uid)
 
@@ -1162,12 +1189,34 @@ async def update_profile(p: ProfileUpdateReq, authorization: str | None = Header
             u.full_name_ar = p.full_name_ar.strip()
         if p.full_name_en:
             u.full_name_en = p.full_name_en.strip()
+        identity_changed = False
         if p.email and "@" in p.email:
-            u.email = p.email.lower().strip()
+            new_email = p.email.lower().strip()
+            if new_email != (u.email or "").lower():
+                dup_email = await db.scalar(
+                    select(User).where(User.email == new_email, User.id != u.id)
+                )
+                if dup_email:
+                    await eng.dispose()
+                    raise HTTPException(status_code=409, detail="Email address is already in use.")
+                u.email = new_email
+                identity_changed = True
         if p.phone and len(p.phone.strip()) >= 7:
-            if p.phone.strip() != u.phone_e164:
-                u.phone_e164 = p.phone.strip()
+            new_phone = p.phone.strip()
+            if new_phone != u.phone_e164:
+                dup_phone = await db.scalar(
+                    select(User).where(User.phone_e164 == new_phone, User.id != u.id)
+                )
+                if dup_phone:
+                    await eng.dispose()
+                    raise HTTPException(status_code=409, detail="Phone number is already in use.")
+                u.phone_e164 = new_phone
                 extras["whatsapp_verified"] = False
+                identity_changed = True
+        if identity_changed or p.new_password:
+            for tok, owner in list(_SESSIONS.items()):
+                if owner == uid:
+                    _SESSIONS.pop(tok, None)
         if p.locale:
             u.preferred_locale = LocaleCode.EN if p.locale == "en" else LocaleCode.AR
         if p.currency and p.currency in CurrencyCode._value2member_map_:
@@ -1250,7 +1299,11 @@ async def forgot_password(p: ForgotPasswordReq):
         )
         if not u:
             await eng.dispose()
-            raise HTTPException(status_code=404, detail="No account matches that email or WhatsApp phone.")
+            # SEC-021: Uniform response prevents account enumeration
+            return {
+                "sent": True,
+                "message": "If an account matches that identifier, a verification code has been dispatched.",
+            }
         challenge = _issue_otp_challenge(
             phone=u.phone_e164,
             identifier=u.email,
@@ -1294,12 +1347,24 @@ async def execute_password_reset(p: ResetPasswordReq):
 
 
 @router.post("/auth/2fa/send")
-async def send_whatsapp_2fa(p: Send2FAReq, authorization: str | None = Header(default=None)):
+async def send_whatsapp_2fa(
+    p: Send2FAReq,
+    request: Request,
+    authorization: str | None = Header(default=None),
+):
     if not _is_2fa_enabled():
         raise HTTPException(
             status_code=503,
             detail="Two-factor authentication is currently disabled until provider tokens are configured.",
         )
+    client_ip = request.client.host if request.client else "unknown"
+    ip_key = f"otp_ip:{client_ip}"
+    now_ts = time.time()
+    recent_ip = [t for t in _PHONE_RATE_LIMIT.get(ip_key, []) if now_ts - t < 900]
+    if len(recent_ip) >= 20:
+        raise HTTPException(status_code=429, detail="Too many OTP requests from this IP address.")
+    recent_ip.append(now_ts)
+    _PHONE_RATE_LIMIT[ip_key] = recent_ip
     uid = _resolve_session_user_id(authorization)
     eng, sf = _sf()
     async with sf() as db:
@@ -1345,7 +1410,12 @@ async def verify_whatsapp_2fa(p: Verify2FAReq):
                 await eng.dispose()
                 raise HTTPException(status_code=404, detail="Account not found.")
             _USER_EXTRAS.setdefault(uid, {})["whatsapp_verified"] = True
-            token = _create_session(uid)
+            token = _create_session(
+                uid,
+                tenant_id=str(u.tenant_id),
+                tenant_slug=tenant.slug if tenant else "",
+                role=u.role.value,
+            )
             ud = _user_dict(u, tenant)
         await eng.dispose()
         return {
@@ -1529,15 +1599,26 @@ def _verify_passkey_client_data(
         )
 
     origin = str(client_data.get("origin") or "").strip()
-    if origin:
-        parsed_origin = urllib.parse.urlparse(origin)
-        origin_host = (parsed_origin.hostname or "").strip().lower()
-        if origin_host and origin_host != expected_rp_id.strip().lower():
-            return (
-                False,
-                f"WebAuthn origin host '{origin_host}' does not match RP_ID '{expected_rp_id}'.",
-                client_data,
-            )
+    if not origin:
+        return False, "WebAuthn clientDataJSON missing required origin.", client_data
+    parsed_origin = urllib.parse.urlparse(origin)
+    origin_scheme = (parsed_origin.scheme or "").strip().lower()
+    origin_host = (parsed_origin.hostname or "").strip().lower()
+    expected_host = expected_rp_id.strip().lower()
+    if origin_scheme != "https" and not (
+        origin_scheme == "http" and origin_host in {"localhost", "127.0.0.1"}
+    ):
+        return (
+            False,
+            f"WebAuthn origin scheme '{origin_scheme or 'missing'}' is not allowed.",
+            client_data,
+        )
+    if not origin_host or origin_host != expected_host:
+        return (
+            False,
+            f"WebAuthn origin host '{origin_host}' does not match RP_ID '{expected_rp_id}'.",
+            client_data,
+        )
 
     ok, reason = _verify_passkey_challenge(
         str(client_data.get("challenge") or ""),
@@ -1575,6 +1656,69 @@ def _parse_authenticator_data(
     return True, "ok", sign_count
 
 
+def _load_webauthn_public_key(
+    public_key_b64: str,
+) -> ec.EllipticCurvePublicKey | rsa.RSAPublicKey:
+    """Parse a base64/base64url DER SPKI or PEM WebAuthn public key (EC or RSA)."""
+    raw = (public_key_b64 or "").strip()
+    if not raw:
+        raise ValueError("WebAuthn public key is required.")
+    if raw.startswith("-----BEGIN"):
+        key = serialization.load_pem_public_key(raw.encode("utf-8"))
+    else:
+        der = _b64url_decode(raw)
+        key = serialization.load_der_public_key(der)
+    if isinstance(key, (ec.EllipticCurvePublicKey, rsa.RSAPublicKey)):
+        return key
+    raise ValueError("Unsupported WebAuthn public key algorithm (expected EC or RSA).")
+
+
+def _verify_webauthn_assertion_signature(
+    *,
+    public_key_b64: str | None,
+    authenticator_data_b64: str,
+    client_data_b64: str,
+    signature_b64: str,
+) -> tuple[bool, str]:
+    """Cryptographically verify WebAuthn assertion signature over authenticatorData || sha256(clientDataJSON)."""
+    if not public_key_b64 or not public_key_b64.strip():
+        return False, "Registered passkey has no public key; re-registration is required."
+    if not signature_b64 or not signature_b64.strip():
+        return False, "WebAuthn assertion signature is required."
+    try:
+        pub_key = _load_webauthn_public_key(public_key_b64)
+        auth_bytes = _b64url_decode(authenticator_data_b64)
+        client_bytes = _b64url_decode(client_data_b64)
+        sig_bytes = _b64url_decode(signature_b64)
+    except Exception:
+        return False, "Unable to decode WebAuthn public key or assertion signature."
+
+    if len(sig_bytes) < 16:
+        return False, "WebAuthn assertion signature is malformed or too short."
+
+    signed_payload = auth_bytes + hashlib.sha256(client_bytes).digest()
+    try:
+        if isinstance(pub_key, ec.EllipticCurvePublicKey):
+            try:
+                pub_key.verify(sig_bytes, signed_payload, ec.ECDSA(hashes.SHA256()))
+            except InvalidSignature:
+                # Support raw IEEE P1363 (r || s) 64-byte P-256 signatures
+                if len(sig_bytes) == 64:
+                    r = int.from_bytes(sig_bytes[:32], "big")
+                    s = int.from_bytes(sig_bytes[32:], "big")
+                    der_sig = encode_dss_signature(r, s)
+                    pub_key.verify(der_sig, signed_payload, ec.ECDSA(hashes.SHA256()))
+                else:
+                    raise
+        else:
+            pub_key.verify(sig_bytes, signed_payload, padding.PKCS1v15(), hashes.SHA256())
+    except InvalidSignature:
+        return False, "WebAuthn cryptographic signature verification failed."
+    except Exception:
+        return False, "WebAuthn cryptographic signature verification failed."
+    return True, "ok"
+
+
 class PasskeyRegisterOptionsReq(BaseModel):
     rp_id: str = ""
     device_label: str = "Platform Biometric Passkey"
@@ -1584,7 +1728,7 @@ class PasskeyRegisterVerifyReq(BaseModel):
     credential_id: str = Field(..., min_length=4, max_length=512)
     client_data_json: str = Field(..., min_length=4)
     authenticator_data: str = Field(..., min_length=4)
-    public_key_b64: str | None = None
+    public_key_b64: str = Field(..., min_length=16)
     device_label: str = Field(default="Platform Biometric Passkey", max_length=128)
     transports: list[str] = Field(default_factory=lambda: ["internal"])
     rp_id: str = ""
@@ -1601,7 +1745,7 @@ class PasskeyLoginVerifyReq(BaseModel):
     credential_id: str = Field(..., min_length=4, max_length=512)
     client_data_json: str = Field(..., min_length=4)
     authenticator_data: str = Field(..., min_length=4)
-    signature: str = Field(default="")
+    signature: str = Field(..., min_length=16)
     tenant_slug: str = ""
     rp_id: str = ""
 
@@ -1716,6 +1860,15 @@ async def passkey_register_verify(
             await eng.dispose()
             raise HTTPException(status_code=403, detail=reason_ad)
 
+        try:
+            _load_webauthn_public_key(p.public_key_b64)
+        except Exception as exc:
+            await eng.dispose()
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid WebAuthn public_key_b64 (expected EC/RSA SPKI DER or PEM): {exc}",
+            ) from exc
+
         dup = await db.scalar(
             select(UserWebAuthnPasskey).where(
                 UserWebAuthnPasskey.tenant_id == u.tenant_id,
@@ -1788,6 +1941,10 @@ async def list_passkeys(
         if not u:
             await eng.dispose()
             raise HTTPException(status_code=401, detail="Session user not found.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request, rec, fallback_slug=tenant.slug if tenant else "", fallback_role=u.role.value
+        )
         rows = (
             await db.scalars(
                 select(UserWebAuthnPasskey).where(
@@ -1837,6 +1994,10 @@ async def revoke_passkey(
         if not u:
             await eng.dispose()
             raise HTTPException(status_code=401, detail="Session user not found.")
+        tenant = await db.scalar(select(Tenant).where(Tenant.id == u.tenant_id))
+        _assert_session_matches_request_tenant(
+            request, rec, fallback_slug=tenant.slug if tenant else "", fallback_role=u.role.value
+        )
         row = await db.scalar(
             select(UserWebAuthnPasskey).where(
                 UserWebAuthnPasskey.tenant_id == u.tenant_id,
@@ -1978,6 +2139,15 @@ async def passkey_login_verify(p: PasskeyLoginVerifyReq, request: Request):
         if not ok_ad:
             await eng.dispose()
             raise HTTPException(status_code=403, detail=reason_ad)
+        ok_sig, reason_sig = _verify_webauthn_assertion_signature(
+            public_key_b64=cred.public_key_b64,
+            authenticator_data_b64=p.authenticator_data,
+            client_data_b64=p.client_data_json,
+            signature_b64=p.signature,
+        )
+        if not ok_sig:
+            await eng.dispose()
+            raise HTTPException(status_code=403, detail=reason_sig)
         if cred.sign_count > 0 and new_sign_count <= cred.sign_count:
             await eng.dispose()
             raise HTTPException(

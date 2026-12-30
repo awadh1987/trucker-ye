@@ -6,6 +6,7 @@ Strictly isolated per workspace: Platform Super Admin receives 403 Forbidden.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -16,23 +17,39 @@ import secrets
 import socket
 import subprocess
 import time
-import urllib.error
-import urllib.request
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 from fastapi import APIRouter, Header, HTTPException, Request, status
 from sqlalchemy import select, text
 
 from apps.api_python.auth_profile_router import _resolve_session_user_id, _sf
 from apps.api_python.models import Tenant, TenantDbConfig, User, UserRole
+from apps.api_python.tenant_db import decrypt_secret, encrypt_secret
 
 router = APIRouter(prefix="/api/v2/workspaces/{slug}", tags=["workspace-webhooks-domains"])
 
 PRIMARY_PLATFORM_DOMAIN = os.environ.get("TRUCKER_ROOT_DOMAIN", "trucker-ye.online").strip().lower()
-SERVER_IP_HINT = os.environ.get("TRUCKER_SERVER_PUBLIC_IP", "155.138.221.119").strip()
+SERVER_IP_HINT = os.environ.get("TRUCKER_SERVER_PUBLIC_IP", "").strip()
+
+
+def _encrypt_wh_secret(plain: str) -> str:
+    try:
+        return encrypt_secret(plain)
+    except Exception:
+        return plain
+
+
+def _decrypt_wh_secret(stored: str) -> str:
+    s = (stored or "").strip()
+    if s.startswith("enc:v1:"):
+        dec = decrypt_secret(s)
+        if dec:
+            return dec
+    return s
 ALLOW_SUPER_ADMIN_BREAK_GLASS = os.environ.get("TRUCKER_ALLOW_SUPER_ADMIN_BREAK_GLASS", "false").strip().lower() == "true"
 
 ALLOWED_EVENTS = {
@@ -202,12 +219,21 @@ async def _require_isolated_workspace_admin(
     if not user_slug or (clean_slug and clean_slug != user_slug):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Cross-workspace access denied.")
 
-    if user.role not in (UserRole.CARRIER_ADMIN, UserRole.DISPATCHER, UserRole.SHIPPER_ADMIN, UserRole.BROKER_ADMIN):
-        # Allow any workspace owner/admin role; reject plain drivers/read-only viewers
-        if str(user.role.value if hasattr(user.role, "value") else user.role).upper() in ("DRIVER", "VIEWER"):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Workspace admin role required.")
-    role_str = str(user.role.value if hasattr(user.role, "value") else user.role)
-    return user_slug, str(user.email or ""), role_str
+    role_upper = str(user.role.value if hasattr(user.role, "value") else user.role).upper()
+    allowed_ws_admin_roles = {
+        "CARRIER_ADMIN",
+        "DISPATCHER",
+        "SHIPPER_ADMIN",
+        "BROKER_AGENT",
+        "WAREHOUSE_ADMIN",
+        "WAREHOUSE_MANAGER",
+        "TENANT_ADMIN",
+        "NGO_ADMIN",
+        "FINANCE_CONTROLLER",
+    }
+    if role_upper not in allowed_ws_admin_roles:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Workspace admin role required.")
+    return user_slug, str(user.email or ""), role_upper
 
 
 def _mask_secret(secret: str) -> str:
@@ -231,8 +257,8 @@ def _validate_webhook_url(raw_url: str) -> str:
     if not cleaned or len(cleaned) > 512:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Valid webhook URL is required.")
     parsed = urlparse(cleaned)
-    if (parsed.scheme or "").lower() not in ("https", "http"):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Webhook URL must use https:// (or public http://).")
+    if (parsed.scheme or "").lower() != "https":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Webhook URL must use https://.")
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host or host in ("localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0", "::1") or host.endswith(
         (".localhost", ".local", ".internal", ".home.arpa")
@@ -243,44 +269,56 @@ def _validate_webhook_url(raw_url: str) -> str:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "SSRF guardrail: private or loopback IPs are rejected.")
     except ValueError:
         try:
-            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), proto=socket.IPPROTO_TCP)
-        except socket.gaierror:
-            infos = []
+            infos = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+        except socket.gaierror as exc:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "SSRF guardrail: hostname DNS resolution failed (fail closed).",
+            ) from exc
+        if not infos:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "SSRF guardrail: hostname resolved to no IP addresses.",
+            )
         for info in infos:
             addr = str(info[4][0]).split("%", 1)[0]
             try:
                 if _is_forbidden_ip(ipaddress.ip_address(addr)):
                     raise HTTPException(status.HTTP_400_BAD_REQUEST, "SSRF guardrail: hostname resolves to a private IP.")
-            except ValueError:
-                continue
+            except ValueError as exc:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    "SSRF guardrail: hostname resolved to an invalid IP.",
+                ) from exc
     return cleaned
 
 
-def _dispatch_signed_webhook(target_url: str, secret: str, event_type: str, payload: dict[str, Any], delivery_id: str) -> tuple[int | None, int, str, bool]:
-    _validate_webhook_url(target_url)
+async def _dispatch_signed_webhook(
+    target_url: str,
+    secret: str,
+    event_type: str,
+    payload: dict[str, Any],
+    delivery_id: str,
+) -> tuple[int | None, int, str, bool]:
+    await asyncio.to_thread(_validate_webhook_url, target_url)
     ts = str(int(time.time()))
     body_str = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     sig = hmac.new(secret.encode("utf-8"), f"{ts}.{body_str}".encode("utf-8"), hashlib.sha256).hexdigest()
-    req = urllib.request.Request(
-        target_url,
-        data=body_str.encode("utf-8"),
-        headers={
-            "Content-Type": "application/json; charset=utf-8",
-            "User-Agent": "TruckerOS-Webhook-Dispatcher/1.0",
-            "X-Platform-Signature": f"t={ts},v1={sig}",
-            "X-Platform-Timestamp": ts,
-            "X-Platform-Delivery-Id": delivery_id,
-            "X-Platform-Event": event_type,
-        },
-        method="POST",
-    )
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "User-Agent": "TruckerOS-Webhook-Dispatcher/1.0",
+        "X-Platform-Signature": f"t={ts},v1={sig}",
+        "X-Platform-Timestamp": ts,
+        "X-Platform-Delivery-Id": delivery_id,
+        "X-Platform-Event": event_type,
+    }
     t0 = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
-            code = int(getattr(resp, "status", 200) or 200)
-            return code, int((time.monotonic() - t0) * 1000), "", 200 <= code < 300
-    except urllib.error.HTTPError as exc:
-        return int(exc.code), int((time.monotonic() - t0) * 1000), f"HTTP {exc.code}: {exc.reason}", False
+        async with httpx.AsyncClient(follow_redirects=False, timeout=8.0) as client:
+            resp = await client.post(target_url, content=body_str.encode("utf-8"), headers=headers)
+            code = int(resp.status_code)
+            err = "" if 200 <= code < 300 else f"HTTP {code}: redirects and non-2xx rejected"
+            return code, int((time.monotonic() - t0) * 1000), err, 200 <= code < 300
     except Exception as exc:
         return None, int((time.monotonic() - t0) * 1000), str(exc)[:260], False
 
@@ -297,7 +335,7 @@ def _serialize_webhook(row: dict[str, Any], plain_secret: str | None = None) -> 
         "description": row.get("description") or "",
         "url": row["target_url"],
         "events": events if isinstance(events, list) else [],
-        "maskedSecret": _mask_secret(str(row.get("signing_secret") or "")),
+        "maskedSecret": _mask_secret(_decrypt_wh_secret(str(row.get("signing_secret") or ""))),
         "isEnabled": bool(row.get("is_enabled", True)),
         "lastStatusCode": row.get("last_status_code"),
         "lastLatencyMs": row.get("last_latency_ms"),
@@ -404,7 +442,7 @@ async def create_webhook(slug: str, request: Request, authorization: str | None 
                     ) VALUES (:id, :slug, :name, :desc, :url, :ev, :sec, :en, :by, :now, :now)
                     """
                 ),
-                {"id": wid, "slug": ws_slug, "name": name, "desc": desc, "url": target_url, "ev": json.dumps(events), "sec": secret, "en": enabled, "by": actor_email, "now": now},
+                {"id": wid, "slug": ws_slug, "name": name, "desc": desc, "url": target_url, "ev": json.dumps(events), "sec": _encrypt_wh_secret(secret), "en": enabled, "by": actor_email, "now": now},
             )
             await sess.commit()
             await _record_audit(sess, ws_slug, actor_email, actor_role, "webhook.created", "webhook", wid, {"name": name, "url": target_url}, request)
@@ -455,7 +493,7 @@ async def rotate_webhook_secret(slug: str, webhook_id: str, request: Request, au
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Webhook not found.")
             new_sec = f"whsec_{secrets.token_hex(24)}"
             now = datetime.now(UTC).isoformat()
-            await sess.execute(text("UPDATE workspace_webhooks SET signing_secret=:sec, updated_at=:now WHERE id=:id AND workspace_slug=:s"), {"sec": new_sec, "now": now, "id": webhook_id, "s": ws_slug})
+            await sess.execute(text("UPDATE workspace_webhooks SET signing_secret=:sec, updated_at=:now WHERE id=:id AND workspace_slug=:s"), {"sec": _encrypt_wh_secret(new_sec), "now": now, "id": webhook_id, "s": ws_slug})
             await sess.commit()
             await _record_audit(sess, ws_slug, actor_email, actor_role, "webhook.secret_rotated", "webhook", webhook_id, {"masked": _mask_secret(new_sec)}, request)
             row = (await sess.execute(text("SELECT * FROM workspace_webhooks WHERE id = :id"), {"id": webhook_id})).mappings().first()
@@ -496,7 +534,7 @@ async def test_webhook(slug: str, webhook_id: str, request: Request, authorizati
             row_id = f"wdr_{uuid.uuid4().hex[:14]}"
             now = datetime.now(UTC).isoformat()
             payload = {"id": delivery_id, "event": "webhook.test", "workspace": ws_slug, "timestamp": now, "test": True, "data": {"webhookId": webhook_id, "webhookName": wh["name"]}}
-            code, latency, err_msg, ok_flag = _dispatch_signed_webhook(wh["target_url"], wh["signing_secret"], "webhook.test", payload, delivery_id)
+            code, latency, err_msg, ok_flag = await _dispatch_signed_webhook(wh["target_url"], _decrypt_wh_secret(wh["signing_secret"]), "webhook.test", payload, delivery_id)
             st = "delivered" if ok_flag else "failed"
             await sess.execute(
                 text(
@@ -537,7 +575,7 @@ async def retry_delivery(slug: str, webhook_id: str, delivery_id: str, request: 
             payload = json.loads(str(prev.get("payload_json") or "{}"))
             orig_did = str(prev["delivery_id"])
             next_attempt = int(prev.get("attempt_count") or 1) + 1
-            code, latency, err_msg, ok_flag = _dispatch_signed_webhook(wh["target_url"], wh["signing_secret"], str(prev["event_type"]), payload, orig_did)
+            code, latency, err_msg, ok_flag = await _dispatch_signed_webhook(wh["target_url"], _decrypt_wh_secret(wh["signing_secret"]), str(prev["event_type"]), payload, orig_did)
             st = "delivered" if ok_flag else "failed"
             row_id = f"wdr_{uuid.uuid4().hex[:14]}"
             now = datetime.now(UTC).isoformat()
@@ -640,19 +678,24 @@ async def verify_domain(slug: str, domain_id: str, request: Request, authorizati
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Custom domain not found.")
             dom = str(row["domain"])
             tok = str(row["verification_token"])
-            resolved_ips: list[str] = []
-            txt_ok = False
-            try:
-                infos = socket.getaddrinfo(dom, 443, proto=socket.IPPROTO_TCP)
-                resolved_ips = sorted({str(i[4][0]) for i in infos})
-            except Exception:
-                resolved_ips = []
-            try:
-                proc = subprocess.run(["dig", "+short", "TXT", f"_trucker-verify.{dom}"], capture_output=True, text=True, timeout=4, check=False)
-                txt_ok = tok in (proc.stdout or "")
-            except Exception:
-                txt_ok = False
-            verified = bool(resolved_ips or txt_ok)
+            def _check_dns() -> tuple[list[str], bool]:
+                ips: list[str] = []
+                try:
+                    infos = socket.getaddrinfo(dom, 443, proto=socket.IPPROTO_TCP)
+                    ips = sorted({str(i[4][0]) for i in infos})
+                except Exception:
+                    ips = []
+                ok_txt = False
+                try:
+                    proc = subprocess.run(["dig", "+short", "TXT", f"_trucker-verify.{dom}"], capture_output=True, text=True, timeout=4, check=False)
+                    ok_txt = tok in (proc.stdout or "")
+                except Exception:
+                    ok_txt = False
+                return ips, ok_txt
+
+            resolved_ips, txt_ok = await asyncio.to_thread(_check_dns)
+            # SEC-013: Require TXT ownership proof (never verify based on DNS A/AAAA resolution alone)
+            verified = bool(txt_ok)
             next_st = "VERIFIED" if verified else "PENDING_DNS"
             next_ssl = "SSL_PENDING" if verified else "PENDING"
             now = datetime.now(UTC).isoformat()

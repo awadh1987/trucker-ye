@@ -202,6 +202,7 @@ import {
   pgPostAccountingJournal,
   pgRegisterTenant,
   pgUpdateTenantConfig,
+  pgUpdateUserPasswordHash,
   pgVerifyUserPassword,
   pgWriteTenantEntity,
 } from '@/lib/pgPlatformBridge';
@@ -567,11 +568,39 @@ export async function GET(req: NextRequest, context: RouteContext) {
     });
   }
 
-  // Safe uploaded eBOL/ePOD evidence & signature serving with nosniff header (authenticated only)
+  // Safe uploaded eBOL/ePOD evidence & signature serving with nosniff header (authenticated + tenant-scoped)
   if (path[0] === 'media' && path[1] === 'docs' && path[2]) {
     const authUser = getAuthenticatedUser(req);
     if (!authUser) {
       return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
+    }
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    if (!isAdmin) {
+      const targetName = decodeURIComponent(path[2]);
+      const store = getStore();
+      const doc = store.documents.find(
+        (d) =>
+          d.fileUrl.endsWith(`/${targetName}`) ||
+          d.fileName === targetName
+      );
+      if (!doc) {
+        return NextResponse.json({ detail: 'Document not found.' }, { status: 404 });
+      }
+      const shp = store.shipments.find((s) => s.id === doc.shipmentId);
+      const userSlug = (authUser.tenant_slug || '').toLowerCase();
+      const allowed = Boolean(
+        shp &&
+          ((userSlug && shp.shipperSlug?.toLowerCase() === userSlug) ||
+            (userSlug && shp.assignedCarrierSlug?.toLowerCase() === userSlug) ||
+            doc.uploadedByName === authUser.full_name_en ||
+            doc.uploadedByName === authUser.full_name_ar)
+      );
+      if (!allowed) {
+        return NextResponse.json(
+          { detail: 'Forbidden: Document belongs to another tenant.' },
+          { status: 403 }
+        );
+      }
     }
     const result = readValidatedDocument(path[2]);
     if (!result.ok) {
@@ -3794,13 +3823,17 @@ export async function POST(req: NextRequest, context: RouteContext) {
         ? { found: true, matched: isolatedCheck.matched, inactive: isolatedCheck.inactive }
         : verifySqliteUserPassword(identifier, password);
     const isInactive = user?.is_active === false || sqliteCheck.inactive === true;
+    // ARCH-001: Single authoritative password source (no dual-password OR fallback after reset)
     const passwordOk = Boolean(
       user &&
         !isInactive &&
-        (Boolean(pgAuthCheck?.matched) ||
-          isolatedCheck.matched ||
-          verifyPasswordScrypt(password, user.password_hash) ||
-          sqliteCheck.matched)
+        (pgAuthCheck?.found
+          ? pgAuthCheck.matched === true
+          : isolatedCheck.checkedIsolatedDb && isolatedCheck.found
+            ? isolatedCheck.matched === true
+            : sqliteCheck.found
+              ? sqliteCheck.matched === true
+              : verifyPasswordScrypt(password, user.password_hash))
     );
     if (!user || !passwordOk) {
       const tracker = recordFailedLoginAttempt(failBucketKey);
@@ -3833,6 +3866,13 @@ export async function POST(req: NextRequest, context: RouteContext) {
             deepLink: '/super-admin',
           });
         }
+        return NextResponse.json(
+          {
+            code: 'LOGIN_LOCKED_OUT',
+            detail: 'Too many failed login attempts. Please wait before trying again.',
+          },
+          { status: 429, headers: { 'Retry-After': '900' } }
+        );
       }
       return NextResponse.json({ detail: 'Invalid email/phone or password.' }, { status: 401 });
     }
@@ -4326,6 +4366,21 @@ export async function POST(req: NextRequest, context: RouteContext) {
     }
 
     const resetHash = hashPasswordScrypt(newPassword);
+    // ARCH-001: Persist password reset to authoritative PostgreSQL BEFORE mutating SQLite/RAM
+    const pgReset = await pgUpdateUserPasswordHash({
+      id: user.id,
+      email: user.email,
+      passwordHash: resetHash,
+      tenantSlug: user.tenant_slug,
+    });
+    const isProdEnv =
+      process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production';
+    if (!pgReset.ok && (isProdEnv || pgReset.status !== 503)) {
+      return NextResponse.json(
+        { detail: pgReset.detail || 'Failed to persist password reset to PostgreSQL.' },
+        { status: 500 }
+      );
+    }
     user.password_hash = resetHash;
     try {
       persistUserPasswordReset({
@@ -5489,6 +5544,20 @@ export async function POST(req: NextRequest, context: RouteContext) {
         store.users.unshift(targetUser);
       } else if (targetUser && resetPassword.length >= 8) {
         const newHash = hashPasswordScrypt(resetPassword);
+        const pgReset = await pgUpdateUserPasswordHash({
+          id: targetUser.id,
+          email: targetUser.email,
+          passwordHash: newHash,
+          tenantSlug: targetUser.tenant_slug,
+        });
+        const isProdEnv =
+          process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production';
+        if (!pgReset.ok && (isProdEnv || pgReset.status !== 503)) {
+          return NextResponse.json(
+            { detail: pgReset.detail || 'Failed to persist password reset to PostgreSQL.' },
+            { status: 500 }
+          );
+        }
         targetUser.password_hash = newHash;
         persistUserPasswordReset({ id: targetUser.id, email: targetUser.email, passwordHash: newHash });
       }

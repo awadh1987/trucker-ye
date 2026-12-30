@@ -1,8 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getRequestUser } from "@/lib/adminRbac";
 import {
   buildSynthIdDisclosure,
   TRUCKER_GEMINI_MODELS,
 } from "@/lib/aiVoiceCopilotConfig";
+
+const globalTtsRl = globalThis as unknown as {
+  __truckerAiTtsRateLimit?: Map<string, number[]>;
+};
+
+function checkTtsRateLimit(key: string, maxPerMin = 15): boolean {
+  if (!globalTtsRl.__truckerAiTtsRateLimit) {
+    globalTtsRl.__truckerAiTtsRateLimit = new Map<string, number[]>();
+  }
+  const map = globalTtsRl.__truckerAiTtsRateLimit;
+  const now = Date.now();
+  const windowStart = now - 60_000;
+  const recent = (map.get(key) || []).filter((ts) => ts >= windowStart);
+  if (recent.length >= maxPerMin) {
+    map.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  map.set(key, recent);
+  return true;
+}
 
 export const dynamic = "force-dynamic";
 
@@ -39,6 +61,19 @@ function pcmToWavBuffer(pcm: Buffer, sampleRate = 24000, channels = 1, bitsPerSa
 }
 
 export async function POST(req: NextRequest) {
+  const authUser = getRequestUser(req);
+  if (!authUser) {
+    return NextResponse.json(
+      { error: "Authentication required for Neural TTS." },
+      { status: 401 }
+    );
+  }
+  if (!checkTtsRateLimit(`tts:${authUser.id}`, 15)) {
+    return NextResponse.json(
+      { error: "Neural TTS rate limit exceeded (15 requests/minute)." },
+      { status: 429 }
+    );
+  }
   const apiKey = (process.env.GEMINI_API_KEY || "").trim();
   if (!apiKey) {
     return NextResponse.json(
@@ -88,10 +123,13 @@ export async function POST(req: NextRequest) {
     for (const model of candidateModels) {
       usedModel = model;
       const attempt = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
         {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
           body: JSON.stringify({
             contents: [{ parts: [{ text: `${stylePrefix}\n\n${text}` }] }],
             generationConfig: {

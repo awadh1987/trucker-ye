@@ -73,17 +73,18 @@ router = APIRouter(prefix="/api/v2/internal/pg", tags=["Internal PostgreSQL Plat
 
 
 def _expected_internal_bridge_key() -> str:
-    raw = (
-        (os.getenv("TRUCKER_INTERNAL_API_KEY") or "").strip()
-        or (os.getenv("JWT_SECRET_KEY") or "").strip()
-    )
+    raw = (os.getenv("TRUCKER_INTERNAL_API_KEY") or "").strip()
     if not raw:
         if is_production_env():
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY or JWT_SECRET_KEY required in production.",
+                detail="Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY is required in production.",
             )
-        raw = (os.getenv("DATABASE_URL") or "").strip() or "trucker-os-local-internal-v1"
+        raw = (
+            (os.getenv("JWT_SECRET_KEY") or "").strip()
+            or (os.getenv("DATABASE_URL") or "").strip()
+            or "trucker-os-local-internal-v1"
+        )
     return hashlib.sha256(f"trucker-os:internal-pg-bridge:v1:{raw}".encode("utf-8")).hexdigest()
 
 
@@ -614,6 +615,84 @@ class VerifyAuthRequest(BaseModel):
     identifier: str
     password: str
     tenant_slug: str | None = None
+
+
+class ResetPasswordRequest(BaseModel):
+    user_id: str | None = None
+    email: str | None = None
+    password_hash: str
+    tenant_slug: str | None = None
+
+
+@router.post("/auth/reset-password", dependencies=[Depends(require_internal_bridge_key)])
+async def pg_reset_user_password(
+    body: ResetPasswordRequest,
+    session: AsyncSession = Depends(get_async_session),
+) -> dict[str, Any]:
+    """Persist a new scrypt password hash to central PG and any isolated tenant PG DB."""
+    new_hash = (body.password_hash or "").strip()
+    if not new_hash.startswith("scrypt$") or len(new_hash.split("$")) != 3:
+        raise HTTPException(status_code=400, detail="Invalid scrypt password hash format.")
+    ident_email = (body.email or "").strip().lower()
+    user_uuid: uuid.UUID | None = None
+    if body.user_id:
+        try:
+            user_uuid = uuid.UUID(str(body.user_id).strip())
+        except ValueError:
+            user_uuid = None
+    if user_uuid is None and not ident_email:
+        raise HTTPException(status_code=400, detail="user_id or email is required.")
+
+    c_user: User | None = None
+    if user_uuid is not None:
+        c_user = await session.scalar(select(User).where(User.id == user_uuid))
+    if c_user is None and ident_email:
+        c_user = await session.scalar(select(User).where(func.lower(User.email) == ident_email))
+
+    updated_central = False
+    target_email = ident_email
+    target_uid = user_uuid
+    tenant_slug_hint = sanitize_tenant_slug(body.tenant_slug)
+    if c_user is not None:
+        c_user.password_hash = new_hash
+        target_email = c_user.email.lower()
+        target_uid = c_user.id
+        updated_central = True
+        if not tenant_slug_hint:
+            t_row = await session.scalar(select(Tenant).where(Tenant.id == c_user.tenant_id))
+            if t_row is not None:
+                tenant_slug_hint = sanitize_tenant_slug(t_row.slug)
+        await session.commit()
+
+    updated_isolated = False
+    if tenant_slug_hint:
+        cfg = await session.scalar(
+            select(TenantDbConfig).where(func.lower(TenantDbConfig.tenant_slug) == tenant_slug_hint)
+        )
+        if cfg and cfg.isolation_mode in {"ISOLATED_LOCAL_DB", "EXTERNAL_CUSTOM_SERVER_DB"}:
+            factory = await tenant_db_router.get_sessionmaker(cfg, bootstrap=False)
+            if factory is not None:
+                async with factory() as t_sess:
+                    t_user = None
+                    if target_uid is not None:
+                        t_user = await t_sess.scalar(select(User).where(User.id == target_uid))
+                    if t_user is None and target_email:
+                        t_user = await t_sess.scalar(
+                            select(User).where(func.lower(User.email) == target_email)
+                        )
+                    if t_user is not None:
+                        t_user.password_hash = new_hash
+                        await t_sess.commit()
+                        updated_isolated = True
+
+    if not updated_central and not updated_isolated:
+        raise HTTPException(status_code=404, detail="User not found in PostgreSQL.")
+
+    return {
+        "ok": True,
+        "updated_central": updated_central,
+        "updated_isolated": updated_isolated,
+    }
 
 
 @router.post("/auth/verify", dependencies=[Depends(require_internal_bridge_key)])
@@ -1609,6 +1688,8 @@ async def pg_write_tenant_entity(
             )
             session.add(truck)
         else:
+            if truck.carrier_tenant_id != tenant.id:
+                raise HTTPException(status_code=403, detail="Truck belongs to another tenant.")
             truck.make_model = str(p.get("model", truck.make_model)).strip()[:120]
             truck.truck_type = ttype
             truck.availability_status = _enum_or(
@@ -1712,6 +1793,8 @@ async def pg_write_tenant_entity(
             await session.commit()
             saved_sh = sh
         else:
+            if existing_sh.shipper_tenant_id != tenant.id and getattr(existing_sh, "assigned_carrier_tenant_id", None) != tenant.id:
+                raise HTTPException(status_code=403, detail="Shipment belongs to another tenant.")
             existing_sh.target_rate_cents = target_cents or existing_sh.target_rate_cents
             existing_sh.pricing_mode = p_mode
             existing_sh.unit_rate_cents = unit_cents
@@ -1858,7 +1941,11 @@ async def pg_write_tenant_entity(
             saved_pr = ProcurementRequisitionRecord(id=pr_id, **pr_fields)
             session.add(saved_pr)
         else:
+            if existing_pr.tenant_slug and existing_pr.tenant_slug.lower() != safe_slug.lower():
+                raise HTTPException(status_code=403, detail="Procurement requisition belongs to another tenant.")
             for k, v in pr_fields.items():
+                if k in {"tenant_id", "tenant_slug"}:
+                    continue
                 setattr(existing_pr, k, v)
             saved_pr = existing_pr
         await session.commit()
@@ -1901,7 +1988,11 @@ async def pg_write_tenant_entity(
             saved_qt = ProcurementQuoteRecord(id=qt_id, **qt_fields)
             session.add(saved_qt)
         else:
+            if existing_qt.tenant_slug and existing_qt.tenant_slug.lower() != safe_slug.lower():
+                raise HTTPException(status_code=403, detail="Procurement quote belongs to another tenant.")
             for k, v in qt_fields.items():
+                if k in {"tenant_id", "tenant_slug"}:
+                    continue
                 setattr(existing_qt, k, v)
             saved_qt = existing_qt
         await session.commit()
@@ -1955,7 +2046,11 @@ async def pg_write_tenant_entity(
             saved_po = ProcurementOrderRecord(id=po_id, **po_fields)
             session.add(saved_po)
         else:
+            if existing_po.tenant_slug and existing_po.tenant_slug.lower() != safe_slug.lower():
+                raise HTTPException(status_code=403, detail="Procurement order belongs to another tenant.")
             for k, v in po_fields.items():
+                if k in {"tenant_id", "tenant_slug"}:
+                    continue
                 setattr(existing_po, k, v)
             saved_po = existing_po
         await session.commit()
@@ -2021,7 +2116,11 @@ async def pg_write_tenant_entity(
             saved_td = TenderDbRecord(id=td_id, **td_fields)
             session.add(saved_td)
         else:
+            if existing_td.tenant_slug and existing_td.tenant_slug.lower() != safe_slug.lower():
+                raise HTTPException(status_code=403, detail="Tender belongs to another tenant.")
             for k, v in td_fields.items():
+                if k in {"tenant_id", "tenant_slug"}:
+                    continue
                 setattr(existing_td, k, v)
             saved_td = existing_td
         await session.commit()
@@ -2072,7 +2171,11 @@ async def pg_write_tenant_entity(
             saved_tb = TenderBidDbRecord(id=tb_id, **tb_fields)
             session.add(saved_tb)
         else:
+            if existing_tb.tenant_slug and existing_tb.tenant_slug.lower() != safe_slug.lower():
+                raise HTTPException(status_code=403, detail="Tender bid belongs to another tenant.")
             for k, v in tb_fields.items():
+                if k in {"tenant_id", "tenant_slug", "bidder_tenant_id", "bidder_tenant_slug"}:
+                    continue
                 setattr(existing_tb, k, v)
             saved_tb = existing_tb
         await session.commit()
@@ -2391,9 +2494,13 @@ async def pg_write_tenant_entity(
                             inq.notes = f"{inq.notes} | {action_note}".strip(" |")
                         await t_sess.commit()
                         updated_req = True
+        partner_tag = f"CLIENT_PORTAL:{safe_slug}"[:40]
         if not updated_req:
             inq = await session.scalar(
-                select(PartnerInquiry).where(PartnerInquiry.reference_code == ref_code)
+                select(PartnerInquiry).where(
+                    PartnerInquiry.reference_code == ref_code,
+                    PartnerInquiry.partner_type == partner_tag,
+                )
             )
             if inq is not None:
                 inq.status = new_status
@@ -2421,6 +2528,11 @@ async def pg_write_tenant_entity(
             sh = await db_sess.scalar(select(Shipment).where(Shipment.reference_code == ref_code))
             if sh is None:
                 return False
+            if (
+                sh.shipper_tenant_id != tenant.id
+                and getattr(sh, "assigned_carrier_tenant_id", None) != tenant.id
+            ):
+                raise HTTPException(status_code=403, detail="Shipment belongs to another tenant.")
             if new_status and new_status in ShipmentStatus._value2member_map_:
                 sh.status = ShipmentStatus[new_status]
             if voucher:

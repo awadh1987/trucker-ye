@@ -251,6 +251,8 @@ async def create_intercompany_tx(
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -347,6 +349,8 @@ async def enqueue_outbox_event(
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
@@ -375,12 +379,12 @@ async def replay_dead_letter_event(
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
     scoped_tid = enforce_tenant_scope(actor, tenant_id)
-    if scoped_tid is not None:
+    if not actor.is_super_admin:
         ev = await session.scalar(select(AccountingOutboxEvent).where(AccountingOutboxEvent.id == event_id))
-        if ev is not None and ev.tenant_id is not None and ev.tenant_id != scoped_tid:
+        if ev is not None and (ev.tenant_id is None or ev.tenant_id != scoped_tid):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Forbidden: Cross-tenant outbox DLQ replay blocked.",
+                detail="Forbidden: Cross-tenant or global outbox DLQ replay blocked.",
             )
     try:
         res = await OutboxAccountingService.replay_dead_letter(

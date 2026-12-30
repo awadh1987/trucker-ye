@@ -144,6 +144,28 @@ def serialize_dispatch(tx: PaymentGatewayTransaction) -> dict[str, Any]:
     }
 
 
+def _validate_gateway_endpoint_url(raw_url: str) -> str:
+    import ipaddress
+    from urllib.parse import urlparse
+
+    cleaned = (raw_url or "").strip()
+    if not cleaned:
+        raise AccountingError("endpoint_url is required.")
+    parsed = urlparse(cleaned)
+    if (parsed.scheme or "").lower() != "https":
+        raise AccountingError("Gateway endpoint_url must use https://.")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host or host in {"localhost", "127.0.0.1", "0.0.0.0", "::1", "metadata.google.internal"}:
+        raise AccountingError("Gateway endpoint_url cannot target localhost or metadata endpoints.")
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+            raise AccountingError("Gateway endpoint_url cannot target private/loopback IP ranges.")
+    except ValueError:
+        pass
+    return cleaned
+
+
 class PaymentGatewayService:
     """Vault/Bank/Wallet CRUD extensions, AES-256-GCM Payment Gateways, and Payout Dispatches."""
 
@@ -483,6 +505,7 @@ class PaymentGatewayService:
                 "Forbidden: Only SUPER_ADMIN may configure PLATFORM or 1010 Escrow gateways."
             )
 
+        _validate_gateway_endpoint_url(endpoint_url)
         clean_secret = (api_secret or "").strip()
         clean_wh = (webhook_secret or "").strip()
         gw = PaymentGateway(
@@ -550,6 +573,8 @@ class PaymentGatewayService:
             raise PermissionError("Forbidden: Cross-tenant payment gateway update blocked.")
 
         before = {"sandbox_mode": gw.sandbox_mode, "is_active": gw.is_active, "endpoint_url": gw.endpoint_url}
+        if updates.get("endpoint_url") is not None:
+            _validate_gateway_endpoint_url(str(updates["endpoint_url"]))
         for field in ("display_name_en", "display_name_ar", "merchant_id", "endpoint_url", "sandbox_mode", "is_active", "bank_account_id"):
             if field in updates and updates[field] is not None:
                 setattr(gw, field, updates[field])
@@ -630,8 +655,32 @@ class PaymentGatewayService:
         acct = await session.scalar(select(BankAccount).where(BankAccount.id == bank_account_id))
         if acct is None or not acct.is_active:
             raise InvalidSettlementStateError("Active bank/wallet account not found.")
-        if tenant_id is not None and acct.tenant_id is not None and acct.tenant_id != tenant_id:
+        if actor_role != "SUPER_ADMIN":
+            if acct.tenant_id is None or (tenant_id is not None and acct.tenant_id != tenant_id):
+                raise PermissionError("Forbidden: Cross-tenant or global bank account payout dispatch blocked.")
+        elif tenant_id is not None and acct.tenant_id is not None and acct.tenant_id != tenant_id:
             raise PermissionError("Forbidden: Cross-tenant payout dispatch blocked.")
+        daily_limit = getattr(acct, "daily_limit_cents", None)
+        if daily_limit is not None and int(daily_limit) > 0:
+            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+            from sqlalchemy import func as _func
+
+            used_today = int(
+                (
+                    await session.scalar(
+                        select(_func.coalesce(_func.sum(PaymentGatewayTransaction.amount_cents), 0)).where(
+                            PaymentGatewayTransaction.bank_account_id == acct.id,
+                            PaymentGatewayTransaction.created_at >= day_start,
+                            PaymentGatewayTransaction.status.in_(["QUEUED", "EXECUTED", "SETTLED"]),
+                        )
+                    )
+                )
+                or 0
+            )
+            if used_today + amount_cents > int(daily_limit):
+                raise AccountingError(
+                    f"Payout exceeds daily account limit ({used_today + amount_cents}¢ > {int(daily_limit)}¢)."
+                )
         if acct.is_escrow_trust and src_type not in {"ESCROW_SETTLEMENT", "FUEL_ADVANCE", "QUICKPAY"}:
             raise AccountingError(
                 "1010 Escrow Trust Cash accounts may only dispatch ESCROW_SETTLEMENT, FUEL_ADVANCE, or QUICKPAY payouts."
@@ -642,7 +691,10 @@ class PaymentGatewayService:
             gw = await session.scalar(select(PaymentGateway).where(PaymentGateway.id == gateway_id))
             if gw is None or not gw.is_active:
                 raise InvalidSettlementStateError("Active payment gateway not found.")
-            if tenant_id is not None and gw.tenant_id is not None and gw.tenant_id != tenant_id:
+            if actor_role != "SUPER_ADMIN":
+                if gw.tenant_id is None or (tenant_id is not None and gw.tenant_id != tenant_id):
+                    raise PermissionError("Forbidden: Cross-tenant or global gateway dispatch blocked.")
+            elif tenant_id is not None and gw.tenant_id is not None and gw.tenant_id != tenant_id:
                 raise PermissionError("Forbidden: Cross-tenant gateway dispatch blocked.")
 
         fee_cents = (amount_cents * int(acct.transfer_fee_bps or 0)) // 10_000

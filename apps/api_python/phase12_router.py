@@ -308,7 +308,7 @@ def _enforce_modality_and_equipment_scope(
     canonical_tenant_type: str,
     *,
     equipment_units: list[EquipmentUnitInput] | None = None,
-    pricing_lines: list[PricingRateLineInput] | None = None,
+    pricing_lines: list[Any] | None = None,
     require_tender_publisher: bool = False,
 ) -> None:
     """Enforce universal pairwise (VS) modality, equipment-group, exemption, and publisher guards."""
@@ -599,9 +599,19 @@ async def import_freight_manifest_b64(
 ) -> dict[str, Any]:
     """Import base64-encoded `.xlsx` Freight Manifest into validated JSON `cargo_lines`."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    max_b64_len = ((15 * 1024 * 1024) * 4) // 3 + 4
+    if len(body.content_base64 or "") > max_b64_len:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Base64 payload exceeds 15 MB decoded limit.",
+        )
     try:
         raw = base64.b64decode(body.content_base64, validate=True)
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="File exceeds 15 MB limit.")
         parsed = parse_freight_manifest_xlsx(raw)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return {
@@ -644,9 +654,19 @@ async def import_rate_card_b64(
 ) -> dict[str, Any]:
     """Import base64-encoded `.xlsx` Rate Card into validated JSON `pricing_lines`."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    max_b64_len = ((15 * 1024 * 1024) * 4) // 3 + 4
+    if len(body.content_base64 or "") > max_b64_len:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Base64 payload exceeds 15 MB decoded limit.",
+        )
     try:
         raw = base64.b64decode(body.content_base64, validate=True)
+        if len(raw) > 15 * 1024 * 1024:
+            raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="File exceeds 15 MB limit.")
         parsed = parse_rate_card_xlsx(raw)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return {
@@ -749,9 +769,16 @@ async def save_tender_manifest_and_rates(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tender not found.")
     if tender.tenant_id:
         try:
-            enforce_tenant_scope(actor, uuid.UUID(tender.tenant_id))
-        except ValueError:
-            pass
+            tender_tid = uuid.UUID(str(tender.tenant_id))
+        except ValueError as exc:
+            if not actor.is_super_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Invalid tender tenant identifier.",
+                ) from exc
+            tender_tid = None
+        if tender_tid is not None:
+            enforce_tenant_scope(actor, tender_tid)
     actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
     _enforce_tender_category_scope(
         actor_canonical_type,
@@ -873,9 +900,16 @@ async def publish_phase12_tender_document(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tender not found.")
     if tender.tenant_id:
         try:
-            enforce_tenant_scope(actor, uuid.UUID(tender.tenant_id))
-        except ValueError:
-            pass
+            tender_tid = uuid.UUID(str(tender.tenant_id))
+        except ValueError as exc:
+            if not actor.is_super_admin:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Invalid tender tenant identifier.",
+                ) from exc
+            tender_tid = None
+        if tender_tid is not None:
+            enforce_tenant_scope(actor, tender_tid)
     actor_canonical_type = await _resolve_actor_canonical_tenant_type(actor, session)
     _enforce_tender_category_scope(
         actor_canonical_type,

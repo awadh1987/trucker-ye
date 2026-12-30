@@ -1,13 +1,24 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
+import { NextRequest } from 'next/server';
 import {
   evaluateCrossTenantSessionGuard,
   isPreAuthWave13PasskeyPath,
   isWave13FastApiProxyPath,
+  proxyWave13ToFastApi,
   requiresBffAuthEnforcement,
   resolveWave13UpstreamPath,
   sanitizeHostOnlySetCookie,
+  verifyBearerTokenSync,
 } from '../waveBffProxy';
+
+function makeHs256Jwt(payload: Record<string, unknown>, secret: string): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`${header}.${body}`).digest('base64url');
+  return `${header}.${body}.${sig}`;
+}
 
 test('Wave 1-3 BFF proxy matches all 6 FastAPI route families and maps exact upstream prefixes', () => {
   const cases: Array<{ path: string[]; expected: string }> = [
@@ -211,4 +222,79 @@ test('evaluateCrossTenantSessionGuard enforces 403 cross-tenant isolation and al
     }),
     null
   );
+});
+
+test('SEC-005: verifyBearerTokenSync and proxyWave13ToFastApi block fake Bearer tokens and enforce cross-tenant 403 for JWT callers', async () => {
+  const prevSecret = process.env.JWT_SECRET_KEY;
+  const secret = 'test-sec005-wave-bff-jwt-secret-32chars!';
+  process.env.JWT_SECRET_KEY = secret;
+
+  try {
+    assert.equal(verifyBearerTokenSync('Bearer fake'), null);
+    assert.equal(verifyBearerTokenSync('Bearer '), null);
+    assert.equal(verifyBearerTokenSync('Basic dXNlcjpwYXNz'), null);
+
+    const expiredJwt = makeHs256Jwt(
+      {
+        sub: '00000000-0000-0000-0000-000000000001',
+        role: 'CARRIER_ADMIN',
+        tenant_slug: 'unicef',
+        exp: Math.floor(Date.now() / 1000) - 60,
+      },
+      secret
+    );
+    assert.equal(verifyBearerTokenSync(`Bearer ${expiredJwt}`), null);
+
+    const unicefJwt = makeHs256Jwt(
+      {
+        sub: '00000000-0000-0000-0000-000000000001',
+        role: 'CARRIER_ADMIN',
+        tenant_slug: 'unicef',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      },
+      secret
+    );
+    const verified = verifyBearerTokenSync(`Bearer ${unicefJwt}`);
+    assert.deepEqual(verified, { role: 'CARRIER_ADMIN', tslug: 'unicef' });
+
+    // Fake Bearer on shipment weighbridge-ticket MUST return 401
+    const fakeReq = new NextRequest(
+      'https://ycg.trucker-ye.online/api/v2/shipments/shp-1/weighbridge-ticket',
+      {
+        method: 'POST',
+        headers: { authorization: 'Bearer fake', 'content-type': 'application/json' },
+        body: JSON.stringify({ vehicle_plate: 'YE-123' }),
+      }
+    );
+    const fakeRes = await proxyWave13ToFastApi(
+      fakeReq,
+      ['shipments', 'shp-1', 'weighbridge-ticket'],
+      { requestHostSlug: 'ycg' }
+    );
+    assert.equal(fakeRes.status, 401);
+
+    // Valid JWT for tenant 'unicef' targeting host 'ycg' MUST return 403 CROSS_TENANT_SESSION_MISMATCH
+    const crossReq = new NextRequest(
+      'https://ycg.trucker-ye.online/api/v2/shipments/shp-1/weighbridge-ticket',
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${unicefJwt}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ vehicle_plate: 'YE-123' }),
+      }
+    );
+    const crossRes = await proxyWave13ToFastApi(
+      crossReq,
+      ['shipments', 'shp-1', 'weighbridge-ticket'],
+      { requestHostSlug: 'ycg' }
+    );
+    assert.equal(crossRes.status, 403);
+    const crossBody = (await crossRes.json()) as { code?: string };
+    assert.equal(crossBody.code, 'CROSS_TENANT_SESSION_MISMATCH');
+  } finally {
+    if (prevSecret === undefined) {
+      delete process.env.JWT_SECRET_KEY;
+    } else {
+      process.env.JWT_SECRET_KEY = prevSecret;
+    }
+  }
 });

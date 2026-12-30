@@ -1,6 +1,6 @@
 {
   "name": "@trucker/mobile-driver-wms",
-  "version": "4.0.0",
+  "version": "4.0.1",
   "private": true,
   "main": "node_modules/expo/AppEntry.js",
   "scripts": {
@@ -24,5 +24,11 @@
   "devDependencies": {
     "@types/react": "~18.3.12",
     "typescript": "~5.6.3"
+  },
+  "overrides": {
+    "tar": ">=8.1.6",
+    "postcss": ">=8.5.23",
+    "node-forge": ">=1.4.7",
+    "@xmldom/xmldom": ">=0.8.15"
   }
 }

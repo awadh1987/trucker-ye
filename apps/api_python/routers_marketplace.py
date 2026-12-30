@@ -177,7 +177,7 @@ class PublishShipmentRequest(BaseModel):
 class DirectTruckRentalRequest(BaseModel):
     """Pillar 2 instant direct truck charter booking request."""
 
-    shipper_tenant_id: uuid.UUID
+    shipper_tenant_id: uuid.UUID | None = None
     vehicle_id: uuid.UUID
     start_at: datetime
     rental_days: int = Field(..., ge=1, le=90)
@@ -284,14 +284,25 @@ async def update_truck_availability_status(
     vehicle_id: uuid.UUID,
     body: TruckStatusToggleRequest,
     request: Request,
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
     """Pillar 1: Instant truck availability & live GPS toggle with immutable audit trail."""
+    if actor.role in {"VIEWER", "SHIPPER_ADMIN", "TRADER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Role cannot modify truck availability.",
+        )
     truck = await session.scalar(
         select(Truck).where(Truck.id == vehicle_id).with_for_update()
     )
     if truck is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Truck not found.")
+    if not actor.is_super_admin and (actor.tenant_id is None or truck.carrier_tenant_id != actor.tenant_id):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Cannot update truck belonging to another tenant.",
+        )
 
     previous_status = truck.availability_status
     now = datetime.now(timezone.utc)
@@ -314,7 +325,7 @@ async def update_truck_availability_status(
 
     log_entry = TruckAvailabilityLog(
         truck_id=truck.id,
-        changed_by_user_id=body.changed_by_user_id,
+        changed_by_user_id=actor.user_id,
         previous_status=previous_status,
         new_status=body.availability_status,
         reason_note=body.reason_note,
@@ -453,12 +464,36 @@ async def publish_shipment(
     }
 
 
+_RENTAL_BLOCKED_ROLES = frozenset({"VIEWER", "DRIVER", "WAREHOUSE_SCANNER"})
+_RENTAL_SETTLE_ROLES = frozenset(
+    {"SUPER_ADMIN", "FINANCE_CONTROLLER", "ACCOUNTANT", "SHIPPER_ADMIN", "TENANT_ADMIN"}
+)
+
+
 @router.post("/v2/marketplace/trucks/rent", status_code=status.HTTP_201_CREATED)
 async def rent_truck_directly(
     body: DirectTruckRentalRequest,
+    actor: VerifiedAccountingActor = Depends(get_verified_accounting_actor),
     session: AsyncSession = Depends(get_async_session),
 ) -> dict[str, Any]:
-    """Pillar 2: Instantly charter an available public truck with integer USD-cent fee split."""
+    """Pillar 2: Instantly charter an available public truck with server-enforced auth and fee split."""
+    if actor.role in _RENTAL_BLOCKED_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{actor.role}' is not authorized to charter trucks.",
+        )
+    resolved_shipper_tid = enforce_tenant_scope(actor, body.shipper_tenant_id)
+    if resolved_shipper_tid is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Explicit shipper_tenant_id is required for direct truck rentals.",
+        )
+    if body.settle_immediately and actor.role not in _RENTAL_SETTLE_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{actor.role}' is not authorized to post immediate rental GL settlements.",
+        )
+
     truck = await session.scalar(
         select(Truck).where(Truck.id == body.vehicle_id).with_for_update()
     )
@@ -483,14 +518,18 @@ async def rent_truck_directly(
             detail="Truck must have a positive daily_rental_rate_cents configured.",
         )
 
+    # Server-side commission enforcement: only SUPER_ADMIN may override DEFAULT_COMMISSION_BPS
+    commission_bps = (
+        body.platform_commission_bps if actor.is_super_admin else DEFAULT_COMMISSION_BPS
+    )
     base_rental_cents = truck.daily_rental_rate_cents * body.rental_days
-    platform_fee_cents = (base_rental_cents * body.platform_commission_bps) // 10_000
+    platform_fee_cents = (base_rental_cents * commission_bps) // 10_000
     total_rental_cents = base_rental_cents + platform_fee_cents
     end_at = body.start_at + timedelta(days=body.rental_days)
 
     booking = TruckRentalBooking(
         booking_code=_generate_ref("RNT"),
-        shipper_tenant_id=body.shipper_tenant_id,
+        shipper_tenant_id=resolved_shipper_tid,
         carrier_tenant_id=truck.carrier_tenant_id,
         truck_id=truck.id,
         start_at=body.start_at,
@@ -509,7 +548,7 @@ async def rent_truck_directly(
     session.add(
         TruckAvailabilityLog(
             truck_id=truck.id,
-            changed_by_user_id=body.actor_user_id,
+            changed_by_user_id=actor.user_id,
             previous_status=prev_status,
             new_status=TruckAvailabilityStatus.EN_ROUTE_LOADED,
             reason_note=f"Direct truck rental booked ({booking.booking_code})",
@@ -524,7 +563,7 @@ async def rent_truck_directly(
                 session,
                 rental_id=booking.id,
                 payment_currency=body.display_currency,
-                actor_user_id=body.actor_user_id,
+                actor_user_id=actor.user_id,
             )
             journal_entry_number = journal.entry_number
         except AccountingError as exc:

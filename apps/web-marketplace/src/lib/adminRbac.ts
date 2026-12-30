@@ -19,9 +19,14 @@ export function extractSessionToken(req: NextRequest): string | null {
 }
 
 export function extractClientIp(req: NextRequest): string {
+  const realIp = (req.headers.get('x-real-ip') || '').trim();
+  if (realIp) return realIp;
   const fwd = req.headers.get('x-forwarded-for');
-  if (fwd) return fwd.split(',')[0].trim();
-  return req.headers.get('x-real-ip') || '127.0.0.1';
+  if (fwd) {
+    const parts = fwd.split(',').map((s) => s.trim()).filter(Boolean);
+    if (parts.length > 0) return parts[parts.length - 1];
+  }
+  return '127.0.0.1';
 }
 
 export function getRequestUser(req: NextRequest): StoredUser | null {

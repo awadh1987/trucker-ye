@@ -10,7 +10,7 @@ import uuid
 from datetime import date
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -827,11 +827,22 @@ class ZatcaVerifyQrRequest(BaseModel):
 @router.post("/tax/zatca/generate")
 async def generate_zatca_phase2_invoice(
     body: ZatcaGenerateInvoiceRequest,
-    actor: VerifiedAccountingActor = Depends(require_accounting_reader),
+    actor: VerifiedAccountingActor = Depends(require_accounting_poster),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
     """Generate signed ZATCA Phase 2 UBL 2.1 XML, SHA-256 hash-chain link, and 9-tag TLV QR."""
     scoped_tid = enforce_tenant_scope(actor, body.tenant_id)
+    effective_tenant_type = body.tenant_type
+    if not actor.is_super_admin and scoped_tid is not None:
+        from apps.api_python.models import Tenant
+
+        t_row = await session.scalar(select(Tenant).where(Tenant.id == scoped_tid))
+        if t_row is not None and t_row.tenant_type is not None:
+            effective_tenant_type = (
+                t_row.tenant_type.value
+                if hasattr(t_row.tenant_type, "value")
+                else str(t_row.tenant_type)
+            )
     try:
         return TaxEngineService.generate_zatca_phase2_invoice(
             tenant_id=scoped_tid,
@@ -846,7 +857,7 @@ async def generate_zatca_phase2_invoice(
             currency_code=body.currency_code,
             is_b2b=body.is_b2b,
             document_type_code=body.document_type_code,
-            tenant_type=body.tenant_type,
+            tenant_type=effective_tenant_type,
             line_description=body.line_description,
             billing_reference_id=body.billing_reference_id,
             instruction_note=body.instruction_note,
@@ -856,6 +867,73 @@ async def generate_zatca_phase2_invoice(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
         ) from exc
+
+
+@router.post("/treasury/gateways/{gateway_id}/webhook")
+async def receive_payment_gateway_webhook(
+    gateway_id: uuid.UUID,
+    request: Request,
+    session: AsyncSession = Depends(get_tenant_async_session),
+) -> dict[str, Any]:
+    """Inbound signed payment gateway webhook with fail-closed HMAC-SHA256 & replay check."""
+    import json as _json
+    import time as _time
+
+    from apps.api_python.models import PaymentGateway, PaymentGatewayTransaction
+    from apps.api_python.payment_gateway_service import verify_gateway_hmac_signature
+
+    gw = await session.scalar(select(PaymentGateway).where(PaymentGateway.id == gateway_id))
+    if gw is None or not gw.is_active:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Active gateway not found.")
+
+    raw_body_bytes = await request.body()
+    raw_body = raw_body_bytes.decode("utf-8", errors="replace")
+    sig_header = (
+        request.headers.get("x-gateway-signature")
+        or request.headers.get("x-webhook-signature")
+        or ""
+    )
+    if not verify_gateway_hmac_signature(raw_body, sig_header, gw.webhook_secret_enc):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid payment gateway webhook HMAC signature.",
+        )
+
+    ts_header = request.headers.get("x-webhook-timestamp")
+    if ts_header:
+        try:
+            if abs(_time.time() - float(ts_header)) > 300:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Webhook timestamp outside 5-minute replay window.",
+                )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid x-webhook-timestamp header.",
+            ) from exc
+
+    try:
+        payload = _json.loads(raw_body) if raw_body.strip() else {}
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid JSON payload.") from exc
+
+    ext_ref = str(payload.get("external_reference_id") or payload.get("reference") or "").strip()
+    new_status = str(payload.get("status") or "").strip().upper()
+    if ext_ref and new_status in {"SETTLED", "EXECUTED", "FAILED"}:
+        tx = await session.scalar(
+            select(PaymentGatewayTransaction)
+            .where(
+                PaymentGatewayTransaction.gateway_id == gw.id,
+                PaymentGatewayTransaction.external_reference_id == ext_ref,
+            )
+            .with_for_update()
+        )
+        if tx is not None and tx.status not in {"SETTLED", "FAILED"}:
+            tx.status = new_status
+            await session.commit()
+            return {"ok": True, "updated": True, "dispatch_number": tx.dispatch_number, "status": tx.status}
+    return {"ok": True, "updated": False}
 
 
 @router.post("/tax/zatca/verify-qr")
@@ -948,6 +1026,7 @@ async def post_balanced_voucher_endpoint(
             actor_user_id=actor.user_id,
             reference_code=body.reference_code,
             idempotency_key=body.idempotency_key,
+            allow_control_account_posting=False,
         )
         await session.commit()
         return {
@@ -976,6 +1055,11 @@ async def post_balanced_voucher_endpoint(
                 for ln in dto.lines
             ],
         }
+    except PermissionError as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+        ) from exc
     except (UnbalancedJournalError, AccountingError) as exc:
         await session.rollback()
         raise HTTPException(

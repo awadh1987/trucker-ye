@@ -265,7 +265,16 @@ def _verify_eld_webhook_hmac(provider: str, raw_body: bytes, request: Request) -
                 detail="ELD webhook timestamp outside permitted replay window.",
             )
 
+    is_prod_eld = any(
+        (os.getenv(v) or "").strip().lower() in {"prod", "production"}
+        for v in ("TRUCKER_ENV", "APP_ENV", "ENV", "NODE_ENV")
+    )
     if secret:
+        if is_prod_eld and not ts_header:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Missing ELD webhook timestamp header.",
+            )
         if not sig_header:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -297,10 +306,10 @@ def _verify_eld_webhook_hmac(provider: str, raw_body: bytes, request: Request) -
         "true",
         "yes",
     }
-    if require_sig:
+    if require_sig or is_prod_eld:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ELD webhook signature secret not configured while signature enforcement is enabled.",
+            detail="ELD webhook signature secret is required in production (fail closed).",
         )
 
     if sig_header and not HEX64_SIG_RE.match(sig_header):

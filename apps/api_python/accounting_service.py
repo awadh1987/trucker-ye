@@ -693,6 +693,21 @@ class AccountingService:
             select(JournalEntry).where(JournalEntry.idempotency_key == idempotency_key)
         )
         if existing is not None:
+            if tenant_id is not None:
+                line_tids = set(
+                    (
+                        await session.scalars(
+                            select(JournalLine.tenant_id).where(
+                                JournalLine.journal_entry_id == existing.id,
+                                JournalLine.tenant_id.is_not(None),
+                            )
+                        )
+                    ).all()
+                )
+                if line_tids and tenant_id not in line_tids:
+                    raise PermissionError(
+                        "Idempotency key belongs to a different tenant (cross-tenant replay blocked)."
+                    )
             return await cls._serialize_journal_entry(session, existing)
 
         if len(lines) < 2:
@@ -872,6 +887,11 @@ class AccountingService:
             )
 
         idem_key = idempotency_key or f"escrow:fuel-advance:{escrow.id}:{cumulative_advance}"
+        existing_je = await session.scalar(
+            select(JournalEntry).where(JournalEntry.idempotency_key == idem_key)
+        )
+        if existing_je is not None:
+            return await cls._serialize_journal_entry(session, existing_je)
         journal = await cls.post_journal_entry(
             session,
             idempotency_key=idem_key,
@@ -1107,6 +1127,8 @@ class AccountingService:
             raise InvalidSettlementStateError(f"Truck rental booking {rental_id} not found.")
         if rental.status == RentalStatus.CANCELLED:
             raise InvalidSettlementStateError("Cannot settle a cancelled truck rental booking.")
+        if rental.status == RentalStatus.COMPLETED and not idempotency_key:
+            raise InvalidSettlementStateError("Truck rental booking is already settled/completed.")
 
         carrier_share_cents = rental.total_rental_cents - rental.platform_fee_cents
         if carrier_share_cents <= 0:
@@ -1232,8 +1254,9 @@ class AccountingService:
         actor_user_id: uuid.UUID | None = None,
         reference_code: str | None = None,
         idempotency_key: str | None = None,
+        allow_control_account_posting: bool = False,
     ) -> JournalEntryDTO:
-        """Post a balanced voucher with gapless sequence numbering and 1010/1000 segregation."""
+        """Post a balanced voucher with gapless sequence numbering, 1010/1000 segregation, and tenant/control-account guards."""
         scope = (journal_scope or "GENERAL").strip().upper()
         if scope not in {"ESCROW_1010", "OPERATING_1000", "GENERAL"}:
             raise AccountingError(
@@ -1260,10 +1283,15 @@ class AccountingService:
             )
 
         effective_date = entry_date or datetime.now(timezone.utc).date()
-        scoped_lines = [
-            ln.model_copy(update={"tenant_id": ln.tenant_id or tenant_id})
-            for ln in lines
-        ]
+        scoped_lines: list[JournalLineInput] = []
+        for ln in lines:
+            if tenant_id is not None and ln.tenant_id is not None and ln.tenant_id != tenant_id:
+                raise PermissionError(
+                    f"Cross-tenant ledger line rejected: line tenant_id {ln.tenant_id} != scoped tenant_id {tenant_id}."
+                )
+            scoped_lines.append(
+                ln.model_copy(update={"tenant_id": tenant_id if tenant_id is not None else ln.tenant_id})
+            )
         idem_key = idempotency_key or f"voucher:{scope}:{tenant_id or 'global'}:{uuid.uuid4()}"
         existing = await session.scalar(
             select(JournalEntry).where(JournalEntry.idempotency_key == idem_key)
@@ -1292,6 +1320,6 @@ class AccountingService:
             created_by_user_id=actor_user_id,
             entry_date=effective_date,
             tenant_id=tenant_id,
-            allow_control_account_posting=True,
+            allow_control_account_posting=allow_control_account_posting,
             explicit_entry_number=voucher_number,
         )

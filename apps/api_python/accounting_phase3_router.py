@@ -39,6 +39,7 @@ from apps.api_python.accounting_service import (
 from apps.api_python.financial_statements_service import FinancialStatementsService
 from apps.api_python.journal_approval_service import (
     JournalApprovalService,
+    JournalTenantScopeError,
     JournalWorkflowStateError,
     SeparationOfDutiesError,
 )
@@ -167,6 +168,8 @@ async def soft_close_period(
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (PeriodClosedError, PeriodCloseBlockedError) as exc:
@@ -193,6 +196,8 @@ async def lock_period_phase3(
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (PeriodClosedError, PeriodCloseBlockedError) as exc:
@@ -234,6 +239,8 @@ async def execute_year_end_close(
         )
         await session.commit()
         return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (PeriodClosedError, PeriodCloseBlockedError) as exc:
@@ -532,6 +539,8 @@ async def submit_journal_for_approval(
         )
         await session.commit()
         return res
+    except JournalTenantScopeError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (JournalWorkflowStateError, PeriodClosedError) as exc:
@@ -557,6 +566,8 @@ async def approve_and_post_journal(
         )
         await session.commit()
         return res
+    except JournalTenantScopeError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except SeparationOfDutiesError as exc:
@@ -586,6 +597,8 @@ async def reject_journal(
         )
         await session.commit()
         return res
+    except JournalTenantScopeError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except InvalidSettlementStateError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except (JournalWorkflowStateError, ValueError) as exc:

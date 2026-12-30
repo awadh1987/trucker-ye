@@ -189,16 +189,17 @@ function getInternalApiBase(): string {
 }
 
 function getInternalBridgeKey(): string {
-  const raw =
-    process.env.TRUCKER_INTERNAL_API_KEY?.trim() ||
-    process.env.JWT_SECRET_KEY?.trim();
+  const raw = process.env.TRUCKER_INTERNAL_API_KEY?.trim();
   if (!raw) {
     if (process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production') {
       throw new Error(
-        'Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY or JWT_SECRET_KEY is required in production.'
+        'Internal PG bridge misconfigured: TRUCKER_INTERNAL_API_KEY is required in production.'
       );
     }
-    const devFallback = process.env.DATABASE_URL?.trim() || 'trucker-os-local-internal-v1';
+    const devFallback =
+      process.env.JWT_SECRET_KEY?.trim() ||
+      process.env.DATABASE_URL?.trim() ||
+      'trucker-os-local-internal-v1';
     return crypto
       .createHash('sha256')
       .update(`trucker-os:internal-pg-bridge:v1:${devFallback}`, 'utf8')
@@ -282,6 +283,39 @@ export async function pgVerifyUserPassword(
     };
   } catch {
     return null;
+  }
+}
+
+export async function pgUpdateUserPasswordHash(payload: {
+  id?: string;
+  email?: string;
+  passwordHash: string;
+  tenantSlug?: string;
+}): Promise<{ ok: boolean; status: number; detail?: string }> {
+  try {
+    const res = await fetch(`${getInternalApiBase()}/api/v2/internal/pg/auth/reset-password`, {
+      method: 'POST',
+      headers: internalHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        user_id: payload.id || null,
+        email: payload.email || null,
+        password_hash: payload.passwordHash,
+        tenant_slug: payload.tenantSlug || null,
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    const json = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: res.status,
+        detail: String(json.detail || 'PostgreSQL password reset failed.'),
+      };
+    }
+    invalidatePgSnapshotCache();
+    return { ok: true, status: res.status };
+  } catch {
+    return { ok: false, status: 503, detail: 'PostgreSQL platform API unreachable.' };
   }
 }
 

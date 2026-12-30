@@ -147,12 +147,22 @@ const API_BASE_URL =
 const WEB_BASE_URL = 'https://trucker-ye.online';
 const SUPPORT_PHONE = '+967736735733';
 
+interface MobileAuthSession {
+  accessToken: string;
+  userId: string;
+  tenantId: string | null;
+  tenantSlug: string | null;
+  role: string;
+  fullName: string;
+  email: string;
+  signedInAt: string;
+}
+
 const DEFAULT_VEHICLE_LABEL = 'TRK-YE-1042';
 const DEFAULT_SHIPMENT_LABEL = 'SHP-2026-8841';
 const DEFAULT_VEHICLE_ID = '11111111-1111-4111-8111-111111111042';
 const DEFAULT_SHIPMENT_ID = '22222222-2222-4222-8222-222222228841';
 const DEFAULT_ZONE_ID = '33333333-3333-4333-8333-333333330001';
-const DEFAULT_OPERATOR_USER_ID = '44444444-4444-4444-8444-444444440001';
 
 const FALLBACK_MARKET: MarketSummary = {
   trucksCount: 14,
@@ -284,6 +294,11 @@ export default function App() {
   const [dbReady, setDbReady] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [bannerMsg, setBannerMsg] = useState<string>('');
+  const [authSession, setAuthSession] = useState<MobileAuthSession | null>(null);
+  const [loginIdentifier, setLoginIdentifier] = useState<string>('');
+  const [loginPassword, setLoginPassword] = useState<string>('');
+  const [authLoading, setAuthLoading] = useState<boolean>(false);
+  const [authError, setAuthError] = useState<string>('');
 
   // Marketplace & Shipper live views
   const [market, setMarket] = useState<MarketSummary>(FALLBACK_MARKET);
@@ -435,19 +450,32 @@ export default function App() {
     }
   };
 
+  const [pendingTotal, setPendingTotal] = useState<number>(0);
+
   const refreshQueues = useCallback(async () => {
     const db = dbRef.current;
     if (!db) return;
-    const [gpsRows, epodRows, asnRows, statusRows] = await Promise.all([
+    const [gpsRows, epodRows, asnRows, statusRows, gpsCnt, epodCnt, asnCnt, statusCnt] = await Promise.all([
       db.getAllAsync<GpsQueueRow>('SELECT * FROM gps_ping_queue ORDER BY id DESC LIMIT 25'),
       db.getAllAsync<EpodQueueRow>('SELECT * FROM epod_queue ORDER BY id DESC LIMIT 25'),
       db.getAllAsync<AsnScanQueueRow>('SELECT * FROM asn_scan_queue ORDER BY id DESC LIMIT 25'),
       db.getAllAsync<TruckStatusQueueRow>('SELECT * FROM truck_status_queue ORDER BY id DESC LIMIT 25'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM gps_ping_queue WHERE synced = 0'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM epod_queue WHERE synced = 0'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM asn_scan_queue WHERE synced = 0'),
+      db.getFirstAsync<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM truck_status_queue WHERE synced = 0'),
     ]);
     setGpsQueue(gpsRows);
     setEpodQueue(epodRows);
     setAsnQueue(asnRows);
     setStatusQueue(statusRows);
+    // FE-002: True unsynced total instead of LIMIT 25 truncation
+    setPendingTotal(
+      Number(gpsCnt?.cnt ?? 0) +
+        Number(epodCnt?.cnt ?? 0) +
+        Number(asnCnt?.cnt ?? 0) +
+        Number(statusCnt?.cnt ?? 0)
+    );
   }, []);
 
   // Initialize SQLite offline tables
@@ -511,6 +539,17 @@ export default function App() {
             recorded_at TEXT NOT NULL,
             synced INTEGER NOT NULL DEFAULT 0
           );
+          CREATE TABLE IF NOT EXISTS mobile_auth_session (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            access_token TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            tenant_id TEXT,
+            tenant_slug TEXT,
+            role TEXT NOT NULL,
+            full_name TEXT NOT NULL,
+            email TEXT NOT NULL,
+            signed_in_at TEXT NOT NULL
+          );
         `);
         for (const alterSql of [
           'ALTER TABLE asn_scan_queue ADD COLUMN zone_id TEXT',
@@ -528,6 +567,28 @@ export default function App() {
         if (!active) return;
         dbRef.current = db;
         setDbReady(true);
+        const savedSession = await db.getFirstAsync<{
+          access_token: string;
+          user_id: string;
+          tenant_id: string | null;
+          tenant_slug: string | null;
+          role: string;
+          full_name: string;
+          email: string;
+          signed_in_at: string;
+        }>('SELECT * FROM mobile_auth_session WHERE id = 1');
+        if (savedSession && savedSession.access_token && active) {
+          setAuthSession({
+            accessToken: savedSession.access_token,
+            userId: savedSession.user_id,
+            tenantId: savedSession.tenant_id,
+            tenantSlug: savedSession.tenant_slug,
+            role: savedSession.role,
+            fullName: savedSession.full_name,
+            email: savedSession.email,
+            signedInAt: savedSession.signed_in_at,
+          });
+        }
         await refreshQueues();
       } catch (err) {
         setBannerMsg(
@@ -541,37 +602,52 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [refreshQueues, t]);
+    // FE-002: Do not re-init SQLite tables on language toggle
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshQueues]);
 
-  // Queue a GPS ping into SQLite
+  // Queue a real GPS ping into SQLite (FE-002: never fabricate random coordinates)
   const recordGpsPing = useCallback(async () => {
     const db = dbRef.current;
     if (!db) return;
 
-    let lat = lastCoord.lat + (Math.random() - 0.5) * 0.0025;
-    let lng = lastCoord.lng + (Math.random() - 0.5) * 0.0025;
-    let speedMph = status === 'EN_ROUTE_LOADED' ? 48.0 : 0.0;
-    let headingDeg = 18.0;
+    let lat: number;
+    let lng: number;
+    let speedMph = 0.0;
+    let headingDeg = 0.0;
 
     try {
       const { status: locStatus } = await Location.requestForegroundPermissionsAsync();
-      if (locStatus === 'granted') {
-        const pos = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.Balanced,
-        });
-        lat = Number(pos.coords.latitude.toFixed(6));
-        lng = Number(pos.coords.longitude.toFixed(6));
-        speedMph =
-          pos.coords.speed && pos.coords.speed > 0
-            ? Number((pos.coords.speed * 2.23694).toFixed(1))
-            : speedMph;
-        headingDeg =
-          pos.coords.heading && pos.coords.heading >= 0
-            ? Math.round(pos.coords.heading)
-            : headingDeg;
+      if (locStatus !== 'granted') {
+        setBannerMsg(
+          t(
+            'Location permission denied. Enable GPS to record telemetry.',
+            'تم رفض إذن الموقع. فعّل GPS لتسجيل الإحداثيات.'
+          )
+        );
+        return;
       }
+      const pos = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      lat = Number(pos.coords.latitude.toFixed(6));
+      lng = Number(pos.coords.longitude.toFixed(6));
+      speedMph =
+        pos.coords.speed && pos.coords.speed > 0
+          ? Number((pos.coords.speed * 2.23694).toFixed(1))
+          : 0.0;
+      headingDeg =
+        pos.coords.heading && pos.coords.heading >= 0
+          ? Math.round(pos.coords.heading)
+          : 0.0;
     } catch {
-      // Simulator / indoor fallback keeps deterministic highway delta
+      setBannerMsg(
+        t(
+          'Unable to acquire live GPS fix. Please retry outdoors.',
+          'تعذّر الحصول على إشارة GPS حقيقية. يرجى المحاولة مرة أخرى.'
+        )
+      );
+      return;
     }
 
     const tempVal = Number.parseFloat(reeferTempC);
@@ -633,7 +709,83 @@ export default function App() {
     [lastCoord.lat, lastCoord.lng, refreshQueues, vehicleId]
   );
 
+  const clearAuthSession = useCallback(async () => {
+    setAuthSession(null);
+    const db = dbRef.current;
+    if (db) {
+      await db.runAsync('DELETE FROM mobile_auth_session WHERE id = 1');
+    }
+  }, []);
+
+  const handleMobileSignIn = async () => {
+    const identifier = loginIdentifier.trim();
+    const password = loginPassword;
+    if (!identifier || !password) {
+      setAuthError(t('Enter your email/phone and password.', 'أدخل البريد/الهاتف وكلمة المرور.'));
+      return;
+    }
+    setAuthLoading(true);
+    setAuthError('');
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v2/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.access_token || !data.user?.id) {
+        setAuthError(
+          String(data.detail || t('Sign in failed. Verify credentials.', 'فشل تسجيل الدخول.'))
+        );
+        return;
+      }
+      const nextSession: MobileAuthSession = {
+        accessToken: String(data.access_token),
+        userId: String(data.user.id),
+        tenantId: data.user.tenant_id ? String(data.user.tenant_id) : null,
+        tenantSlug: data.user.tenant_slug ? String(data.user.tenant_slug) : null,
+        role: String(data.user.active_role || data.user.role || 'DRIVER'),
+        fullName: String(data.user.full_name_en || data.user.full_name_ar || identifier),
+        email: String(data.user.email || identifier),
+        signedInAt: new Date().toISOString(),
+      };
+      const db = dbRef.current;
+      if (db) {
+        await db.runAsync(
+          `INSERT OR REPLACE INTO mobile_auth_session
+            (id, access_token, user_id, tenant_id, tenant_slug, role, full_name, email, signed_in_at)
+           VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            nextSession.accessToken,
+            nextSession.userId,
+            nextSession.tenantId,
+            nextSession.tenantSlug,
+            nextSession.role,
+            nextSession.fullName,
+            nextSession.email,
+            nextSession.signedInAt,
+          ]
+        );
+      }
+      setAuthSession(nextSession);
+      setLoginPassword('');
+      setBannerMsg(
+        t(`Signed in as ${nextSession.fullName}.`, `تم تسجيل الدخول باسم ${nextSession.fullName}.`)
+      );
+    } catch {
+      setAuthError(
+        t('Network unreachable during sign in.', 'تعذر الاتصال بالخادم لتسجيل الدخول.')
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
   const handleStatusChange = async (nextStatus: AvailabilityStatus) => {
+    if (!authSession?.accessToken) {
+      setBannerMsg(t('Sign in required to update truck status.', 'يجب تسجيل الدخول لتحديث حالة الشاحنة.'));
+      return;
+    }
     setStatus(nextStatus);
     const speedKmh = Number((lastCoord.speedMph * 1.60934).toFixed(2));
     const reasonNote = gpsBroadcastOn
@@ -652,17 +804,25 @@ export default function App() {
     try {
       const res = await fetch(`${API_BASE_URL}/v2/trucks/${encodeURIComponent(vehicleId)}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authSession.accessToken}`,
+        },
         body: JSON.stringify({
           availability_status: nextStatus,
           reason_note: reasonNote,
-          changed_by_user_id: DEFAULT_OPERATOR_USER_ID,
+          changed_by_user_id: authSession.userId,
           latitude: lastCoord.lat,
           longitude: lastCoord.lng,
           speed_kmh: speedKmh,
           heading_deg: 0,
         }),
       });
+      if (res.status === 401) {
+        await clearAuthSession();
+        setBannerMsg(t('Session expired — please sign in again.', 'انتهت الجلسة — أعد تسجيل الدخول.'));
+        return;
+      }
       if (res.ok) {
         setBannerMsg(
           t(`Live dispatch updated: ${nextStatus}`, `تم تحديث حالة الشاحنة مباشرة: ${nextStatus}`)
@@ -734,7 +894,13 @@ export default function App() {
         setBannerMsg(t('BOL / Seal photo captured.', 'تم التقاط صورة بوليصة الشحن والختم.'));
       }
     } catch {
-      setCapturedPhotoUri(`file://trucker-epod/bol-${Date.now()}.jpg`);
+      // FE-002: Never fabricate fake file:// photo URIs on camera error
+      setBannerMsg(
+        t(
+          'Camera capture failed. Please retry taking the photo.',
+          'فشل التقاط الصورة. يرجى إعادة المحاولة.'
+        )
+      );
     } finally {
       setCameraModalMode('NONE');
     }
@@ -743,6 +909,10 @@ export default function App() {
   const handleSaveEpod = async () => {
     const db = dbRef.current;
     if (!db) return;
+    if (!authSession?.accessToken) {
+      setBannerMsg(t('Sign in required to save ePOD.', 'يجب تسجيل الدخول لحفظ إثبات التسليم.'));
+      return;
+    }
     if (!sealNumber.trim() || !receiverName.trim() || signaturePaths.length === 0) {
       setBannerMsg(
         t(
@@ -753,7 +923,16 @@ export default function App() {
       return;
     }
     const svgPath = signaturePaths.join(' ');
-    const photoRef = capturedPhotoUri || `file://trucker-epod/seal-${sealNumber.trim()}.jpg`;
+    if (!capturedPhotoUri) {
+      setBannerMsg(
+        t(
+          'Capture a real BOL / seal photo before saving ePOD.',
+          'التقط صورة حقيقية لبوليصة الشحن أو الختم قبل حفظ إثبات التسليم.'
+        )
+      );
+      return;
+    }
+    const photoRef = capturedPhotoUri;
     await db.runAsync(
       `INSERT INTO epod_queue
         (shipment_id, doc_type, image_uri, seal_number, receiver_name, signature_svg_path, captured_at, synced)
@@ -794,6 +973,10 @@ export default function App() {
 
   const handleRecordAsnScan = async () => {
     const db = dbRef.current;
+    if (!authSession?.accessToken) {
+      setBannerMsg(t('Sign in required to record WMS scans.', 'يجب تسجيل الدخول لتسجيل مسح المستودع.'));
+      return;
+    }
     if (!db || parsedQty <= 0) {
       setBannerMsg(t('Enter a valid positive quantity.', 'أدخل كمية صحيحة أكبر من صفر.'));
       return;
@@ -808,7 +991,7 @@ export default function App() {
         warehouseId,
         DEFAULT_ZONE_ID,
         activeSku.itemId,
-        DEFAULT_OPERATOR_USER_ID,
+        authSession.userId,
         shipmentId,
         activeSku.skuCode,
         activeSku.barcode,
@@ -832,6 +1015,12 @@ export default function App() {
   const handleSyncAll = async () => {
     const db = dbRef.current;
     if (!db) return;
+    if (!authSession?.accessToken) {
+      setBannerMsg(
+        t('Sign in required before syncing offline records.', 'يجب تسجيل الدخول قبل مزامنة السجلات.')
+      );
+      return;
+    }
     if (!isOnline) {
       setBannerMsg(
         t('Offline mode active — reconnect to flush SQLite queue.', 'وضع عدم الاتصال مفعل — أعد الاتصال لرفع البيانات.')
@@ -839,9 +1028,14 @@ export default function App() {
       return;
     }
 
+    const authHeaders = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authSession.accessToken}`,
+    };
     setSyncing(true);
     let syncedCount = 0;
     let failedCount = 0;
+    let authExpired = false;
 
     try {
       const pendingGps = await db.getAllAsync<GpsQueueRow>(
@@ -851,7 +1045,7 @@ export default function App() {
         try {
           const res = await fetch(`${API_BASE_URL}/v2/telemetry/pings`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders,
             body: JSON.stringify({
               truck_id: row.vehicle_id,
               shipment_id: row.shipment_id,
@@ -864,6 +1058,11 @@ export default function App() {
               recorded_at: row.recorded_at,
             }),
           });
+          if (res.status === 401) {
+            authExpired = true;
+            failedCount += 1;
+            break;
+          }
           if (res.ok) {
             await db.runAsync('UPDATE gps_ping_queue SET synced = 1 WHERE id = ?', [row.id]);
             syncedCount += 1;
@@ -875,20 +1074,22 @@ export default function App() {
         }
       }
 
-      const pendingStatus = await db.getAllAsync<TruckStatusQueueRow>(
-        'SELECT * FROM truck_status_queue WHERE synced = 0 ORDER BY id ASC'
-      );
+      const pendingStatus = authExpired
+        ? []
+        : await db.getAllAsync<TruckStatusQueueRow>(
+            'SELECT * FROM truck_status_queue WHERE synced = 0 ORDER BY id ASC'
+          );
       for (const row of pendingStatus) {
         try {
           const res = await fetch(
             `${API_BASE_URL}/v2/trucks/${encodeURIComponent(row.truck_id)}/status`,
             {
               method: 'PATCH',
-              headers: { 'Content-Type': 'application/json' },
+              headers: authHeaders,
               body: JSON.stringify({
                 availability_status: row.availability_status,
                 reason_note: row.reason_note,
-                changed_by_user_id: DEFAULT_OPERATOR_USER_ID,
+                changed_by_user_id: authSession.userId,
                 latitude: row.latitude,
                 longitude: row.longitude,
                 speed_kmh: row.speed_kmh,
@@ -896,6 +1097,11 @@ export default function App() {
               }),
             }
           );
+          if (res.status === 401) {
+            authExpired = true;
+            failedCount += 1;
+            break;
+          }
           if (res.ok) {
             await db.runAsync('UPDATE truck_status_queue SET synced = 1 WHERE id = ?', [row.id]);
             syncedCount += 1;
@@ -907,14 +1113,16 @@ export default function App() {
         }
       }
 
-      const pendingEpod = await db.getAllAsync<EpodQueueRow>(
-        'SELECT * FROM epod_queue WHERE synced = 0 ORDER BY id ASC'
-      );
+      const pendingEpod = authExpired
+        ? []
+        : await db.getAllAsync<EpodQueueRow>(
+            'SELECT * FROM epod_queue WHERE synced = 0 ORDER BY id ASC'
+          );
       for (const row of pendingEpod) {
         try {
           const res = await fetch(`${API_BASE_URL}/v2/ai-agents/sentinel/audit-vision`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders,
             body: JSON.stringify({
               shipment_id: row.shipment_id,
               document_type: row.doc_type,
@@ -924,6 +1132,11 @@ export default function App() {
               signature_svg_path: row.signature_svg_path,
             }),
           });
+          if (res.status === 401) {
+            authExpired = true;
+            failedCount += 1;
+            break;
+          }
           if (res.ok) {
             await db.runAsync('UPDATE epod_queue SET synced = 1 WHERE id = ?', [row.id]);
             syncedCount += 1;
@@ -935,9 +1148,11 @@ export default function App() {
         }
       }
 
-      const pendingAsn = await db.getAllAsync<AsnScanQueueRow>(
-        'SELECT * FROM asn_scan_queue WHERE synced = 0 ORDER BY id ASC'
-      );
+      const pendingAsn = authExpired
+        ? []
+        : await db.getAllAsync<AsnScanQueueRow>(
+            'SELECT * FROM asn_scan_queue WHERE synced = 0 ORDER BY id ASC'
+          );
       for (const row of pendingAsn) {
         try {
           const skuSpec =
@@ -946,13 +1161,13 @@ export default function App() {
             ) || SKU_CATALOG[0];
           const res = await fetch(`${API_BASE_URL}/v2/wms/asn/receive`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: authHeaders,
             body: JSON.stringify({
               client_event_id: row.client_event_id,
               warehouse_id: row.warehouse_id,
               zone_id: row.zone_id || DEFAULT_ZONE_ID,
               item_id: row.item_id || skuSpec.itemId,
-              scanned_by_user_id: row.scanned_by_user_id || DEFAULT_OPERATOR_USER_ID,
+              scanned_by_user_id: row.scanned_by_user_id || authSession.userId,
               shipment_id: row.shipment_id || null,
               scanned_barcode: row.barcode,
               scanned_uom: row.uom,
@@ -967,6 +1182,11 @@ export default function App() {
               device_recorded_at: row.scanned_at,
             }),
           });
+          if (res.status === 401) {
+            authExpired = true;
+            failedCount += 1;
+            break;
+          }
           if (res.ok) {
             await db.runAsync('UPDATE asn_scan_queue SET synced = 1 WHERE id = ?', [row.id]);
             syncedCount += 1;
@@ -978,23 +1198,24 @@ export default function App() {
         }
       }
 
-      await refreshQueues();
-      setBannerMsg(
-        t(
-          `Sync finished: ${syncedCount} uploaded, ${failedCount} retained offline.`,
-          `اكتملت المزامنة: تم رفع ${syncedCount} سجل، وبقي ${failedCount} محلياً.`
-        )
-      );
+      if (authExpired) {
+        await clearAuthSession();
+        setBannerMsg(
+          t('Session expired — please sign in again to continue syncing.', 'انتهت الجلسة — سجل الدخول مجدداً لإكمال المزامنة.')
+        );
+      } else {
+        await refreshQueues();
+        setBannerMsg(
+          t(
+            `Sync finished: ${syncedCount} uploaded, ${failedCount} retained offline.`,
+            `اكتملت المزامنة: تم رفع ${syncedCount} سجل، وبقي ${failedCount} محلياً.`
+          )
+        );
+      }
     } finally {
       setSyncing(false);
     }
   };
-
-  const pendingTotal =
-    gpsQueue.filter((r) => r.synced === 0).length +
-    statusQueue.filter((r) => r.synced === 0).length +
-    epodQueue.filter((r) => r.synced === 0).length +
-    asnQueue.filter((r) => r.synced === 0).length;
 
   const renderEpodCard = () => (
     <View style={styles.card}>
@@ -1172,6 +1393,80 @@ export default function App() {
             <Text style={styles.langButtonText}>{locale === 'en' ? 'العربية' : 'EN'}</Text>
           </Pressable>
         </View>
+      </View>
+
+      {!authSession ? (
+        <View style={{ flex: 1, justifyContent: 'center', padding: 20, gap: 14 }}>
+          <View style={styles.card}>
+            <Text style={[styles.cardTitle, isRTL && styles.textRight]}>
+              {t('Operator Sign In Required', 'تسجيل دخول المشغل مطلوب')}
+            </Text>
+            <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+              {t(
+                'Driver telemetry, status toggles, ePOD capture, and WMS scans require a verified account.',
+                'يتطلب التتبع وتحديث الحالة وإثبات التسليم ومسح المستودع حساباً موثقاً.'
+              )}
+            </Text>
+            <View style={styles.formField}>
+              <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+                {t('Email or Phone', 'البريد الإلكتروني أو الهاتف')}
+              </Text>
+              <TextInput
+                value={loginIdentifier}
+                onChangeText={setLoginIdentifier}
+                autoCapitalize="none"
+                style={[styles.textInput, isRTL && styles.textRight]}
+                placeholder="driver@company.com"
+              />
+            </View>
+            <View style={styles.formField}>
+              <Text style={[styles.metaLabel, isRTL && styles.textRight]}>
+                {t('Password', 'كلمة المرور')}
+              </Text>
+              <TextInput
+                value={loginPassword}
+                onChangeText={setLoginPassword}
+                secureTextEntry
+                style={[styles.textInput, isRTL && styles.textRight]}
+                placeholder="••••••••"
+              />
+            </View>
+            {authError ? (
+              <Text style={{ color: '#DC2626', fontSize: 12, fontWeight: '600' }}>
+                {authError}
+              </Text>
+            ) : null}
+            <Pressable
+              onPress={() => void handleMobileSignIn()}
+              disabled={authLoading}
+              style={styles.primaryBtn}
+            >
+              <Text style={styles.primaryBtnText}>
+                {authLoading
+                  ? t('Signing in...', 'جاري تسجيل الدخول...')
+                  : t('Sign In Securely', 'تسجيل الدخول الآمن')}
+              </Text>
+            </Pressable>
+          </View>
+        </View>
+      ) : (
+      <>
+      <View
+        style={[
+          styles.ledgerRow,
+          isRTL && styles.rowReverse,
+          { paddingHorizontal: 14, paddingVertical: 6, backgroundColor: '#1E293B', borderTopWidth: 0 },
+        ]}
+      >
+        <Text style={{ color: '#E2E8F0', fontSize: 11, fontWeight: '600' }} numberOfLines={1}>
+          {authSession.fullName} · {authSession.role}
+          {authSession.tenantSlug ? ` (${authSession.tenantSlug})` : ''}
+        </Text>
+        <Pressable onPress={() => void clearAuthSession()}>
+          <Text style={{ color: '#F59E0B', fontSize: 11, fontWeight: '700' }}>
+            {t('Sign Out', 'خروج')}
+          </Text>
+        </Pressable>
       </View>
 
       {/* Primary Quick Mode Bar (Driver Cab / Warehouse WMS) */}
@@ -1720,6 +2015,8 @@ export default function App() {
           </View>
         </View>
       </Modal>
+      </>
+      )}
     </SafeAreaView>
   );
 }

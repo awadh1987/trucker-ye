@@ -11,3 +11,17 @@ node_modules/
 apps/web-marketplace/public/downloads/*
 !apps/web-marketplace/public/downloads/.gitkeep
 /apps/mobile-driver-wms/android/
+
+# Security, audit, backup & secret exclusions
+COMPREHENSIVE-SYSTEM-AUDIT/
+remediation-backups/
+*.bak
+*.dump
+*.sha256
+*.jks
+*.keystore
+*.pem
+*.key
+.env.*
+pg_platform.env
+user_session_revocations.json

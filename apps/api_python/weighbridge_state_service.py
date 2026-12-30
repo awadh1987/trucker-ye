@@ -145,8 +145,10 @@ def calculate_weighbridge_metrics(
         raise WeighbridgeError(
             f"Gross weight ({gross_kg} kg) cannot be less than Tare weight ({tare_kg} kg)."
         )
-    if max_cap_kg <= Decimal("0"):
-        raise WeighbridgeError("max_legal_gross_kg must be strictly positive.")
+    if max_cap_kg <= Decimal("0") or max_cap_kg > MAX_WEIGHBRIDGE_CAPACITY_KG:
+        raise WeighbridgeError(
+            f"max_legal_gross_kg must be between 1 and {MAX_WEIGHBRIDGE_CAPACITY_KG} kg."
+        )
     if tol_pct < Decimal("0"):
         raise WeighbridgeError("tolerance_pct cannot be negative.")
 
@@ -345,6 +347,10 @@ class WeighbridgeService:
         declared_kg = convert_weight_to_kg(declared_weight, uom) if declared_weight is not None else None
         tol_pct = _to_decimal(tolerance_pct, "tolerance_pct").quantize(_PCT_QUANT)
         max_cap_kg = _to_decimal(max_legal_gross_kg, "max_legal_gross_kg").quantize(_KG_QUANT)
+        if max_cap_kg <= Decimal("0") or max_cap_kg > MAX_WEIGHBRIDGE_CAPACITY_KG:
+            raise WeighbridgeError(
+                f"max_legal_gross_kg must be between 1 and {MAX_WEIGHBRIDGE_CAPACITY_KG} kg."
+            )
         ticket_no = f"WB-{now.strftime('%Y%m%d')}-{uuid.uuid4().hex[:6].upper()}"
 
         ticket = WeighbridgeTicket(
@@ -404,10 +410,12 @@ class WeighbridgeService:
         notes: str | None = None,
     ) -> WeighbridgeTicket:
         ticket = await session.scalar(
-            select(WeighbridgeTicket).where(
+            select(WeighbridgeTicket)
+            .where(
                 WeighbridgeTicket.id == ticket_id,
                 WeighbridgeTicket.tenant_id == tenant_id,
             )
+            .with_for_update()
         )
         if ticket is None:
             raise LookupError(f"Weighbridge ticket {ticket_id} not found for this tenant.")

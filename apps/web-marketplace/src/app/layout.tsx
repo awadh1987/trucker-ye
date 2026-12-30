@@ -80,6 +80,9 @@ const WEB_APP_JSON_LD = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const hdrs = await headers();
   const cookieStore = await cookies();
+  const langHdr = (hdrs.get('x-trucker-lang') || cookieStore.get('trucker_lang')?.value || '').trim().toLowerCase();
+  const initialLang: 'ar' | 'en' = langHdr.startsWith('en') ? 'en' : 'ar';
+  const initialDir: 'rtl' | 'ltr' = initialLang === 'en' ? 'ltr' : 'rtl';
   const rawThemeCookie = (cookieStore.get('trucker_theme')?.value || '').trim().toLowerCase();
   const initialTheme: ThemeMode =
     rawThemeCookie === 'light' || rawThemeCookie === 'desert' || rawThemeCookie === 'dark'
@@ -98,8 +101,8 @@ export default async function RootLayout({ children }: { children: React.ReactNo
 
   return (
     <html
-      lang="ar"
-      dir="rtl"
+      lang={initialLang}
+      dir={initialDir}
       data-theme={initialTheme}
       className={`${plusJakartaSans.variable} ${ibmPlexArabic.variable} ${jetbrainsMono.variable}`}
       suppressHydrationWarning
@@ -108,7 +111,9 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         {!isStandaloneTenantHost && (
           <script
             type="application/ld+json"
-            dangerouslySetInnerHTML={{ __html: JSON.stringify(WEB_APP_JSON_LD) }}
+            dangerouslySetInnerHTML={{
+              __html: JSON.stringify(WEB_APP_JSON_LD).replace(/</g, '\\u003c'),
+            }}
           />
         )}
         <SlideMotionProvider className="min-h-screen flex flex-col">

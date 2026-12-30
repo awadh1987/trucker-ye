@@ -67,6 +67,19 @@ async def resolve_tenant_endpoint(
         except Exception:
             home_config = {}
 
+    is_super_admin = False
+    auth_hdr = request.headers.get("authorization") or ""
+    if auth_hdr.lower().startswith("bearer "):
+        try:
+            from jose import jwt as _jwt
+
+            from apps.api_python.accounting_auth import JWT_ALGORITHM, get_verified_jwt_secret
+
+            claims = _jwt.decode(auth_hdr[7:].strip(), get_verified_jwt_secret(), algorithms=[JWT_ALGORITHM])
+            is_super_admin = str(claims.get("role") or "").strip().upper() == "SUPER_ADMIN"
+        except Exception:
+            is_super_admin = False
+
     return {
         "resolved_by": ctx["resolved_by"],
         "host_info": ctx["host_info"],
@@ -95,20 +108,22 @@ async def resolve_tenant_endpoint(
             {
                 "isolation_mode": cfg.isolation_mode,
                 "db_engine": cfg.db_engine,
-                "isolated_db_path": cfg.isolated_db_path,
+                "isolated_db_path": cfg.isolated_db_path if is_super_admin else None,
                 "external_dsn_configured": bool(cfg.encrypted_dsn),
-                "external_dsn_masked": cfg.external_dsn_masked,
+                "external_dsn_masked": cfg.external_dsn_masked if is_super_admin else None,
                 "last_health_status": cfg.last_health_status,
-                "last_health_checked_at": cfg.last_health_checked_at,
-                "last_health_latency_ms": cfg.last_health_latency_ms,
-                "last_health_message": cfg.last_health_message,
+                "last_health_checked_at": cfg.last_health_checked_at if is_super_admin else None,
+                "last_health_latency_ms": cfg.last_health_latency_ms if is_super_admin else None,
+                "last_health_message": cfg.last_health_message if is_super_admin else None,
                 "tls_mode": cfg.tls_mode,
-                "kms_key_ref": cfg.kms_key_ref,
+                "kms_key_ref": cfg.kms_key_ref if is_super_admin else None,
                 "failover_state": cfg.failover_state,
-                "last_failover_drill_at": cfg.last_failover_drill_at.isoformat()
-                if cfg.last_failover_drill_at
-                else None,
-                "last_failover_drill_status": cfg.last_failover_drill_status,
+                "last_failover_drill_at": (
+                    cfg.last_failover_drill_at.isoformat()
+                    if (is_super_admin and cfg.last_failover_drill_at)
+                    else None
+                ),
+                "last_failover_drill_status": cfg.last_failover_drill_status if is_super_admin else None,
                 "domain_verified_at": cfg.domain_verified_at.isoformat()
                 if cfg.domain_verified_at
                 else None,

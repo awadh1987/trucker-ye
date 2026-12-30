@@ -165,8 +165,14 @@ def _validate_single_value(
             raise ValueError(f"Field '{field_key}' must contain at most {int(r['maxLength'])} characters.")
         pattern = r.get("pattern")
         if pattern:
+            pat_str = str(pattern)
+            if len(pat_str) > 200:
+                raise ValueError(f"Field '{field_key}' regex pattern exceeds maximum length (200).")
+            # BIZ-006: Reject nested-quantifier ReDoS patterns such as (a+)+ or (.*)*
+            if re.search(r"\([^)]*[+*][^)]*\)\s*[+*?{]", pat_str):
+                raise ValueError(f"Field '{field_key}' regex pattern rejected due to ReDoS risk.")
             try:
-                if re.search(str(pattern), trimmed) is None:
+                if re.search(pat_str, trimmed) is None:
                     raise ValueError(f"Field '{field_key}' does not match required pattern.")
             except re.error as exc:
                 raise ValueError(f"Field '{field_key}' has invalid regex rule: {exc}.") from exc

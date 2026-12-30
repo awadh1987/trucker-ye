@@ -26,7 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 # Load PG credentials before importing models
-load_dotenv("/srv/trucker-ye/data/keystore/pg_platform.env", override=True)
+# load_dotenv moved inside __main__ (SEC-022) to avoid import-time env override
 
 from apps.api_python.models import (  # noqa: E402
     CurrencyCode,

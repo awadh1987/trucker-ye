@@ -212,6 +212,19 @@ async def post_scoped_chat_message(
         }
     )
 
+    if body.message_type in {"APPROVAL_CARD", "SYSTEM_AUDIT"} and actor.role in {"VIEWER", "DRIVER"}:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: Role cannot post approval or system audit cards.",
+        )
+    for att in body.attachments:
+        s_url = att.storage_url.strip().lower()
+        if not s_url.startswith(("https://", "/api/v2/media/", "/uploads/")):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Attachment storage_url must use https://, /api/v2/media/, or /uploads/.",
+            )
+
     msg = ScopedChatMessage(
         thread_id=thread.id,
         tenant_id=thread.tenant_id,
@@ -264,10 +277,12 @@ async def post_scoped_chat_message(
 @router.get("/threads/{thread_id}/messages")
 async def list_scoped_chat_messages(
     thread_id: uuid.UUID,
+    limit: int = 100,
     actor: VerifiedAccountingActor = Depends(require_accounting_reader),
     session: AsyncSession = Depends(get_tenant_async_session),
 ) -> dict[str, Any]:
     """Read messages, Quote/PO cards, and attachments for a tenant-scoped thread."""
+    safe_limit = max(1, min(500, int(limit)))
     thread = await session.scalar(select(ScopedChatThread).where(ScopedChatThread.id == thread_id))
     if thread is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scoped chat thread not found.")
@@ -278,6 +293,7 @@ async def list_scoped_chat_messages(
             select(ScopedChatMessage)
             .where(ScopedChatMessage.thread_id == thread.id)
             .order_by(ScopedChatMessage.created_at.asc())
+            .limit(safe_limit)
         )
     ).all()
     atts = (

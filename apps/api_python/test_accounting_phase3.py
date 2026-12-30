@@ -681,3 +681,75 @@ async def test_wave3_recurring_and_auto_reversing_sod_and_migration_0007(
             assert revs[0]["reversal_date"] == "2026-05-01"
     finally:
         app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_sec007_cross_tenant_journal_approval_idor_blocked(
+    db_session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SEC-007: Tenant A cannot submit, approve, or reject Tenant B's journal entries."""
+    from apps.api_python.models import Tenant, TenantType
+    from apps.api_python.tenant_db import get_tenant_async_session
+
+    monkeypatch.setenv("JWT_SECRET_KEY", "test-sec007-jwt-secret-key-min-32-chars!!")
+
+    tenant_a = Tenant(
+        slug="sec007-a", name_en="Tenant A", name_ar="أ", tenant_type=TenantType.SHIPPER_ENTERPRISE
+    )
+    tenant_b = Tenant(
+        slug="sec007-b", name_en="Tenant B", name_ar="ب", tenant_type=TenantType.CARRIER_FLEET
+    )
+    db_session.add_all([tenant_a, tenant_b])
+    await db_session.commit()
+    tid_a, tid_b = tenant_a.id, tenant_b.id
+
+    async def _override_session():
+        yield db_session
+
+    app.dependency_overrides[get_tenant_async_session] = _override_session
+    try:
+        tok_b_maker = create_accounting_jwt(user_id=uuid.uuid4(), role="ACCOUNTANT", tenant_id=tid_b)
+        tok_a_poster = create_accounting_jwt(user_id=uuid.uuid4(), role="ACCOUNTANT", tenant_id=tid_a)
+        tok_a_admin = create_accounting_jwt(
+            user_id=uuid.uuid4(), role="FINANCE_CONTROLLER", tenant_id=tid_a
+        )
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            r_draft = await client.post(
+                "/api/v2/accounting/journals/draft",
+                headers={"Authorization": f"Bearer {tok_b_maker}"},
+                json={
+                    "idempotency_key": f"sec007-draft-{uuid.uuid4()}",
+                    "entry_date": "2026-04-10",
+                    "description_en": "Tenant B confidential draft",
+                    "description_ar": "مسودة المستأجر ب",
+                    "currency_code": "USD",
+                    "auto_submit": False,
+                    "lines": [
+                        {"account_code": "5010", "debit_cents": 15000, "credit_cents": 0},
+                        {"account_code": "1000", "debit_cents": 0, "credit_cents": 15000},
+                    ],
+                },
+            )
+            assert r_draft.status_code == 201, r_draft.text
+            je_id = r_draft.json()["id"]
+
+            r_sub = await client.post(
+                f"/api/v2/accounting/journals/{je_id}/submit",
+                headers={"Authorization": f"Bearer {tok_a_poster}"},
+            )
+            assert r_sub.status_code == 403
+
+            r_app = await client.post(
+                f"/api/v2/accounting/journals/{je_id}/approve",
+                headers={"Authorization": f"Bearer {tok_a_admin}"},
+            )
+            assert r_app.status_code == 403
+
+            r_rej = await client.post(
+                f"/api/v2/accounting/journals/{je_id}/reject",
+                headers={"Authorization": f"Bearer {tok_a_admin}"},
+                json={"reason": "Cross-tenant hijack attempt"},
+            )
+            assert r_rej.status_code == 403
+    finally:
+        app.dependency_overrides.clear()

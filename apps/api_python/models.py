@@ -3615,6 +3615,62 @@ GAAP_COA_SEED: list[tuple[str, str, str, AccountCategory, NormalBalance]] = [
     ("6300", "Fleet Salaries, Driver Wages & EOSB Expense", "رواتب الأسطول وأجور السائقين ونهاية الخدمة", AccountCategory.EXPENSE, NormalBalance.DEBIT),
 ]
 
+class WpsPayrollRun(Base):
+    """Persistent WPS payroll run enforcing duplicate-period protection & server-side Maker-Checker SoD (BIZ-001)."""
+
+    __tablename__ = "wps_payroll_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "pay_period",
+            "establishment_id",
+            name="uq_wps_payroll_runs_tenant_period_est",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING_APPROVAL', 'APPROVED', 'EXPORTED')",
+            name="ck_wps_payroll_runs_status",
+        ),
+        CheckConstraint(
+            "included_count >= 0 AND total_net_cents >= 0",
+            name="ck_wps_payroll_runs_nonneg",
+        ),
+        CheckConstraint(
+            "approved_by_user_id IS NULL OR approved_by_user_id <> created_by_user_id OR override_used = true",
+            name="ck_wps_payroll_runs_sod",
+        ),
+        Index("ix_wps_payroll_runs_tenant_period", "tenant_id", "pay_period"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tenants.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    pay_period: Mapped[str] = mapped_column(String(7), nullable=False)
+    establishment_id: Mapped[str] = mapped_column(String(48), nullable=False)
+    bank_routing_code: Mapped[str] = mapped_column(String(32), nullable=False)
+    export_format: Mapped[str] = mapped_column(String(8), nullable=False, default="SIF")
+    status: Mapped[str] = mapped_column(
+        String(24), nullable=False, default="PENDING_APPROVAL", server_default=text("'PENDING_APPROVAL'")
+    )
+    included_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    total_net_cents: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    file_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_by_user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), nullable=False)
+    approved_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    exported_by_user_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    override_used: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    override_reason: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    exported_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 DEFAULT_FIXED_ASSET_CATEGORIES_SEED: list[tuple[str, str, str, str, str, str, str, int, int]] = [
     ("HEAVY_TRUCKS", "Heavy Commercial Trucks", "الشاحنات التجارية الثقيلة", "1500", "1590", "6200", "STRAIGHT_LINE", 60, 1000),
     ("TRAILERS_REEFERS", "Trailers, Flatbeds & Reefers", "المقطورات والسطحات والبرادات", "1500", "1590", "6200", "STRAIGHT_LINE", 84, 1000),

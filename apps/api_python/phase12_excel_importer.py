@@ -85,25 +85,65 @@ def _to_usd_cents(raw: Any) -> int:
         return 0
 
 
+_MAX_XLSX_ENTRIES = 200
+_MAX_XLSX_TOTAL_UNCOMPRESSED = 50 * 1024 * 1024
+_MAX_XLSX_ENTRY_UNCOMPRESSED = 20 * 1024 * 1024
+_MAX_XLSX_COMPRESSION_RATIO = 100
+_MAX_XLSX_ROWS = 50_000
+_MAX_XLSX_COLS = 200
+
+
+def _safe_parse_xml(raw_bytes: bytes, label: str) -> ET.Element:
+    head = raw_bytes[:4096].upper()
+    if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
+        raise ValueError(f"Unsafe XML entity declaration rejected in {label}.")
+    return ET.fromstring(raw_bytes)
+
+
+def _read_zip_safe(zf: zipfile.ZipFile, name: str) -> bytes:
+    info = zf.getinfo(name)
+    if info.file_size > _MAX_XLSX_ENTRY_UNCOMPRESSED:
+        raise ValueError(f"Workbook entry '{name}' exceeds max uncompressed size limit.")
+    data = zf.read(name)
+    if len(data) > _MAX_XLSX_ENTRY_UNCOMPRESSED:
+        raise ValueError(f"Workbook entry '{name}' exceeded decompressed size limit.")
+    return data
+
+
 def read_xlsx_sheets(content: bytes) -> dict[str, list[list[str]]]:
     """Read an `.xlsx` byte payload into `{sheet_name: [[cell_str, ...], ...]}` using stdlib."""
     if not content:
         raise ValueError("Empty .xlsx file payload.")
+    if len(content) > 15 * 1024 * 1024:
+        raise ValueError("Workbook payload exceeds 15 MB limit.")
     try:
         zf = zipfile.ZipFile(io.BytesIO(content))
     except zipfile.BadZipFile as exc:
         raise ValueError("Invalid .xlsx archive: file is not a valid OpenXML zip workbook.") from exc
 
     with zf:
+        infos = zf.infolist()
+        if len(infos) > _MAX_XLSX_ENTRIES:
+            raise ValueError("Workbook archive exceeds maximum entry count.")
+        total_uncompressed = 0
+        for info in infos:
+            if info.file_size > _MAX_XLSX_ENTRY_UNCOMPRESSED:
+                raise ValueError("Workbook entry exceeds maximum uncompressed size (20 MB).")
+            total_uncompressed += info.file_size
+            if total_uncompressed > _MAX_XLSX_TOTAL_UNCOMPRESSED:
+                raise ValueError("Workbook exceeds total uncompressed size limit (50 MB).")
+            if info.compress_size > 1024 and (info.file_size / info.compress_size) > _MAX_XLSX_COMPRESSION_RATIO:
+                raise ValueError("Workbook entry compression ratio exceeds safety threshold.")
+
         shared_strings: list[str] = []
         if "xl/sharedStrings.xml" in zf.namelist():
-            ss_root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+            ss_root = _safe_parse_xml(_read_zip_safe(zf, "xl/sharedStrings.xml"), "xl/sharedStrings.xml")
             for si in ss_root.findall(f"{{{_NS_MAIN}}}si"):
                 parts = [t.text or "" for t in si.iter(f"{{{_NS_MAIN}}}t")]
                 shared_strings.append("".join(parts))
 
-        wb_xml = ET.fromstring(zf.read("xl/workbook.xml"))
-        rels_xml = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+        wb_xml = _safe_parse_xml(_read_zip_safe(zf, "xl/workbook.xml"), "xl/workbook.xml")
+        rels_xml = _safe_parse_xml(_read_zip_safe(zf, "xl/_rels/workbook.xml.rels"), "xl/_rels/workbook.xml.rels")
         rel_map: dict[str, str] = {}
         for rel in rels_xml.findall(f"{{{_NS_PKG_REL}}}Relationship"):
             rid = rel.attrib.get("Id", "")
@@ -119,9 +159,11 @@ def read_xlsx_sheets(content: bytes) -> dict[str, list[list[str]]]:
             sheet_path = rel_map.get(rid)
             if not sheet_path or sheet_path not in zf.namelist():
                 continue
-            ws_root = ET.fromstring(zf.read(sheet_path))
+            ws_root = _safe_parse_xml(_read_zip_safe(zf, sheet_path), sheet_path)
             rows: list[list[str]] = []
             for row_el in ws_root.findall(f".//{{{_NS_MAIN}}}sheetData/{{{_NS_MAIN}}}row"):
+                if len(rows) >= _MAX_XLSX_ROWS:
+                    raise ValueError(f"Workbook sheet '{name}' exceeds {_MAX_XLSX_ROWS} row limit.")
                 row_cells: dict[int, str] = {}
                 max_col = -1
                 seq_col = 0
@@ -129,6 +171,8 @@ def read_xlsx_sheets(content: bytes) -> dict[str, list[list[str]]]:
                     ref = c_el.attrib.get("r", "")
                     m = _CELL_COL_RE.match(ref)
                     col_idx = _col_letters_to_index(m.group(1)) if m else seq_col
+                    if col_idx >= _MAX_XLSX_COLS:
+                        raise ValueError(f"Workbook sheet '{name}' exceeds {_MAX_XLSX_COLS} column limit.")
                     seq_col = col_idx + 1
                     cell_type = c_el.attrib.get("t", "")
                     val_str = ""

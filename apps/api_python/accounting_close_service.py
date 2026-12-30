@@ -206,6 +206,9 @@ class AccountingCloseService:
         )
         if period is None:
             raise InvalidSettlementStateError(f"Accounting period {period_id} not found.")
+        if tenant_id is not None and actor_role != "SUPER_ADMIN":
+            if period.tenant_id is None or period.tenant_id != tenant_id:
+                raise PermissionError("Forbidden: Cannot transition global or another tenant's period.")
         if period.status == PeriodStatus.LOCKED and target_status != PeriodStatus.LOCKED:
             raise PeriodClosedError(f"Accounting period {period.name} is permanently LOCKED.")
 
@@ -285,6 +288,7 @@ class AccountingCloseService:
             .where(
                 GlAccount.category.in_([AccountCategory.REVENUE, AccountCategory.EXPENSE]),
                 JournalEntry.status.in_([JournalStatus.POSTED, JournalStatus.REVERSED]),
+                JournalEntry.reference_type != "YEAR_END_CLOSE",
                 JournalEntry.entry_date >= fy.start_date,
                 JournalEntry.entry_date <= fy.end_date,
             )
@@ -418,6 +422,9 @@ class AccountingCloseService:
         )
         if fy is None:
             raise InvalidSettlementStateError(f"Fiscal year {fiscal_year_id} not found.")
+        if tenant_id is not None and actor_role != "SUPER_ADMIN":
+            if fy.tenant_id is None or fy.tenant_id != tenant_id:
+                raise PermissionError("Forbidden: Cannot close global or another tenant's fiscal year.")
 
         idemp_key = f"year-end-close:{fy.id}:{tenant_id or 'global'}"
         existing_close = await session.scalar(
@@ -432,6 +439,8 @@ class AccountingCloseService:
                 "closing_entry_id": str(existing_close.id),
                 "closing_entry_number": existing_close.entry_number,
             }
+        if fy.status == PeriodStatus.LOCKED and existing_close is None:
+            raise PeriodClosedError(f"Fiscal year {fy.code} is already permanently LOCKED.")
 
         preview = await cls.preview_year_end_close(
             session, fiscal_year_id=fiscal_year_id, tenant_id=tenant_id

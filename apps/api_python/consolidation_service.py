@@ -234,6 +234,21 @@ class ConsolidationService:
         if amount_cents <= 0:
             raise ValueError("amount_cents must be > 0.")
 
+        member_ids = set(
+            (
+                await session.scalars(
+                    select(ConsolidationGroupEntity.tenant_id).where(
+                        ConsolidationGroupEntity.group_id == group_id,
+                        ConsolidationGroupEntity.is_active.is_(True),
+                    )
+                )
+            ).all()
+        )
+        if seller_tenant_id not in member_ids or buyer_tenant_id not in member_ids:
+            raise PermissionError(
+                "Both seller_tenant_id and buyer_tenant_id must be active members of the consolidation group."
+            )
+
         ic_id = uuid.uuid4()
         seller_je_id: uuid.UUID | None = None
         buyer_je_id: uuid.UUID | None = None
@@ -507,13 +522,14 @@ class ConsolidationService:
             )
             cta_bucket["balance_cents"] += cta_total_cents
 
-        # Automated Intercompany Eliminations for all MATCHED transactions <= as_of_date
+        # Automated Intercompany Eliminations for all MATCHED or previously ELIMINATED transactions <= as_of_date
+        # BIZ-004: Keep ELIMINATED rows included so subsequent consolidation runs do not re-inflate IC balances.
         matched_ics = list(
             (
                 await session.scalars(
                     select(IntercompanyTransaction).where(
                         IntercompanyTransaction.group_id == group_id,
-                        IntercompanyTransaction.status == "MATCHED",
+                        IntercompanyTransaction.status.in_(["MATCHED", "ELIMINATED"]),
                         IntercompanyTransaction.tx_date <= as_of_date,
                     )
                 )

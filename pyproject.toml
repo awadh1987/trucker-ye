@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "trucker-os-api"
 version = "1.0.0"
 description = "Trucker (trucker-ye.online) — Bilingual Multi-Currency Freight Marketplace, TMS, WMS, and US GAAP Accounting Engine"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 readme = "docs/01_Master_Technical_PRD_and_Architecture-v3.md"
 license = { text = "Proprietary" }
 authors = [
@@ -59,7 +59,7 @@ python_files = ["test_*.py"]
 addopts = "-ra --strict-markers"
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 src = ["apps/api_python"]
 
@@ -68,7 +68,7 @@ select = ["E", "F", "I", "N", "UP", "B", "A", "C4", "ASYNC", "SIM"]
 ignore = ["E501"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 strict = true
 warn_return_any = true
 warn_unused_configs = true

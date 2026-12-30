@@ -78,7 +78,7 @@ function createSseStreamResponse(
     if (unregisterBus) {
       try {
         unregisterBus();
-      } catch {}
+      } catch { }
       unregisterBus = null;
     }
     if (onShutdown) {
@@ -92,7 +92,7 @@ function createSseStreamResponse(
     if (controller) {
       try {
         controller.close();
-      } catch {}
+      } catch { }
     }
   };
 
@@ -173,27 +173,27 @@ function buildAttachmentsVaultForOperation(operationId: string): OperationAttach
   const shipment = findShipmentByAnyIdentifier(operationId);
   const shipmentDocs: OperationAttachmentRecord[] = shipment
     ? store.documents
-        .filter((d) => d.shipmentId === shipment.id)
-        .map((d) => ({
-          id: `vault-${d.id}`,
-          operationId,
-          operationType: 'SHIPMENT',
-          category: (d.category === 'EBOL' || d.category === 'EPOD' ? d.category : 'CARGO_PHOTO') as ChatAttachmentCategory,
-          originalFileName: d.fileName,
-          storedFileName: d.fileName,
-          fileUrl: d.fileUrl,
-          mimeType: (d.mimeType === 'application/pdf' ||
+      .filter((d) => d.shipmentId === shipment.id)
+      .map((d) => ({
+        id: `vault-${d.id}`,
+        operationId,
+        operationType: 'SHIPMENT',
+        category: (d.category === 'EBOL' || d.category === 'EPOD' ? d.category : 'CARGO_PHOTO') as ChatAttachmentCategory,
+        originalFileName: d.fileName,
+        storedFileName: d.fileName,
+        fileUrl: d.fileUrl,
+        mimeType: (d.mimeType === 'application/pdf' ||
           d.mimeType === 'image/jpeg' ||
           d.mimeType === 'image/webp'
-            ? d.mimeType
-            : 'image/png') as OperationAttachmentRecord['mimeType'],
-          sizeBytes: 0,
-          captureSource: 'FILE_UPLOAD',
-          uploadedByName: d.uploadedByName,
-          uploadedByRole: d.uploadedByRole,
-          uploadedAt: d.uploadedAt,
-          notes: d.notes || (d.signerName ? `Signed by ${d.signerName}` : undefined),
-        }))
+          ? d.mimeType
+          : 'image/png') as OperationAttachmentRecord['mimeType'],
+        sizeBytes: 0,
+        captureSource: 'FILE_UPLOAD',
+        uploadedByName: d.uploadedByName,
+        uploadedByRole: d.uploadedByRole,
+        uploadedAt: d.uploadedAt,
+        notes: d.notes || (d.signerName ? `Signed by ${d.signerName}` : undefined),
+      }))
     : [];
 
   return [...chatAttachments, ...shipmentDocs];
@@ -203,15 +203,74 @@ function buildAttachmentsVaultForOperation(operationId: string): OperationAttach
 // GET Handlers: Media Serving, Chat Threads, Live SSE Streams, Notifications, Outbox
 // ============================================================================
 
+function canUserAccessOperation(
+  authUser: NonNullable<ReturnType<typeof getRequestUser>>,
+  operationId: string
+): boolean {
+  if (authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS') {
+    return true;
+  }
+  const userSlug = (authUser.tenant_slug || '').toLowerCase();
+  const shp = findShipmentByAnyIdentifier(operationId);
+  if (shp) {
+    if (
+      userSlug &&
+      (shp.shipperSlug?.toLowerCase() === userSlug ||
+        shp.assignedCarrierSlug?.toLowerCase() === userSlug)
+    ) {
+      return true;
+    }
+    return false;
+  }
+  const comms = getCommsStore();
+  const threadMsgs = comms.messages.filter((m) => m.operationId === operationId);
+  const threadAtts = comms.attachments.filter((a) => a.operationId === operationId);
+  if (threadMsgs.length === 0 && threadAtts.length === 0) {
+    return false;
+  }
+  if (
+    threadMsgs.some(
+      (m) =>
+        m.senderUserId === authUser.id ||
+        m.senderName === authUser.full_name_en ||
+        m.senderName === authUser.full_name_ar
+    )
+  ) {
+    return true;
+  }
+  if (
+    threadAtts.some(
+      (a) =>
+        a.uploadedByName === authUser.full_name_en ||
+        a.uploadedByName === authUser.full_name_ar
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export async function handleCommsGet(req: NextRequest, path: string[]): Promise<NextResponse> {
   // 1. Meta WhatsApp Cloud API Webhook Verification Challenge (GET — public webhook endpoint)
   if (path[0] === 'communications' && path[1] === 'whatsapp' && path[2] === 'webhook') {
     const mode = req.nextUrl.searchParams.get('hub.mode');
-    const token = req.nextUrl.searchParams.get('hub.verify_token');
+    const token = req.nextUrl.searchParams.get('hub.verify_token') || '';
     const challenge = req.nextUrl.searchParams.get('hub.challenge') || '';
-    const expectedToken =
-      process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim() || 'trucker-ye-webhook-verify';
-    if (mode === 'subscribe' && token === expectedToken) {
+    const envToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN?.trim();
+    const isProd =
+      process.env.NODE_ENV === 'production' || process.env.TRUCKER_ENV === 'production';
+    if (!envToken && isProd) {
+      return NextResponse.json(
+        { detail: 'WHATSAPP_WEBHOOK_VERIFY_TOKEN is required in production.' },
+        { status: 503 }
+      );
+    }
+    const expectedToken = envToken || 'trucker-ye-webhook-verify';
+    const tokenMatches =
+      token.length > 0 &&
+      token.length === expectedToken.length &&
+      crypto.timingSafeEqual(Buffer.from(token), Buffer.from(expectedToken));
+    if (mode === 'subscribe' && tokenMatches) {
       return new NextResponse(challenge, {
         status: 200,
         headers: { 'Content-Type': 'text/plain; charset=utf-8' },
@@ -229,8 +288,22 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     );
   }
 
-  // 2. Safe path-confined chat attachment download/preview (PDF / JPEG / PNG / WebP)
+  // 2. Safe path-confined chat attachment download/preview (PDF / JPEG / PNG / WebP, tenant-scoped)
   if (path[0] === 'media' && path[1] === 'chat' && path[2]) {
+    const storedName = decodeURIComponent(path[2]);
+    const isAdmin = authUser.role === 'SUPER_ADMIN' || authUser.role === 'PLATFORM_OPS';
+    if (!isAdmin) {
+      const comms = getCommsStore();
+      const att = comms.attachments.find(
+        (a) => a.storedFileName === storedName || a.fileUrl.endsWith(`/${storedName}`)
+      );
+      if (!att || !canUserAccessOperation(authUser, att.operationId)) {
+        return NextResponse.json(
+          { detail: 'Forbidden: Attachment not accessible to this account.' },
+          { status: 403 }
+        );
+      }
+    }
     const file = readValidatedChatAttachment(path[2]);
     if (!file.ok) {
       return NextResponse.json({ detail: 'Attachment not found.' }, { status: 404 });
@@ -248,9 +321,15 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     });
   }
 
-  // 3. Per-Operation Chat Thread + Unified Attachments Vault
+  // 3. Per-Operation Chat Thread + Unified Attachments Vault (tenant-scoped)
   if (path[0] === 'communications' && path[1] === 'threads' && path[2]) {
     const operationId = decodeURIComponent(path[2]);
+    if (!canUserAccessOperation(authUser, operationId)) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Cross-tenant operation thread access blocked.' },
+        { status: 403 }
+      );
+    }
     const comms = getCommsStore();
     const messages = comms.messages.filter((m) => m.operationId === operationId);
     const attachments = buildAttachmentsVaultForOperation(operationId);
@@ -263,18 +342,24 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     });
   }
 
-  // 4. Real-Time SSE Stream for a Per-Operation Chat Thread
+  // 4. Real-Time SSE Stream for a Per-Operation Chat Thread (tenant-scoped)
   if (path[0] === 'communications' && path[1] === 'stream') {
     const operationId = req.nextUrl.searchParams.get('operation_id') || '';
     if (!operationId) {
       return NextResponse.json({ detail: 'operation_id query param is required.' }, { status: 400 });
+    }
+    if (!canUserAccessOperation(authUser, operationId)) {
+      return NextResponse.json(
+        { detail: 'Forbidden: Cross-tenant operation stream access blocked.' },
+        { status: 403 }
+      );
     }
     const bus = getCommsBus();
     const eventKey = `chat:${operationId}`;
 
     return createSseStreamResponse(req, (sendEvent) => {
       sendEvent('connected', { operationId, timestamp: new Date().toISOString() });
-      const onChatEvent = (payload: { type: string; [k: string]: unknown }) => {
+      const onChatEvent = (payload: { type: string;[k: string]: unknown }) => {
         sendEvent(payload.type, payload);
       };
       bus.on(eventKey, onChatEvent);
@@ -295,27 +380,27 @@ export async function handleCommsGet(req: NextRequest, path: string[]): Promise<
     const scopedItems = isAdmin
       ? baseItems
       : baseItems.filter((o) => {
-          if (o.recipientUserId && o.recipientUserId === authUser.id) return true;
+        if (o.recipientUserId && o.recipientUserId === authUser.id) return true;
+        if (
+          o.recipientTenantSlug &&
+          authUser.tenant_slug &&
+          o.recipientTenantSlug.toLowerCase() === authUser.tenant_slug.toLowerCase()
+        ) {
+          return true;
+        }
+        if (o.operationId) {
+          const shp = findShipmentByAnyIdentifier(o.operationId);
           if (
-            o.recipientTenantSlug &&
+            shp &&
             authUser.tenant_slug &&
-            o.recipientTenantSlug.toLowerCase() === authUser.tenant_slug.toLowerCase()
+            (shp.shipperSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase() ||
+              shp.assignedCarrierSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase())
           ) {
             return true;
           }
-          if (o.operationId) {
-            const shp = findShipmentByAnyIdentifier(o.operationId);
-            if (
-              shp &&
-              authUser.tenant_slug &&
-              (shp.shipperSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase() ||
-                shp.assignedCarrierSlug?.toLowerCase() === authUser.tenant_slug.toLowerCase())
-            ) {
-              return true;
-            }
-          }
-          return false;
-        });
+        }
+        return false;
+      });
     const items = scopedItems.slice(0, 50);
     return NextResponse.json({ outbox: items, total: items.length });
   }
@@ -942,43 +1027,43 @@ export async function handleCommsJsonPost(
         : undefined;
     const source: NotificationSourceMetadata | undefined = rawSource
       ? {
-          href: String(rawSource.href || body.deep_link || '/'),
-          portal: rawSource.portal ? String(rawSource.portal) : undefined,
-          section: rawSource.section ? String(rawSource.section) : undefined,
-          tab: rawSource.tab ? String(rawSource.tab) : undefined,
-          entityType: rawSource.entity_type
-            ? String(rawSource.entity_type)
-            : rawSource.entityType
-              ? String(rawSource.entityType)
+        href: String(rawSource.href || body.deep_link || '/'),
+        portal: rawSource.portal ? String(rawSource.portal) : undefined,
+        section: rawSource.section ? String(rawSource.section) : undefined,
+        tab: rawSource.tab ? String(rawSource.tab) : undefined,
+        entityType: rawSource.entity_type
+          ? String(rawSource.entity_type)
+          : rawSource.entityType
+            ? String(rawSource.entityType)
+            : undefined,
+        entityId: rawSource.entity_id
+          ? String(rawSource.entity_id)
+          : rawSource.entityId
+            ? String(rawSource.entityId)
+            : undefined,
+        operationId: rawSource.operation_id
+          ? String(rawSource.operation_id)
+          : rawSource.operationId
+            ? String(rawSource.operationId)
+            : body.operation_id
+              ? String(body.operation_id)
               : undefined,
-          entityId: rawSource.entity_id
-            ? String(rawSource.entity_id)
-            : rawSource.entityId
-              ? String(rawSource.entityId)
-              : undefined,
-          operationId: rawSource.operation_id
-            ? String(rawSource.operation_id)
-            : rawSource.operationId
-              ? String(rawSource.operationId)
-              : body.operation_id
-                ? String(body.operation_id)
-                : undefined,
-          threadId: rawSource.thread_id
-            ? String(rawSource.thread_id)
-            : rawSource.threadId
-              ? String(rawSource.threadId)
-              : undefined,
-          labelEn: rawSource.label_en
-            ? String(rawSource.label_en)
-            : rawSource.labelEn
-              ? String(rawSource.labelEn)
-              : undefined,
-          labelAr: rawSource.label_ar
-            ? String(rawSource.label_ar)
-            : rawSource.labelAr
-              ? String(rawSource.labelAr)
-              : undefined,
-        }
+        threadId: rawSource.thread_id
+          ? String(rawSource.thread_id)
+          : rawSource.threadId
+            ? String(rawSource.threadId)
+            : undefined,
+        labelEn: rawSource.label_en
+          ? String(rawSource.label_en)
+          : rawSource.labelEn
+            ? String(rawSource.labelEn)
+            : undefined,
+        labelAr: rawSource.label_ar
+          ? String(rawSource.label_ar)
+          : rawSource.labelAr
+            ? String(rawSource.labelAr)
+            : undefined,
+      }
       : undefined;
 
     const notification = dispatchPlatformNotification({

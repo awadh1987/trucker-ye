@@ -24,7 +24,7 @@ compiles(JSONB, "sqlite")(lambda e, c, **kw: "JSON")
 from apps.api_python.admin_rbac_router import AdminActor, require_fleet_admin
 from apps.api_python.models import (
     Base, CurrencyCode, DriverProfile, LocaleCode, Tenant, TenantType,
-    Truck, TruckAvailabilityStatus, TruckType, User, UserRole
+    Truck, TruckAvailabilityStatus, TruckType, User, UserRole, get_async_session,
 )
 
 router = APIRouter(prefix="/api/v2/fleet", tags=["Fleet & Driver Registration"])
@@ -67,31 +67,37 @@ class DriverTruckRegisterRequest(BaseModel):
     pricing_profile: dict[str, Any] | None = None
 
 @router.get("/registered-units")
-async def list_registered_units(_actor: AdminActor = Depends(require_fleet_admin)):
-    engine, factory = _get_session_factory()
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    async with factory() as db:
-        trucks = (await db.execute(select(Truck).order_by(Truck.created_at.desc()))).scalars().all()
-        users = {u.id: u for u in (await db.execute(select(User))).scalars().all()}
-        profiles = {p.user_id: p for p in (await db.execute(select(DriverProfile))).scalars().all()}
-        result = []
-        for tr in trucks:
-            drv = users.get(tr.assigned_driver_id)
-            prof = profiles.get(tr.assigned_driver_id) if tr.assigned_driver_id else None
-            result.append({
-                "id": str(tr.id),
-                "plate": tr.plate_number,
-                "model": tr.make_model or tr.truck_type.value,
-                "type": tr.truck_type.value,
-                "driver": f"{drv.full_name_ar or drv.full_name_en} ({drv.phone_e164})" if drv else "Unassigned",
-                "license": prof.heavy_license_number if prof else "VERIFIED-YE",
-                "rate": tr.daily_rental_rate_cents or 42000,
-                "perKmRateCents": tr.per_km_rate_cents or 0,
-                "pricingProfile": tr.pricing_profile if isinstance(tr.pricing_profile, dict) else {},
-                "status": tr.availability_status.value,
-            })
-    await engine.dispose()
+async def list_registered_units(
+    _actor: AdminActor = Depends(require_fleet_admin),
+    db: AsyncSession = Depends(get_async_session),
+):
+    truck_stmt = select(Truck).order_by(Truck.created_at.desc())
+    if not _actor.is_super_admin:
+        if _actor.tenant_id is None:
+            raise HTTPException(status_code=403, detail="Tenant scope required.")
+        truck_stmt = truck_stmt.where(Truck.carrier_tenant_id == _actor.tenant_id)
+    trucks = (await db.execute(truck_stmt)).scalars().all()
+    user_stmt = select(User)
+    if not _actor.is_super_admin:
+        user_stmt = user_stmt.where(User.tenant_id == _actor.tenant_id)
+    users = {u.id: u for u in (await db.execute(user_stmt)).scalars().all()}
+    profiles = {p.user_id: p for p in (await db.execute(select(DriverProfile))).scalars().all()}
+    result = []
+    for tr in trucks:
+        drv = users.get(tr.assigned_driver_id)
+        prof = profiles.get(tr.assigned_driver_id) if tr.assigned_driver_id else None
+        result.append({
+            "id": str(tr.id),
+            "plate": tr.plate_number,
+            "model": tr.make_model or tr.truck_type.value,
+            "type": tr.truck_type.value,
+            "driver": f"{drv.full_name_ar or drv.full_name_en} ({drv.phone_e164})" if drv else "Unassigned",
+            "license": prof.heavy_license_number if prof else "VERIFIED-YE",
+            "rate": tr.daily_rental_rate_cents or 42000,
+            "perKmRateCents": tr.per_km_rate_cents or 0,
+            "pricingProfile": tr.pricing_profile if isinstance(tr.pricing_profile, dict) else {},
+            "status": tr.availability_status.value,
+        })
     return result
 
 @router.post("/register-driver-and-truck")
@@ -109,8 +115,15 @@ async def register_driver_and_truck(
             await engine.dispose()
             raise HTTPException(status_code=400, detail="Truck plate number already registered.")
 
-        carrier = await db.scalar(select(Tenant).where(Tenant.tenant_type == TenantType.CARRIER_FLEET).limit(1))
+        carrier = None
+        if _actor.tenant_id is not None:
+            carrier = await db.scalar(select(Tenant).where(Tenant.id == _actor.tenant_id))
+        if carrier is None and _actor.is_super_admin:
+            carrier = await db.scalar(select(Tenant).where(Tenant.tenant_type == TenantType.CARRIER_FLEET).limit(1))
         if not carrier:
+            if not _actor.is_super_admin:
+                await engine.dispose()
+                raise HTTPException(status_code=403, detail="Caller tenant not found for fleet registration.")
             carrier = Tenant(
                 id=uuid.uuid4(),
                 slug="yemen-independent-fleet",
@@ -246,6 +259,9 @@ async def update_truck_availability(
         if not truck:
             await engine.dispose()
             raise HTTPException(status_code=404, detail="Truck unit not found.")
+        if not _actor.is_super_admin and (_actor.tenant_id is None or truck.carrier_tenant_id != _actor.tenant_id):
+            await engine.dispose()
+            raise HTTPException(status_code=403, detail="Forbidden: Truck belongs to another tenant.")
         if payload.status:
             try:
                 truck.availability_status = TruckAvailabilityStatus(payload.status.upper())

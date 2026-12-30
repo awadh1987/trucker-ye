@@ -13,7 +13,7 @@ from __future__ import annotations
 import secrets
 import uuid
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -114,7 +114,11 @@ class SubledgerService:
         tax_entries_to_record: list[tuple[Any, int, int]] = []
 
         for ln in lines:
-            line_base = int((Decimal(ln.unit_amount_cents) * ln.quantity).quantize(Decimal("1")))
+            line_base = int(
+                (Decimal(ln.unit_amount_cents) * ln.quantity).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
             tax_cents = 0
             tc_obj = None
             if ln.tax_code:
@@ -441,7 +445,11 @@ class SubledgerService:
         tax_entries_to_record: list[tuple[Any, int, int]] = []
 
         for ln in lines:
-            line_base = int((Decimal(ln.unit_amount_cents) * ln.quantity).quantize(Decimal("1")))
+            line_base = int(
+                (Decimal(ln.unit_amount_cents) * ln.quantity).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
             tax_cents = 0
             wht_cents = 0
             tc_obj = None

@@ -42,6 +42,24 @@ class FxRevaluationService:
     ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
 
+        # Pre-aggregate previously posted unrealized FX diffs per (source_type, source_id)
+        # BIZ-004: Prevent consecutive monthly revaluations from double-counting prior adjustments.
+        prior_diff_map: dict[tuple[str, uuid.UUID], int] = {}
+        prior_stmt = (
+            select(
+                FxRevaluationLine.source_type,
+                FxRevaluationLine.source_id,
+                FxRevaluationLine.unrealized_diff_cents,
+            )
+            .join(FxRevaluationRun, FxRevaluationRun.id == FxRevaluationLine.run_id)
+            .where(FxRevaluationRun.status == "POSTED")
+        )
+        if tenant_id is not None:
+            prior_stmt = prior_stmt.where(FxRevaluationRun.tenant_id == tenant_id)
+        for stype, sid, p_diff in (await session.execute(prior_stmt)).all():
+            key = (str(stype), sid)
+            prior_diff_map[key] = prior_diff_map.get(key, 0) + int(p_diff or 0)
+
         # 1. Open foreign-currency AR Invoices (Asset: higher USD value = unrealized gain)
         ar_stmt = select(ArInvoice).where(
             ArInvoice.status.in_(["ISSUED", "PARTIALLY_PAID"]),
@@ -56,7 +74,8 @@ class FxRevaluationService:
                 continue
             closing_fx = await MultiCurrencyFxService.get_latest_rate_snapshot(session, inv.currency_code)
             revalued_usd = local_minor_to_usd_cents(open_local, inv.currency_code, closing_fx.rate_per_usd)
-            diff = revalued_usd - book_usd  # >0 gain, <0 loss
+            prior_adj = prior_diff_map.get(("AR_INVOICE", inv.id), 0)
+            diff = (revalued_usd - book_usd) - prior_adj  # incremental unrealized gain/loss
             if diff != 0:
                 items.append(
                     {
@@ -65,7 +84,7 @@ class FxRevaluationService:
                         "gl_account_code": GL_ACCOUNTS_RECEIVABLE,
                         "currency_code": inv.currency_code,
                         "open_local_minor": open_local,
-                        "book_usd_cents": book_usd,
+                        "book_usd_cents": book_usd + prior_adj,
                         "closing_fx_rate": closing_fx.rate_per_usd,
                         "revalued_usd_cents": revalued_usd,
                         "unrealized_diff_cents": diff,
@@ -87,7 +106,8 @@ class FxRevaluationService:
                 continue
             closing_fx = await MultiCurrencyFxService.get_latest_rate_snapshot(session, bill.currency_code)
             revalued_usd = local_minor_to_usd_cents(open_local, bill.currency_code, closing_fx.rate_per_usd)
-            diff = book_usd - revalued_usd  # >0 gain (liability shrank), <0 loss (liability grew)
+            prior_adj = prior_diff_map.get(("AP_BILL", bill.id), 0)
+            diff = (book_usd - revalued_usd) - prior_adj  # incremental unrealized gain/loss
             if diff != 0:
                 items.append(
                     {
@@ -96,7 +116,7 @@ class FxRevaluationService:
                         "gl_account_code": GL_CARRIER_PAYABLES,
                         "currency_code": bill.currency_code,
                         "open_local_minor": open_local,
-                        "book_usd_cents": book_usd,
+                        "book_usd_cents": book_usd - prior_adj,
                         "closing_fx_rate": closing_fx.rate_per_usd,
                         "revalued_usd_cents": revalued_usd,
                         "unrealized_diff_cents": diff,

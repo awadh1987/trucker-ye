@@ -1,4 +1,26 @@
 import { NextRequest, NextResponse } from "next/server";
+import { getRequestUser } from "@/lib/adminRbac";
+
+const globalAiRl = globalThis as unknown as {
+  __truckerAiChatRateLimit?: Map<string, number[]>;
+};
+
+function checkAiRateLimit(key: string, maxPerMin: number): boolean {
+  if (!globalAiRl.__truckerAiChatRateLimit) {
+    globalAiRl.__truckerAiChatRateLimit = new Map<string, number[]>();
+  }
+  const map = globalAiRl.__truckerAiChatRateLimit;
+  const now = Date.now();
+  const windowStart = now - 60_000;
+  const recent = (map.get(key) || []).filter((ts) => ts >= windowStart);
+  if (recent.length >= maxPerMin) {
+    map.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  map.set(key, recent);
+  return true;
+}
 import {
   buildTruckerGroundedChips,
   buildTruckerTeacherReply,
@@ -116,7 +138,27 @@ const stripMarkdown = (text: string): string =>
 
 export async function POST(req: NextRequest) {
   try {
+    const authUser = getRequestUser(req);
+    const clientIp =
+      (req.headers.get("x-forwarded-for") || "").split(",")[0].trim() ||
+      req.headers.get("x-real-ip") ||
+      "unknown";
+    const rlKey = authUser ? `u:${authUser.id}` : `ip:${clientIp}`;
+    const rlMax = authUser ? 60 : 15;
+    if (!checkAiRateLimit(rlKey, rlMax)) {
+      return NextResponse.json(
+        { error: "Rate limit exceeded. Please wait before sending more AI requests." },
+        { status: 429 }
+      );
+    }
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const rawAttachments = Array.isArray(body.attachments) ? body.attachments : [];
+    if (rawAttachments.length > 0 && !authUser) {
+      return NextResponse.json(
+        { error: "Authentication is required to analyze uploaded documents or images." },
+        { status: 401 }
+      );
+    }
     const rawHistory = Array.isArray(body.history) ? body.history : [];
     const message = String(body.message ?? "").trim().slice(0, 2500);
     const uiLang: "ar" | "en" = body.uiLang === "en" ? "en" : "ar";
@@ -278,13 +320,17 @@ export async function POST(req: NextRequest) {
       contents.push({ role: "user", parts: currentParts });
     }
 
-    for (const model of ["gemini-2.5-flash"]) {
+    const chatModel = (process.env.TRUCKER_GEMINI_CHAT_MODEL || "").trim() || "gemini-2.5-flash";
+    for (const model of [chatModel]) {
       try {
         const resp = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
           {
             method: "POST",
-            headers: { "Content-Type": "application/json" },
+            headers: {
+              "Content-Type": "application/json",
+              "x-goog-api-key": apiKey,
+            },
             body: JSON.stringify({
               systemInstruction: { parts: [{ text: systemPrompt }] },
               contents,

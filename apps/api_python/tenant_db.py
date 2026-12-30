@@ -15,10 +15,13 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+import ipaddress
 import os
 import re
+import socket
 import time
 from collections.abc import AsyncGenerator
 from datetime import datetime, timezone
@@ -27,7 +30,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse, urlunparse
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-from fastapi import Depends, Request
+from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -80,8 +83,14 @@ def _derive_dsn_key() -> bytes:
     secret = (
         os.getenv("TENANT_DB_ENCRYPTION_KEY", "").strip()
         or os.getenv("JWT_SECRET_KEY", "").strip()
-        or "trucker-os-local-tenant-dsn-fallback-v1"
     )
+    if not secret:
+        for var in ("TRUCKER_ENV", "APP_ENV", "ENV", "NODE_ENV"):
+            if (os.getenv(var) or "").strip().lower() in {"prod", "production"}:
+                raise RuntimeError(
+                    "TENANT_DB_ENCRYPTION_KEY (or JWT_SECRET_KEY) is required in production."
+                )
+        secret = "trucker-os-local-tenant-dsn-fallback-v1"
     return hashlib.sha256(secret.encode("utf-8")).digest()
 
 
@@ -368,6 +377,60 @@ def get_isolated_tenant_sqlite_path(slug: str, base_dir: str | None = None) -> P
     return target
 
 
+def _is_prod_runtime() -> bool:
+    for var in ("TRUCKER_ENV", "APP_ENV", "ENV", "NODE_ENV"):
+        if (os.getenv(var) or "").strip().lower() in {"prod", "production"}:
+            return True
+    return False
+
+
+def _validate_sqlite_path_confined(file_path: str) -> str:
+    if not file_path or ".." in file_path or "\x00" in file_path:
+        raise ValueError("Invalid SQLite path in DSN.")
+    resolved = Path(file_path).resolve()
+    allowed_roots = [
+        Path(os.getenv("TRUCKER_TENANTS_DATA_DIR", "/srv/trucker-ye/data/tenants")).resolve(),
+        Path("/srv/trucker-ye/data").resolve(),
+    ]
+    if not _is_prod_runtime():
+        allowed_roots.append(Path("/tmp").resolve())
+    if not any(root == resolved or root in resolved.parents for root in allowed_roots):
+        raise ValueError(
+            "SQLite DSN path must reside strictly within TRUCKER_TENANTS_DATA_DIR (/srv/trucker-ye/data/)."
+        )
+    return str(resolved)
+
+
+def _validate_external_pg_host(hostname: str) -> None:
+    if os.getenv("TRUCKER_ALLOW_PRIVATE_EXTERNAL_DB", "").strip().lower() == "true":
+        return
+    host_l = hostname.strip().lower().rstrip(".")
+    if host_l in {"localhost", "localhost.localdomain", "metadata.google.internal", "0.0.0.0", "::1"} or host_l.endswith(
+        (".localhost", ".local", ".internal")
+    ):
+        raise ValueError("External PostgreSQL DSN cannot target loopback or internal metadata hosts.")
+    try:
+        ip_obj = ipaddress.ip_address(host_l)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            raise ValueError("External PostgreSQL DSN cannot target private or loopback IP addresses.")
+    except ValueError as exc:
+        if "External PostgreSQL DSN" in str(exc):
+            raise
+        try:
+            infos = socket.getaddrinfo(host_l, 5432, proto=socket.IPPROTO_TCP)
+        except socket.gaierror:
+            return
+        for info in infos:
+            addr = str(info[4][0]).split("%", 1)[0]
+            try:
+                ip_obj = ipaddress.ip_address(addr)
+                if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                    raise ValueError("External PostgreSQL hostname resolves to a private or loopback IP.")
+            except ValueError as inner:
+                if "External PostgreSQL" in str(inner):
+                    raise
+
+
 def normalize_async_dsn(raw_dsn: str) -> tuple[str, str]:
     """Validate and normalize a DSN to an async SQLAlchemy URL; returns (engine_name, async_url)."""
     cleaned = raw_dsn.strip()
@@ -377,28 +440,29 @@ def normalize_async_dsn(raw_dsn: str) -> tuple[str, str]:
     lower = cleaned.lower()
     if lower.startswith("sqlite+aiosqlite:///"):
         file_path = cleaned[len("sqlite+aiosqlite:///") :]
-        if not file_path or ".." in file_path or "\x00" in file_path:
-            raise ValueError("Invalid SQLite path in DSN.")
-        return "sqlite", cleaned
+        safe_path = _validate_sqlite_path_confined(file_path)
+        return "sqlite", f"sqlite+aiosqlite:///{safe_path}"
     if lower.startswith("sqlite:///"):
         file_path = cleaned[len("sqlite:///") :]
-        if not file_path or ".." in file_path or "\x00" in file_path:
-            raise ValueError("Invalid SQLite path in DSN.")
-        return "sqlite", f"sqlite+aiosqlite:///{file_path}"
+        safe_path = _validate_sqlite_path_confined(file_path)
+        return "sqlite", f"sqlite+aiosqlite:///{safe_path}"
     if lower.startswith("postgresql+asyncpg://"):
         parsed = urlparse(cleaned.replace("postgresql+asyncpg://", "postgresql://", 1))
         if not parsed.hostname:
             raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        _validate_external_pg_host(parsed.hostname)
         return "postgresql", cleaned
     if lower.startswith("postgresql://"):
         parsed = urlparse(cleaned)
         if not parsed.hostname:
             raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        _validate_external_pg_host(parsed.hostname)
         return "postgresql", cleaned.replace("postgresql://", "postgresql+asyncpg://", 1)
     if lower.startswith("postgres://"):
         parsed = urlparse(cleaned.replace("postgres://", "postgresql://", 1))
         if not parsed.hostname:
             raise ValueError("PostgreSQL DSN must contain a valid hostname.")
+        _validate_external_pg_host(parsed.hostname)
         return "postgresql", cleaned.replace("postgres://", "postgresql+asyncpg://", 1)
 
     raise ValueError("Unsupported DSN scheme. Use postgresql://, postgresql+asyncpg://, or sqlite:///.")
@@ -704,6 +768,7 @@ class TenantDbRouter:
     def __init__(self, max_cached: int = 48) -> None:
         self._max_cached = max_cached
         self._cache: dict[str, tuple[str, AsyncEngine, async_sessionmaker[AsyncSession]]] = {}
+        self._lock = asyncio.Lock()
 
     def resolve_dsn_for_config(self, config: TenantDbConfig) -> str | None:
         if config.isolation_mode == "ISOLATED_LOCAL_DB":
@@ -742,39 +807,40 @@ class TenantDbRouter:
         if not dsn:
             return None
         dsn_hash = hashlib.sha256(dsn.encode("utf-8")).hexdigest()[:16]
-        cached = self._cache.get(config.tenant_slug)
-        if cached and cached[0] == dsn_hash:
-            return cached[2]
-        if cached:
-            await cached[1].dispose()
-            self._cache.pop(config.tenant_slug, None)
+        async with self._lock:
+            cached = self._cache.get(config.tenant_slug)
+            if cached and cached[0] == dsn_hash:
+                return cached[2]
+            if cached:
+                await cached[1].dispose()
+                self._cache.pop(config.tenant_slug, None)
 
-        if len(self._cache) >= self._max_cached:
-            oldest_key = next(iter(self._cache))
-            _, old_eng, _ = self._cache.pop(oldest_key)
-            await old_eng.dispose()
+            if len(self._cache) >= self._max_cached:
+                oldest_key = next(iter(self._cache))
+                _, old_eng, _ = self._cache.pop(oldest_key)
+                await old_eng.dispose()
 
-        if dsn.startswith("sqlite"):
-            eng = create_async_engine(dsn, echo=False)
-        else:
-            dsn, pg_connect_args = enforce_external_postgres_tls(
-                dsn, tls_mode=getattr(config, "tls_mode", "require") or "require"
-            )
-            eng = create_async_engine(
-                dsn,
-                echo=False,
-                pool_size=5,
-                max_overflow=5,
-                pool_pre_ping=True,
-                connect_args=pg_connect_args,
-            )
+            if dsn.startswith("sqlite"):
+                eng = create_async_engine(dsn, echo=False)
+            else:
+                dsn, pg_connect_args = enforce_external_postgres_tls(
+                    dsn, tls_mode=getattr(config, "tls_mode", "require") or "require"
+                )
+                eng = create_async_engine(
+                    dsn,
+                    echo=False,
+                    pool_size=5,
+                    max_overflow=5,
+                    pool_pre_ping=True,
+                    connect_args=pg_connect_args,
+                )
 
-        if bootstrap:
-            await bootstrap_tenant_engine_schema(eng)
+            if bootstrap:
+                await bootstrap_tenant_engine_schema(eng)
 
-        factory = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False, autoflush=False)
-        self._cache[config.tenant_slug] = (dsn_hash, eng, factory)
-        return factory
+            factory = async_sessionmaker(bind=eng, class_=AsyncSession, expire_on_commit=False, autoflush=False)
+            self._cache[config.tenant_slug] = (dsn_hash, eng, factory)
+            return factory
 
     async def dispose_tenant(self, slug: str) -> None:
         entry = self._cache.pop(slug, None)
@@ -790,12 +856,30 @@ class TenantDbRouter:
 tenant_db_router = TenantDbRouter()
 
 
+def _extract_verified_jwt_claims(request: Request) -> dict[str, Any] | None:
+    """Decode Bearer HS256 JWT if present; returns None for unauthenticated requests."""
+    auth_header = request.headers.get("authorization") or ""
+    if not auth_header.lower().startswith("bearer "):
+        return None
+    token = auth_header[7:].strip()
+    if not token:
+        return None
+    try:
+        from jose import jwt as jose_jwt
+
+        from apps.api_python.accounting_auth import JWT_ALGORITHM, get_verified_jwt_secret
+
+        return jose_jwt.decode(token, get_verified_jwt_secret(), algorithms=[JWT_ALGORITHM])
+    except Exception:
+        return None
+
+
 async def resolve_tenant_context_from_request(
     request: Request,
     central_session: AsyncSession,
     explicit_slug: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve tenant deterministically: Custom Domain -> Subdomain -> Explicit Slug -> Platform Default."""
+    """Resolve tenant deterministically: verified JWT tenant -> Custom Domain -> Subdomain -> Explicit Slug -> Platform Default."""
     raw_host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
     custom_hdr = normalize_custom_domain(request.headers.get("x-trucker-custom-domain"))
     sub_hdr = (request.headers.get("x-trucker-tenant-subdomain") or "").strip().lower() or None
@@ -807,6 +891,83 @@ async def resolve_tenant_context_from_request(
     )
 
     host_info = parse_host_routing(raw_host)
+
+    # SEC-009: Bind non-privileged authenticated callers strictly to their verified JWT tenant.
+    claims = _extract_verified_jwt_claims(request)
+    if claims:
+        role = str(claims.get("role") or "").strip().upper()
+        if role not in {"SUPER_ADMIN", "PLATFORM_OPS"}:
+            jwt_slug = sanitize_tenant_slug(str(claims.get("tenant_slug") or ""))
+            jwt_tid = str(claims.get("tenant_id") or "").strip()
+            if slug_hint and jwt_slug and slug_hint.lower() != jwt_slug.lower():
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Cross-tenant header/query override blocked.",
+                )
+            sub_candidate = sub_hdr or host_info.get("subdomain")
+            if (
+                sub_candidate
+                and sub_candidate not in RESERVED_SUBDOMAINS
+                and jwt_slug
+                and sub_candidate.lower() != jwt_slug.lower()
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Forbidden: Cross-tenant subdomain override blocked.",
+                )
+            custom_candidate = custom_hdr or host_info.get("custom_domain")
+            if custom_candidate:
+                c_cfg = await central_session.scalar(
+                    select(TenantDbConfig).where(
+                        func.lower(TenantDbConfig.custom_domain) == custom_candidate
+                    )
+                )
+                if c_cfg and jwt_slug and c_cfg.tenant_slug.lower() != jwt_slug.lower():
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Forbidden: Cross-tenant custom domain override blocked.",
+                    )
+            if jwt_slug:
+                tenant = await central_session.scalar(
+                    select(Tenant).where(func.lower(Tenant.slug) == jwt_slug.lower())
+                )
+                cfg = await central_session.scalar(
+                    select(TenantDbConfig).where(
+                        func.lower(TenantDbConfig.tenant_slug) == jwt_slug.lower()
+                    )
+                )
+                if tenant or cfg:
+                    return {
+                        "resolved_by": "VERIFIED_JWT",
+                        "tenant": tenant,
+                        "config": cfg,
+                        "host_info": host_info,
+                    }
+            if jwt_tid:
+                try:
+                    import uuid as _uuid
+
+                    tenant = await central_session.scalar(
+                        select(Tenant).where(Tenant.id == _uuid.UUID(jwt_tid))
+                    )
+                    if tenant:
+                        cfg = await central_session.scalar(
+                            select(TenantDbConfig).where(
+                                func.lower(TenantDbConfig.tenant_slug) == tenant.slug.lower()
+                            )
+                        )
+                        return {
+                            "resolved_by": "VERIFIED_JWT",
+                            "tenant": tenant,
+                            "config": cfg,
+                            "host_info": host_info,
+                        }
+                except ValueError:
+                    pass
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: Authenticated caller missing valid tenant scope.",
+            )
 
     # 1. Custom Domain
     custom_domain = custom_hdr or host_info.get("custom_domain")

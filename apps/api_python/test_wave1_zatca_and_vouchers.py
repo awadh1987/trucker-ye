@@ -194,6 +194,7 @@ async def test_gapless_voucher_sequence_and_1010_vs_1000_segregation() -> None:
                 description_en="Escrow deposit #1",
                 description_ar="إيداع ضمان 1",
                 entry_date=date(2026, 12, 29),
+                allow_control_account_posting=True,
                 lines=[
                     JournalLineInput(account_code="1010", debit_cents=50_000),
                     JournalLineInput(account_code="2100", credit_cents=50_000),
@@ -206,6 +207,7 @@ async def test_gapless_voucher_sequence_and_1010_vs_1000_segregation() -> None:
                 description_en="Escrow deposit #2",
                 description_ar="إيداع ضمان 2",
                 entry_date=date(2026, 12, 29),
+                allow_control_account_posting=True,
                 lines=[
                     JournalLineInput(account_code="1010", debit_cents=25_000),
                     JournalLineInput(account_code="2100", credit_cents=25_000),
@@ -218,6 +220,7 @@ async def test_gapless_voucher_sequence_and_1010_vs_1000_segregation() -> None:
                 description_en="Operating payout B #1",
                 description_ar="صرف تشغيلي ب 1",
                 entry_date=date(2026, 12, 29),
+                allow_control_account_posting=True,
                 lines=[
                     JournalLineInput(account_code="2000", debit_cents=10_000),
                     JournalLineInput(account_code="1000", credit_cents=10_000),
@@ -226,6 +229,36 @@ async def test_gapless_voucher_sequence_and_1010_vs_1000_segregation() -> None:
             assert v1.entry_number == "ESC-2026-000001"
             assert v2.entry_number == "ESC-2026-000002"
             assert opx_b1.entry_number == "OPX-2026-000001"
+
+            # SEC-006: Direct posting to control accounts MUST be blocked by default
+            with pytest.raises(AccountingError):
+                await AccountingService.post_balanced_voucher(
+                    s,
+                    tenant_id=tenant_a.id,
+                    journal_scope="OPERATING_1000",
+                    description_en="Direct control account bypass attempt",
+                    description_ar="محاولة تجاوز حساب رقابي",
+                    entry_date=date(2026, 12, 29),
+                    lines=[
+                        JournalLineInput(account_code="2000", debit_cents=10_000),
+                        JournalLineInput(account_code="1000", credit_cents=10_000),
+                    ],
+                )
+
+            # SEC-006: Cross-tenant ledger line poisoning MUST be rejected
+            with pytest.raises(PermissionError, match="Cross-tenant"):
+                await AccountingService.post_balanced_voucher(
+                    s,
+                    tenant_id=tenant_a.id,
+                    journal_scope="OPERATING_1000",
+                    description_en="Cross-tenant poison attempt",
+                    description_ar="تسميم دفتر أستاذ",
+                    entry_date=date(2026, 12, 29),
+                    lines=[
+                        JournalLineInput(account_code="5010", debit_cents=5_000, tenant_id=tenant_b.id),
+                        JournalLineInput(account_code="1000", credit_cents=5_000),
+                    ],
+                )
 
             # Direct commingling between 1010 and 1000 MUST be blocked
             with pytest.raises(AccountingError, match="commingling"):

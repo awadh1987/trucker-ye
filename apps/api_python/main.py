@@ -24,8 +24,10 @@ import redis.asyncio as aioredis
 from fastapi import (
     Depends,
     FastAPI,
+    Header,
     HTTPException,
     Query,
+    Request,
     WebSocket,
     WebSocketDisconnect,
     status,
@@ -38,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from apps.api_python.accounting_auth import (
     VerifiedAccountingActor,
     enforce_tenant_scope,
+    get_verified_accounting_actor,
     require_accounting_poster,
     require_accounting_reader,
     require_treasury_admin,
@@ -70,6 +73,7 @@ from apps.api_python.models import (
     LocaleCode,
     LogisticsHub,
     PeriodStatus,
+    Shipment,
     Truck,
     bootstrap_database,
     engine,
@@ -89,13 +93,15 @@ from apps.api_python.communications_router import router as communications_route
 
 REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 GPS_PUBSUB_CHANNEL = "trucker:gps:live:v1"
+from apps.api_python.accounting_auth import is_production_env
+
 DEFAULT_CORS_ORIGINS = [
     "https://trucker-ye.online",
     "https://driver.trucker-ye.online",
     "https://shipper.trucker-ye.online",
     "https://market.trucker-ye.online",
     "https://api.trucker-ye.online",
-    "http://localhost:3000",
+    *([] if is_production_env() else ["http://localhost:3000"]),
 ]
 
 
@@ -296,14 +302,18 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         await engine.dispose()
 
 
+_IS_PROD_DOCS = is_production_env()
 app = FastAPI(
-    title="Trucker OS API â€” trucker-ye.online",
+    title="Trucker OS API — trucker-ye.online",
     version="3.0.0",
     description=(
         "Bilingual (Arabic RTL / English LTR), Multi-Currency (USD, SAR, YER Aden, YER Sana'a, AED, QAR, KWD, BHD, OMR, EUR, GBP, CNY, TRY, EGP, JOD, INR) "
         "Freight Marketplace, Omni-Search, TMS, WMS 3D Load Builder, Live GPS Control Tower, "
         "Autonomous AI Agents, and US GAAP Accounting Engine."
     ),
+    docs_url=None if _IS_PROD_DOCS else "/docs",
+    redoc_url=None if _IS_PROD_DOCS else "/redoc",
+    openapi_url=None if _IS_PROD_DOCS else "/openapi.json",
     lifespan=lifespan,
 )
 
@@ -404,11 +414,11 @@ async def readiness_check(
     bind = session.get_bind()
     dialect_name = bind.dialect.name if bind is not None else "unknown"
     if dialect_name == "sqlite":
-        db_ok = await session.scalar(text("SELECT 1"))
-        db_status = f"sqlite:{db_ok}"
+        await session.scalar(text("SELECT 1"))
+        db_status = "ok"
     else:
-        pg_version = await session.scalar(text("SELECT postgis_lib_version()"))
-        db_status = str(pg_version)
+        await session.scalar(text("SELECT 1"))
+        db_status = "ok"
     redis_pong = False
     if redis_client is not None:
         with contextlib.suppress(Exception):
@@ -889,13 +899,70 @@ async def simulate_accounting_action(
 # ==============================================================================
 
 
+def _resolve_telemetry_actor(
+    conn: Request | WebSocket,
+    authorization: str | None = None,
+    query_token: str | None = None,
+) -> VerifiedAccountingActor:
+    """Authenticate telemetry HTTP/WS callers via Bearer JWT, trucker_sid cookie, or WS query token."""
+    from apps.api_python.auth_profile_router import _resolve_session_record
+
+    raw_auth = (authorization or conn.headers.get("authorization") or "").strip()
+    if not raw_auth:
+        cookie_tok = conn.cookies.get("trucker_sid")
+        if cookie_tok:
+            raw_auth = f"Bearer {cookie_tok}"
+        elif query_token:
+            raw_auth = f"Bearer {query_token.strip()}"
+    if not raw_auth:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication required for GPS telemetry.",
+        )
+
+    sess_rec = _resolve_session_record(raw_auth)
+    if sess_rec:
+        try:
+            uid = uuid.UUID(str(sess_rec["user_id"]))
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid telemetry session user.",
+            ) from exc
+        raw_tid = sess_rec.get("tenant_id")
+        tid: uuid.UUID | None = None
+        if raw_tid:
+            with contextlib.suppress(ValueError):
+                tid = uuid.UUID(str(raw_tid))
+        return VerifiedAccountingActor(
+            user_id=uid,
+            email="",
+            role=str(sess_rec.get("role") or "DRIVER").strip().upper(),
+            tenant_id=tid,
+            tenant_slug=str(sess_rec.get("tenant_slug") or "").strip().lower(),
+        )
+
+    return get_verified_accounting_actor(conn, authorization=raw_auth)  # type: ignore[arg-type]
+
+
 @app.post("/api/v2/telemetry/ping", status_code=status.HTTP_202_ACCEPTED, tags=["GPS Control Tower"])
 async def ingest_gps_ping_http(
     ping: GpsTelemetryPayload,
+    request: Request,
+    authorization: str | None = Header(default=None),
     session: AsyncSession = Depends(get_async_session),
     redis_client: aioredis.Redis = Depends(get_redis),
 ) -> dict[str, Any]:
-    """HTTP ingestion endpoint for 10-second driver GPS telemetry pings."""
+    """Authenticated HTTP ingestion endpoint for 10-second driver GPS telemetry pings."""
+    actor = _resolve_telemetry_actor(request, authorization=authorization)
+    truck = await session.scalar(select(Truck).where(Truck.id == ping.truck_id))
+    if truck is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Truck not found.")
+    if actor.role not in {"SUPER_ADMIN", "PLATFORM_OPS"} and truck.carrier_tenant_id != actor.tenant_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: cannot ingest GPS telemetry for another tenant's truck.",
+        )
     return await persist_and_publish_gps_ping(session, redis_client, ping)
 
 
@@ -904,14 +971,40 @@ async def gps_control_tower_websocket(
     websocket: WebSocket,
     truck_id: uuid.UUID | None = Query(default=None),
     shipment_id: uuid.UUID | None = Query(default=None),
+    token: str | None = Query(default=None),
 ) -> None:
-    """Live GPS WebSocket room supporting Control Tower viewers and driver ping streaming."""
+    """Authenticated, tenant-scoped live GPS WebSocket Control Tower stream."""
+    try:
+        actor = _resolve_telemetry_actor(websocket, query_token=token)
+    except HTTPException:
+        await websocket.close(code=1008)
+        return
+
+    is_privileged = actor.role in {"SUPER_ADMIN", "PLATFORM_OPS"}
+    if not is_privileged and actor.tenant_id is None:
+        await websocket.close(code=1008)
+        return
+
     if shipment_id is not None:
+        if not is_privileged:
+            async with AsyncSessionLocal() as session:
+                shp = await session.scalar(select(Shipment).where(Shipment.id == shipment_id))
+            if shp is None or shp.shipper_tenant_id != actor.tenant_id:
+                await websocket.close(code=1008)
+                return
         room_key = f"shipment:{shipment_id}"
     elif truck_id is not None:
+        if not is_privileged:
+            async with AsyncSessionLocal() as session:
+                trk = await session.scalar(select(Truck).where(Truck.id == truck_id))
+            if trk is None or trk.carrier_tenant_id != actor.tenant_id:
+                await websocket.close(code=1008)
+                return
         room_key = f"truck:{truck_id}"
-    else:
+    elif is_privileged:
         room_key = "all"
+    else:
+        room_key = f"tenant:{actor.tenant_id}"
 
     await gps_manager.connect(websocket, room_key)
     redis_client: aioredis.Redis = websocket.app.state.redis
@@ -932,6 +1025,16 @@ async def gps_control_tower_websocket(
 
             ping = GpsTelemetryPayload.model_validate(raw_message)
             async with AsyncSessionLocal() as session:
+                trk = await session.scalar(select(Truck).where(Truck.id == ping.truck_id))
+                if trk is None:
+                    await websocket.send_json({"event": "ERROR", "detail": "Truck not found."})
+                    continue
+                if not is_privileged and trk.carrier_tenant_id != actor.tenant_id:
+                    await websocket.send_json(
+                        {"event": "ERROR", "detail": "Forbidden: cross-tenant telemetry rejected."}
+                    )
+                    await websocket.close(code=1008)
+                    return
                 published = await persist_and_publish_gps_ping(session, redis_client, ping)
             await websocket.send_json({"event": "PING_ACK", "recorded_at": published["recorded_at"]})
     except WebSocketDisconnect:

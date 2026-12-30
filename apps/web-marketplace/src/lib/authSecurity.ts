@@ -89,11 +89,53 @@ function getRevokedTokensSet(): Set<string> {
   return globalForAuth.__truckerRevokedTokens;
 }
 
+function getUserRevokedBeforeFilePath(): string {
+  return (
+    process.env.TRUCKER_REVOCATION_STATE_PATH?.trim() ||
+    '/srv/trucker-ye/data/user_session_revocations.json'
+  );
+}
+
 function getUserRevokedBeforeMap(): Map<string, number> {
   if (!globalForAuth.__truckerUserRevokedBefore) {
-    globalForAuth.__truckerUserRevokedBefore = new Map<string, number>();
+    const map = new Map<string, number>();
+    try {
+      const fp = getUserRevokedBeforeFilePath();
+      if (fs.existsSync(fp)) {
+        const raw = JSON.parse(fs.readFileSync(fp, 'utf8')) as Record<string, unknown>;
+        if (raw && typeof raw === 'object') {
+          for (const [uid, ts] of Object.entries(raw)) {
+            if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+              map.set(uid, ts);
+            }
+          }
+        }
+      }
+    } catch {
+      // Fail soft when state file is unreadable in isolated test runs
+    }
+    globalForAuth.__truckerUserRevokedBefore = map;
   }
   return globalForAuth.__truckerUserRevokedBefore;
+}
+
+function persistUserRevokedBeforeMap(map: Map<string, number>): void {
+  try {
+    const fp = getUserRevokedBeforeFilePath();
+    const dir = path.dirname(fp);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    }
+    const obj: Record<string, number> = {};
+    for (const [uid, ts] of map.entries()) {
+      obj[uid] = ts;
+    }
+    const tmp = `${fp}.tmp.${process.pid}.${Date.now()}`;
+    fs.writeFileSync(tmp, `${JSON.stringify(obj)}\n`, { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, fp);
+  } catch {
+    // Non-fatal in read-only test sandboxes; in-memory revocation still active
+  }
 }
 
 function deriveSessionCookieKeyBytes(): Buffer {
@@ -305,7 +347,9 @@ export function revokeAllUserSessions(userId: string): number {
       count += 1;
     }
   }
-  getUserRevokedBeforeMap().set(userId, Math.floor(Date.now() / 1000) + 1);
+  const revMap = getUserRevokedBeforeMap();
+  revMap.set(userId, Math.floor(Date.now() / 1000) + 1);
+  persistUserRevokedBeforeMap(revMap);
   return count;
 }
 

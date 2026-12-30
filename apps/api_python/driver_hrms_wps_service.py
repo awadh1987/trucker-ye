@@ -18,10 +18,16 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from apps.api_python.models import DriverContractWps
+from apps.api_python.models import (
+    AccountingAuditLog,
+    DriverContractWps,
+    User,
+    UserRole,
+    WpsPayrollRun,
+)
 
 ALLOWED_HRMS_TENANT_SCOPES = frozenset(
     {"CARRIER_FLEET", "FREIGHT_FORWARDER_3PL", "UN_NGO_HUMANITARIAN"}
@@ -56,6 +62,18 @@ class WpsComplianceError(DriverHrmsError):
 
 class InvalidIbanError(WpsComplianceError):
     """Raised when a bank IBAN fails regional format or ISO 13616 mod-97 checksum validation."""
+
+
+class DuplicatePayrollRunError(DriverHrmsError):
+    """Raised when a WPS payroll run for (tenant, pay_period, establishment_id) already exists/was exported."""
+
+
+_WPS_FINANCE_ROLES: tuple[UserRole, ...] = (
+    UserRole.SUPER_ADMIN,
+    UserRole.CARRIER_ADMIN,
+    UserRole.SHIPPER_ADMIN,
+    UserRole.ACCOUNTANT,
+)
 
 
 def _iso13616_mod97_valid(iban: str) -> bool:
@@ -219,6 +237,14 @@ def compute_driver_wps_pay(contract: DriverContractWps) -> dict[str, Any]:
     }
 
 
+def _safe_csv_cell(raw: Any) -> str:
+    """Neutralize Excel/Calc formula injection (CWE-1236) on exported text cells."""
+    s = str(raw if raw is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return f"'{s}"
+    return s
+
+
 def _fmt_cents(cents: int) -> str:
     return f"{Decimal(cents) / Decimal(100):.2f}"
 
@@ -290,6 +316,11 @@ def generate_wps_payroll_file(
     total_deductions = sum(p["total_deductions_cents"] for _, _, p, _ in included_rows)
     total_net = sum(p["net_pay_cents"] for _, _, p, _ in included_rows)
     total_fee = sum(p["wps_processing_fee_cents"] for _, _, p, _ in included_rows)
+    distinct_currencies = {str(c.currency_code or "").upper() for c, _, _, _ in included_rows if c.currency_code}
+    if len(distinct_currencies) > 1:
+        raise ValueError(
+            f"WPS export cannot sum mixed currencies in a single batch: {sorted(distinct_currencies)}."
+        )
     primary_currency = included_rows[0][0].currency_code if included_rows else "SAR"
 
     if fmt == "SIF":
@@ -356,14 +387,14 @@ def generate_wps_payroll_file(
         for c, comp, pay, valid_iban in included_rows:
             writer.writerow(
                 [
-                    c.employee_code,
-                    c.driver_name_en,
-                    c.driver_name_ar,
-                    c.tenant_scope_type,
-                    c.identity_number,
-                    valid_iban,
-                    c.bank_code.upper(),
-                    c.currency_code,
+                    _safe_csv_cell(c.employee_code),
+                    _safe_csv_cell(c.driver_name_en),
+                    _safe_csv_cell(c.driver_name_ar),
+                    _safe_csv_cell(c.tenant_scope_type),
+                    _safe_csv_cell(c.identity_number),
+                    _safe_csv_cell(valid_iban),
+                    _safe_csv_cell(c.bank_code.upper()),
+                    _safe_csv_cell(c.currency_code),
                     _fmt_cents(pay["base_salary_cents"]),
                     _fmt_cents(pay["housing_allowance_cents"]),
                     _fmt_cents(pay["transport_allowance_cents"]),
@@ -371,7 +402,7 @@ def generate_wps_payroll_file(
                     _fmt_cents(pay["fuel_advance_deduction_cents"]),
                     _fmt_cents(pay["other_deduction_cents"]),
                     _fmt_cents(pay["net_pay_cents"]),
-                    comp["overall_status"],
+                    _safe_csv_cell(comp["overall_status"]),
                 ]
             )
         content = buf.getvalue()
@@ -637,6 +668,178 @@ class DriverHrmsWpsService:
             "projected_monthly_net_wps_cents": total_net_cents,
             "alerts": alerts,
         }
+
+    @staticmethod
+    async def create_payroll_run(
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID,
+        pay_period: str,
+        establishment_id: str,
+        bank_routing_code: str,
+        export_format: str,
+        created_by_user_id: uuid.UUID,
+    ) -> WpsPayrollRun:
+        est = establishment_id.strip()
+        existing = await session.scalar(
+            select(WpsPayrollRun).where(
+                WpsPayrollRun.tenant_id == tenant_id,
+                WpsPayrollRun.pay_period == pay_period,
+                WpsPayrollRun.establishment_id == est,
+            )
+        )
+        if existing is not None:
+            raise DuplicatePayrollRunError(
+                f"WPS payroll run already exists for {pay_period} / {est} (status: {existing.status})."
+            )
+        run = WpsPayrollRun(
+            tenant_id=tenant_id,
+            pay_period=pay_period,
+            establishment_id=est,
+            bank_routing_code=bank_routing_code.strip().upper(),
+            export_format=export_format.strip().upper(),
+            status="PENDING_APPROVAL",
+            created_by_user_id=created_by_user_id,
+        )
+        session.add(run)
+        await session.flush()
+        return run
+
+    @staticmethod
+    async def resolve_server_sod_context(
+        session: AsyncSession,
+        *,
+        tenant_id: uuid.UUID,
+        pay_period: str,
+        establishment_id: str,
+    ) -> tuple[WpsPayrollRun | None, list[uuid.UUID], int]:
+        """Derive authoritative maker ID(s) and active finance user count from PostgreSQL."""
+        est = establishment_id.strip()
+        existing_run = await session.scalar(
+            select(WpsPayrollRun).where(
+                WpsPayrollRun.tenant_id == tenant_id,
+                WpsPayrollRun.pay_period == pay_period,
+                WpsPayrollRun.establishment_id == est,
+            )
+        )
+        if existing_run is not None and existing_run.status == "EXPORTED":
+            raise DuplicatePayrollRunError(
+                f"WPS payroll run for {pay_period} / {est} was already exported (duplicate blocked)."
+            )
+
+        maker_ids: list[uuid.UUID] = []
+        if existing_run is not None:
+            maker_ids.append(existing_run.created_by_user_id)
+        else:
+            contract_makers = (
+                await session.scalars(
+                    select(DriverContractWps.created_by_user_id).where(
+                        DriverContractWps.tenant_id == tenant_id,
+                        DriverContractWps.is_active.is_(True),
+                        DriverContractWps.created_by_user_id.is_not(None),
+                    )
+                )
+            ).all()
+            seen: set[uuid.UUID] = set()
+            for uid in contract_makers:
+                if uid is not None and uid not in seen:
+                    seen.add(uid)
+                    maker_ids.append(uid)
+
+        db_count = int(
+            (
+                await session.scalar(
+                    select(func.count(User.id)).where(
+                        User.tenant_id == tenant_id,
+                        User.is_active.is_(True),
+                        User.role.in_(_WPS_FINANCE_ROLES),
+                    )
+                )
+            )
+            or 0
+        )
+        # Fail safe: if tenant has no user rows in an isolated fixture, never allow self-override
+        active_finance_users = db_count if db_count > 0 else 2
+        return existing_run, maker_ids, active_finance_users
+
+    @staticmethod
+    async def record_exported_payroll_run(
+        session: AsyncSession,
+        *,
+        existing_run: WpsPayrollRun | None,
+        tenant_id: uuid.UUID,
+        pay_period: str,
+        establishment_id: str,
+        bank_routing_code: str,
+        export_format: str,
+        batch: dict[str, Any],
+        maker_user_id: uuid.UUID,
+        checker_user_id: uuid.UUID,
+        checker_role: str,
+        override_used: bool,
+        override_reason: str = "",
+    ) -> tuple[WpsPayrollRun, str]:
+        now = datetime.now(timezone.utc)
+        raw_content = str(batch.get("file_content") or batch.get("content") or "")
+        file_sha = hashlib.sha256(raw_content.encode("utf-8")).hexdigest()
+        included_count = int(batch.get("included_count") or 0)
+        total_net_cents = int(batch.get("total_net_cents") or 0)
+        est = establishment_id.strip()
+
+        if existing_run is None:
+            run = WpsPayrollRun(
+                tenant_id=tenant_id,
+                pay_period=pay_period,
+                establishment_id=est,
+                bank_routing_code=bank_routing_code.strip().upper(),
+                export_format=export_format.strip().upper(),
+                status="EXPORTED",
+                included_count=included_count,
+                total_net_cents=total_net_cents,
+                file_sha256=file_sha,
+                created_by_user_id=maker_user_id,
+                approved_by_user_id=checker_user_id,
+                exported_by_user_id=checker_user_id,
+                override_used=override_used,
+                override_reason=(override_reason.strip()[:240] or None) if override_used else None,
+                approved_at=now,
+                exported_at=now,
+            )
+            session.add(run)
+        else:
+            run = existing_run
+            run.status = "EXPORTED"
+            run.included_count = included_count
+            run.total_net_cents = total_net_cents
+            run.file_sha256 = file_sha
+            run.approved_by_user_id = checker_user_id
+            run.exported_by_user_id = checker_user_id
+            run.override_used = override_used
+            run.override_reason = (override_reason.strip()[:240] or None) if override_used else None
+            run.approved_at = now
+            run.exported_at = now
+
+        await session.flush()
+        session.add(
+            AccountingAuditLog(
+                tenant_id=tenant_id,
+                actor_user_id=checker_user_id,
+                actor_role=checker_role,
+                action="WPS_PAYROLL_EXPORTED",
+                entity_type="WPS_PAYROLL_RUN",
+                entity_id=str(run.id),
+                after_json={
+                    "pay_period": pay_period,
+                    "establishment_id": est,
+                    "included_count": included_count,
+                    "total_net_cents": total_net_cents,
+                    "file_sha256": file_sha,
+                    "override_used": override_used,
+                },
+            )
+        )
+        await session.commit()
+        return run, file_sha
 
     @staticmethod
     async def export_wps_batch(

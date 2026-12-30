@@ -25,17 +25,20 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Request, Upload
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from apps.api_python.auth_profile_router import _resolve_session_user_id
+from apps.api_python.accounting_auth import get_verified_accounting_actor
+from apps.api_python.auth_profile_router import _resolve_session_record
 
 router = APIRouter(prefix="/api/v2", tags=["Phase 6 Communications & Notifications"])
 
 MAX_CHAT_MEDIA_BYTES = 8 * 1024 * 1024  # 8 MB strict cap
 SAFE_MEDIA_FILENAME_RE = re.compile(r"^att_[a-f0-9]{24}\.(pdf|jpg|png|webp)$")
+_PRIVILEGED_COMMS_ROLES = frozenset({"SUPER_ADMIN", "PLATFORM_OPS"})
 
 _MESSAGES: list[dict[str, Any]] = []
 _ATTACHMENTS: list[dict[str, Any]] = []
 _NOTIFICATIONS: list[dict[str, Any]] = []
 _OUTBOX: list[dict[str, Any]] = []
+_THREAD_TENANTS: dict[str, str] = {}
 
 
 def _require_auth_viewer(request: Request) -> dict[str, Any]:
@@ -44,17 +47,42 @@ def _require_auth_viewer(request: Request) -> dict[str, Any]:
         cookie_tok = request.cookies.get("trucker_sid")
         if cookie_tok:
             auth_header = f"Bearer {cookie_tok}"
-    uid = _resolve_session_user_id(auth_header)
-    if not uid:
+    rec = _resolve_session_record(auth_header)
+    if rec:
+        return {
+            "user_id": str(rec.get("user_id") or ""),
+            "tenant_id": str(rec.get("tenant_id") or "") or None,
+            "tenant_slug": str(rec.get("tenant_slug") or "").strip().lower() or None,
+            "role": str(rec.get("role") or "USER").strip().upper(),
+        }
+    if auth_header:
+        actor = get_verified_accounting_actor(request, authorization=auth_header)
+        return {
+            "user_id": str(actor.user_id),
+            "tenant_id": str(actor.tenant_id) if actor.tenant_id else None,
+            "tenant_slug": (actor.tenant_slug or "").strip().lower() or None,
+            "role": actor.role.strip().upper(),
+        }
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required for communications and notifications.",
+    )
+
+
+def _is_privileged_viewer(viewer: dict[str, Any]) -> bool:
+    return (viewer.get("role") or "").upper() in _PRIVILEGED_COMMS_ROLES
+
+
+def _assert_operation_access(operation_id: str, viewer: dict[str, Any]) -> None:
+    if _is_privileged_viewer(viewer):
+        return
+    viewer_slug = (viewer.get("tenant_slug") or "").strip().lower()
+    owner_slug = _THREAD_TENANTS.get(operation_id)
+    if owner_slug and (not viewer_slug or owner_slug != viewer_slug):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication required for communications and notifications.",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Forbidden: operation thread belongs to another organization.",
         )
-    return {
-        "user_id": uid,
-        "tenant_slug": request.headers.get("x-tenant-slug", "").strip() or None,
-        "role": request.headers.get("x-user-role", "USER").strip().upper(),
-    }
 
 
 def _can_access_notification(item: dict[str, Any], viewer: dict[str, Any]) -> bool:
@@ -113,6 +141,12 @@ def _verify_whatsapp_hmac(raw_body: bytes, sig_header: str | None) -> str:
                 detail="Invalid WhatsApp webhook HMAC-SHA256 signature.",
             )
         return "HMAC_VERIFIED"
+    for var in ("TRUCKER_ENV", "APP_ENV", "ENV", "NODE_ENV"):
+        if (os.getenv(var) or "").strip().lower() in {"prod", "production"}:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WHATSAPP_APP_SECRET is required in production (fail closed).",
+            )
     if sig and not re.match(r"^sha256=[a-f0-9]{64}$", sig, re.IGNORECASE):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -196,9 +230,22 @@ class NotificationReadRequest(BaseModel):
 
 @router.get("/communications/threads/{operation_id}")
 async def get_operation_thread(operation_id: str, request: Request) -> dict[str, Any]:
-    _require_auth_viewer(request)
-    msgs = [m for m in _MESSAGES if m["operationId"] == operation_id]
-    atts = [a for a in _ATTACHMENTS if a["operationId"] == operation_id]
+    viewer = _require_auth_viewer(request)
+    _assert_operation_access(operation_id, viewer)
+    privileged = _is_privileged_viewer(viewer)
+    viewer_slug = (viewer.get("tenant_slug") or "").strip().lower()
+    msgs = [
+        m
+        for m in _MESSAGES
+        if m["operationId"] == operation_id
+        and (privileged or not m.get("tenantSlug") or m.get("tenantSlug") == viewer_slug)
+    ]
+    atts = [
+        a
+        for a in _ATTACHMENTS
+        if a["operationId"] == operation_id
+        and (privileged or not a.get("tenantSlug") or a.get("tenantSlug") == viewer_slug)
+    ]
     return {
         "operationId": operation_id,
         "messages": msgs,
@@ -213,16 +260,21 @@ async def post_operation_message(
     operation_id: str, payload: ChatMessageRequest, request: Request
 ) -> dict[str, Any]:
     viewer = _require_auth_viewer(request)
+    _assert_operation_access(operation_id, viewer)
+    viewer_slug = (viewer.get("tenant_slug") or "").strip().lower()
+    if viewer_slug:
+        _THREAD_TENANTS.setdefault(operation_id, viewer_slug)
     now = datetime.now(timezone.utc).isoformat()
     op_ref = payload.operation_ref or operation_id.upper()
     msg = {
         "id": f"msg-{uuid.uuid4().hex[:8]}",
         "operationId": operation_id,
+        "tenantSlug": viewer_slug or None,
         "operationType": payload.operation_type.upper(),
         "operationRef": op_ref,
         "senderUserId": viewer["user_id"],
         "senderName": payload.sender_name,
-        "senderRole": payload.sender_role,
+        "senderRole": viewer["role"],
         "channelOrigin": "IN_APP",
         "body": payload.body.strip(),
         "structuredChip": payload.structured_chip,
@@ -286,7 +338,11 @@ async def upload_operation_media(
     operation_ref: str = Form(default=""),
     sender_name: str = Form(default="Operations User"),
 ) -> dict[str, Any]:
-    _require_auth_viewer(request)
+    viewer = _require_auth_viewer(request)
+    _assert_operation_access(operation_id, viewer)
+    viewer_slug = (viewer.get("tenant_slug") or "").strip().lower()
+    if viewer_slug:
+        _THREAD_TENANTS.setdefault(operation_id, viewer_slug)
     data = await file.read()
     if not data:
         raise HTTPException(status_code=400, detail="Uploaded attachment is empty.")
@@ -311,6 +367,7 @@ async def upload_operation_media(
     att = {
         "id": f"att-{uuid.uuid4().hex[:8]}",
         "operationId": operation_id,
+        "tenantSlug": viewer_slug or None,
         "operationType": operation_type.upper(),
         "category": category.upper(),
         "originalFileName": Path(file.filename or f"upload{ext}").name,
@@ -320,17 +377,19 @@ async def upload_operation_media(
         "sizeBytes": len(data),
         "captureSource": capture_source.upper(),
         "uploadedByName": sender_name,
-        "uploadedByRole": "USER",
+        "uploadedByRole": viewer["role"],
         "uploadedAt": now,
     }
     _ATTACHMENTS.insert(0, att)
     msg = {
         "id": f"msg-{uuid.uuid4().hex[:8]}",
         "operationId": operation_id,
+        "tenantSlug": viewer_slug or None,
         "operationType": operation_type.upper(),
         "operationRef": operation_ref or operation_id.upper(),
+        "senderUserId": viewer["user_id"],
         "senderName": sender_name,
-        "senderRole": "USER",
+        "senderRole": viewer["role"],
         "channelOrigin": "IN_APP",
         "body": body.strip() or f"Uploaded {att['originalFileName']}",
         "attachments": [att],
@@ -344,9 +403,18 @@ async def upload_operation_media(
 
 @router.get("/media/chat/{filename}")
 async def serve_chat_media(filename: str, request: Request, download: int = Query(default=0)) -> Response:
-    _require_auth_viewer(request)
+    viewer = _require_auth_viewer(request)
     if not SAFE_MEDIA_FILENAME_RE.match(filename):
         raise HTTPException(status_code=404, detail="Attachment not found.")
+    if not _is_privileged_viewer(viewer):
+        meta = next((a for a in _ATTACHMENTS if a.get("storedFileName") == filename), None)
+        viewer_slug = (viewer.get("tenant_slug") or "").strip().lower()
+        owner_slug = (meta.get("tenantSlug") or "").strip().lower() if meta else ""
+        if not meta or not owner_slug or not viewer_slug or owner_slug != viewer_slug:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: attachment does not belong to your organization.",
+            )
     base_dir = _chat_media_dir()
     target = (base_dir / filename).resolve()
     if not str(target).startswith(str(base_dir) + os.sep) or not target.exists():
@@ -378,8 +446,16 @@ async def verify_whatsapp_webhook(
     hub_verify_token: str = Query(default="", alias="hub.verify_token"),
     hub_challenge: str = Query(default="", alias="hub.challenge"),
 ) -> PlainTextResponse:
-    expected = os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "trucker-ye-webhook-verify").strip()
-    if hub_mode == "subscribe" and hub_verify_token == expected:
+    env_tok = os.getenv("WHATSAPP_WEBHOOK_VERIFY_TOKEN", "").strip()
+    if not env_tok:
+        for var in ("TRUCKER_ENV", "APP_ENV", "ENV", "NODE_ENV"):
+            if (os.getenv(var) or "").strip().lower() in {"prod", "production"}:
+                raise HTTPException(
+                    status_code=503,
+                    detail="WHATSAPP_WEBHOOK_VERIFY_TOKEN is required in production.",
+                )
+        env_tok = "trucker-ye-webhook-verify"
+    if hub_mode == "subscribe" and hmac.compare_digest(hub_verify_token, env_tok):
         return PlainTextResponse(content=hub_challenge, status_code=200)
     raise HTTPException(status_code=403, detail="Webhook verification token mismatch.")
 
@@ -482,6 +558,29 @@ async def dispatch_notification(
     payload: NotificationDispatchRequest, request: Request
 ) -> dict[str, Any]:
     viewer = _require_auth_viewer(request)
+    privileged = _is_privileged_viewer(viewer)
+    viewer_slug = (viewer.get("tenant_slug") or "").strip().lower() or None
+    req_slug = (payload.recipient_tenant_slug or "").strip().lower() or None
+    req_scope = payload.recipient_role_scope.strip().upper()
+    if not privileged:
+        if req_scope in {"SUPER_ADMIN", "ADMIN", "PLATFORM_OPS"}:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: privileged notification role scope requires admin.",
+            )
+        if req_slug and req_slug != viewer_slug:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: cross-tenant notification dispatch blocked.",
+            )
+        if payload.recipient_user_id and payload.recipient_user_id != viewer["user_id"]:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Forbidden: cannot dispatch notifications to another user directly.",
+            )
+        target_tenant_slug = viewer_slug
+    else:
+        target_tenant_slug = req_slug or viewer_slug
     if payload.idempotency_key:
         for existing in _NOTIFICATIONS:
             if existing.get("idempotencyKey") == payload.idempotency_key:
@@ -505,9 +604,9 @@ async def dispatch_notification(
         "id": f"ntf-{uuid.uuid4().hex[:8]}",
         "idempotencyKey": payload.idempotency_key,
         "recipientUserId": payload.recipient_user_id,
-        "recipientTenantId": payload.recipient_tenant_id,
-        "recipientTenantSlug": payload.recipient_tenant_slug or viewer.get("tenant_slug"),
-        "recipientRoleScope": payload.recipient_role_scope.upper(),
+        "recipientTenantId": payload.recipient_tenant_id if privileged else viewer.get("tenant_id"),
+        "recipientTenantSlug": target_tenant_slug,
+        "recipientRoleScope": req_scope,
         "category": payload.category.upper(),
         "priority": payload.priority.upper(),
         "titleEn": payload.title_en,

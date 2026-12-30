@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizeSlug } from '@trucker-os/shared-contracts';
 import { verifySignedSessionTokenSync } from './authSecurity';
@@ -210,10 +211,65 @@ export function evaluateCrossTenantSessionGuard(
   return null;
 }
 
-function hasNonEmptyBearerAuth(req: NextRequest): boolean {
-  const authHeader = req.headers.get('authorization') || '';
-  if (!authHeader.toLowerCase().startsWith('bearer ')) return false;
-  return authHeader.slice(7).trim().length > 0;
+export interface VerifiedBearerIdentity {
+  role: string;
+  tslug: string;
+}
+
+/**
+ * Cryptographically verify an Authorization Bearer token (signed session cookie token
+ * or HS256 JWT signed with JWT_SECRET_KEY). Never accepts arbitrary non-empty strings.
+ */
+export function verifyBearerTokenSync(
+  authHeader: string | null | undefined
+): VerifiedBearerIdentity | null {
+  if (!authHeader || !authHeader.toLowerCase().startsWith('bearer ')) return null;
+  const rawToken = authHeader.slice(7).trim();
+  if (!rawToken) return null;
+
+  const signedSession = verifySignedSessionTokenSync(rawToken);
+  if (signedSession) {
+    return {
+      role: String(signedSession.role || '').trim().toUpperCase(),
+      tslug: norm(signedSession.tslug),
+    };
+  }
+
+  const parts = rawToken.split('.');
+  if (parts.length !== 3) return null;
+  const jwtSecret = (process.env.JWT_SECRET_KEY || '').trim();
+  if (jwtSecret.length < 16) return null;
+
+  try {
+    const [hdrB64, payB64, sigB64] = parts;
+    const headerJson = JSON.parse(Buffer.from(hdrB64, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    if (String(headerJson.alg || '').toUpperCase() !== 'HS256') return null;
+
+    const signingInput = `${hdrB64}.${payB64}`;
+    const expectedSig = crypto
+      .createHmac('sha256', jwtSecret)
+      .update(signingInput, 'utf8')
+      .digest();
+    const providedSig = Buffer.from(sigB64, 'base64url');
+    if (providedSig.length !== expectedSig.length) return null;
+    if (!crypto.timingSafeEqual(providedSig, expectedSig)) return null;
+
+    const payload = JSON.parse(Buffer.from(payB64, 'base64url').toString('utf8')) as Record<
+      string,
+      unknown
+    >;
+    const exp = Number(payload.exp);
+    if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return null;
+    const role = String(payload.role || '').trim().toUpperCase();
+    if (!role) return null;
+    const tslug = norm(String(payload.tenant_slug || payload.tslug || ''));
+    return { role, tslug };
+  } catch {
+    return null;
+  }
 }
 
 function extractUpstreamSetCookies(headers: Headers): string[] {
@@ -241,10 +297,12 @@ export async function proxyWave13ToFastApi(
   }
 
   const verifiedCookie = verifySignedSessionTokenSync(req.cookies.get(SESSION_COOKIE_NAME)?.value);
+  const verifiedBearer = verifyBearerTokenSync(req.headers.get('authorization'));
   const sessionUser = opts.sessionUser || null;
-  const hasAuthenticatedSession = Boolean(verifiedCookie || sessionUser);
-  const sessionTenantSlug = verifiedCookie?.tslug || sessionUser?.tenant_slug || '';
-  const sessionRole = verifiedCookie?.role || sessionUser?.role || '';
+  const hasAuthenticatedSession = Boolean(verifiedCookie || verifiedBearer || sessionUser);
+  const sessionTenantSlug =
+    verifiedCookie?.tslug || verifiedBearer?.tslug || sessionUser?.tenant_slug || '';
+  const sessionRole = verifiedCookie?.role || verifiedBearer?.role || sessionUser?.role || '';
   const cookieTenantSlug = req.cookies.get(TENANT_SLUG_COOKIE_NAME)?.value || '';
   const headerTenantSlug = req.headers.get('x-tenant-slug') || '';
 
@@ -263,11 +321,7 @@ export async function proxyWave13ToFastApi(
     );
   }
 
-  if (
-    requiresBffAuthEnforcement(path) &&
-    !hasAuthenticatedSession &&
-    !hasNonEmptyBearerAuth(req)
-  ) {
+  if (requiresBffAuthEnforcement(path) && !hasAuthenticatedSession) {
     return NextResponse.json({ detail: 'Authentication required.' }, { status: 401 });
   }
 
@@ -291,6 +345,15 @@ export async function proxyWave13ToFastApi(
     if (val) {
       forwardHeaders.set(headerName, val);
     }
+  }
+  const roleUpper = sessionRole.trim().toUpperCase();
+  if (
+    hasAuthenticatedSession &&
+    roleUpper !== 'SUPER_ADMIN' &&
+    roleUpper !== 'PLATFORM_OPS' &&
+    sessionTenantSlug
+  ) {
+    forwardHeaders.set('x-tenant-slug', sessionTenantSlug);
   }
 
   const method = req.method.toUpperCase();
